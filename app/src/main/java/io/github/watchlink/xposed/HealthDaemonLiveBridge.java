@@ -134,8 +134,8 @@ final class HealthDaemonLiveBridge {
                         boolean dndActive = observer.isDndActive() || isListenerDndActive(chain.getThisObject());
                         boolean focusActive = observer.isFocusActive();
                         boolean holdLiveForQuiet = NotificationDndPolicy.evaluateSilentReason(
-                                silentOnDnd, silentOnFocus, false, false, false,
-                                dndActive, focusActive, false, false, false,
+                                silentOnDnd, silentOnFocus, false, false,
+                                dndActive, focusActive, false, false,
                                 sbn.getPackageName(), category) != null;
 
                         boolean regularEnabled = hostSettings.isLiveWindowEnabled();
@@ -179,18 +179,16 @@ final class HealthDaemonLiveBridge {
                         boolean silentOnDnd = hostSettings.isNotifyMuteDndEnabled();
                         boolean silentOnFocus = hostSettings.isNotifySilentFocusEnabled();
                         boolean silentOnGame = hostSettings.isNotifySilentGameEnabled();
-                        boolean silentOnScreenOn = hostSettings.isNotifySilentScreenOnEnabled();
                         boolean silentOnPhoneSilent = hostSettings.isNotifySilentPushEnabled();
-                        if (silentOnDnd || silentOnFocus || silentOnGame || silentOnScreenOn || silentOnPhoneSilent) {
+                        if (silentOnDnd || silentOnFocus || silentOnGame || silentOnPhoneSilent) {
                             Notification n = sbn.getNotification();
                             String category = n == null ? null : n.category;
                             boolean dndActive = observer.isDndActive() || isListenerDndActive(chain.getThisObject());
                             boolean phoneSilent = silentOnPhoneSilent
                                     && isPhoneNotificationSilent(chain.getThisObject(), sbn);
                             String reason = NotificationDndPolicy.evaluateSilentReason(
-                                    silentOnDnd, silentOnFocus, silentOnGame, silentOnScreenOn, silentOnPhoneSilent,
-                                    dndActive, observer.isFocusActive(), observer.isGameForeground(),
-                                    observer.isScreenUnlocked(), phoneSilent,
+                                    silentOnDnd, silentOnFocus, silentOnGame, silentOnPhoneSilent,
+                                    dndActive, observer.isFocusActive(), observer.isGameForeground(), phoneSilent,
                                     sbn.getPackageName(), category);
                             if (reason != null) {
                                 out.putInt(EXTRA_REMINDER_STATUS, REMINDER_STATUS_SILENT);
@@ -275,10 +273,6 @@ final class HealthDaemonLiveBridge {
                     if (intent.hasExtra("notifySilentPushEnabled")) {
                         hostSettings.setLocalNotifySilentPushFallback(
                                 intent.getBooleanExtra("notifySilentPushEnabled", false));
-                    }
-                    if (intent.hasExtra("notifySilentScreenOnEnabled")) {
-                        hostSettings.setLocalNotifySilentScreenOnFallback(
-                                intent.getBooleanExtra("notifySilentScreenOnEnabled", false));
                     }
                     if (intent.hasExtra("notifySilentFocusEnabled")) {
                         hostSettings.setLocalNotifySilentFocusFallback(

@@ -109,7 +109,6 @@ internal data class WatchLinkUiState(
     val gameFlashbackSaving: Boolean = false,
     val notifyMuteDndSaving: Boolean = false,
     val notifySilentPushSaving: Boolean = false,
-    val notifySilentScreenOnSaving: Boolean = false,
     val notifySilentFocusSaving: Boolean = false,
     val notifySilentGameSaving: Boolean = false,
     val notifyDisconnectStageSaving: Boolean = false,
@@ -216,15 +215,6 @@ internal data class WatchLinkUiState(
             ?: false
 
     val canToggleNotifySilentPush: Boolean
-        get() = canWriteHealth
-
-    val effectiveNotifySilentScreenOnEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED]
-            ?: scope?.remoteNotifySilentScreenOnEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifySilentScreenOnEnabled()
-            ?: false
-
-    val canToggleNotifySilentScreenOn: Boolean
         get() = canWriteHealth
 
     val effectiveNotifySilentFocusEnabled: Boolean
@@ -396,7 +386,6 @@ internal data class WatchLinkUiState(
             effectiveGameFlashbackEnabled,
             effectiveNotifyMuteDndEnabled,
             effectiveNotifySilentPushEnabled,
-            effectiveNotifySilentScreenOnEnabled,
             effectiveNotifySilentFocusEnabled,
             effectiveNotifySilentGameEnabled,
             effectiveNotifyDisconnectStageEnabled,
@@ -441,7 +430,6 @@ internal fun WatchLinkScreen(
     onGameFlashbackLeadSec: (Int) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
-    onNotifySilentScreenOnEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
@@ -564,7 +552,6 @@ internal fun WatchLinkScreen(
                                 state = state,
                                 onNotifyMuteDndEnable = onNotifyMuteDndEnable,
                                 onNotifySilentPushEnable = onNotifySilentPushEnable,
-                                onNotifySilentScreenOnEnable = onNotifySilentScreenOnEnable,
                                 onNotifySilentFocusEnable = onNotifySilentFocusEnable,
                                 onNotifySilentGameEnable = onNotifySilentGameEnable,
                                 onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
@@ -982,7 +969,6 @@ private fun LazyListScope.notificationsPage(
     state: WatchLinkUiState,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
-    onNotifySilentScreenOnEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
@@ -998,7 +984,6 @@ private fun LazyListScope.notificationsPage(
 ) {
     val muteDndEnabled = state.effectiveNotifyMuteDndEnabled
     val silentPushEnabled = state.effectiveNotifySilentPushEnabled
-    val silentScreenOnEnabled = state.effectiveNotifySilentScreenOnEnabled
     val silentFocusEnabled = state.effectiveNotifySilentFocusEnabled
     val silentGameEnabled = state.effectiveNotifySilentGameEnabled
     val disconnectStageEnabled = state.effectiveNotifyDisconnectStageEnabled
@@ -1023,10 +1008,6 @@ private fun LazyListScope.notificationsPage(
     val silentPushSummary = when {
         !state.canToggleNotifySilentPush -> "请先启用模块或打开运动健康"
         else -> "手机无声无震动的通知，推送至手表时保持静默"
-    }
-    val silentScreenOnSummary = when {
-        !state.canToggleNotifySilentScreenOn -> "请先启用模块或打开运动健康"
-        else -> "手机亮屏且已解锁使用时，手表仅接收不震动"
     }
     val silentFocusSummary = when {
         !state.canToggleNotifySilentFocus -> "请先启用模块或打开运动健康"
@@ -1080,14 +1061,6 @@ private fun LazyListScope.notificationsPage(
                 silentPushEnabled,
                 state.canToggleNotifySilentPush,
                 onNotifySilentPushEnable,
-            )
-            HorizontalDivider()
-            SwitchRow(
-                "亮屏解锁时静默推送",
-                silentScreenOnSummary,
-                silentScreenOnEnabled,
-                state.canToggleNotifySilentScreenOn,
-                onNotifySilentScreenOnEnable,
             )
             HorizontalDivider()
             SwitchRow(
@@ -2156,7 +2129,7 @@ private fun LazyListScope.guidePage(
             BasicComponent(
                 title = "通知与入睡（基础作用域）",
                 summary = "仅需勾选「华为运动健康」，无需新增作用域。\n" +
-                    "「手表静默推送」基于华为 5.2.1 静默标记，提供免打扰、手机静默通知、亮屏解锁、禅定与专注、游戏前台五项独立开关，开启后通知仅静默送达手表而不震动（不拦截来电与强提醒，游戏闪回也会穿透游戏前台静默）。\n" +
+                    "「手表静默推送」基于华为 5.2.1 静默标记，提供免打扰、手机静默通知、禅定与专注、游戏前台四项独立开关，开启后通知仅静默送达手表而不震动（不拦截来电与强提醒，游戏闪回也会穿透游戏前台静默）。\n" +
                     "「通知连发防轰炸」可在自定义秒数（1–300 秒，默认 10 秒）内让同一应用的后续普通通知自动转为静默推送，仅首条震动提醒，不遗漏通知内容也不拦截来电与强提醒。\n" +
                     "「短时断连通知暂存」在手表短暂断连时于内存中暂存 1 分钟内最多 5 条普通通知（同条更新自动去重，手机端已读清除同步移除）；重连后按时间顺序补发，其中仅最新 1 条震动提醒，其余全部以静默方式补发，避免连续震动打扰。\n" +
                     "「入睡联动」提供入睡开启免打扰、醒来退出免打扰、入睡暂停媒体播放、入睡停止短视频与直播（返回桌面并自动息屏，支持自定义应用包名）四项独立开关。"

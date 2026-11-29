@@ -79,7 +79,7 @@ public final class ModuleScope {
                        Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
                        Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
                        Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                       Boolean remoteNotifySilentScreenOnEnabled, Boolean remoteNotifySilentFocusEnabled,
+                       Boolean remoteNotifySilentFocusEnabled,
                        Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
                        boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
                        Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget,
@@ -110,7 +110,7 @@ public final class ModuleScope {
                     Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
                     Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
                     Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentScreenOnEnabled, Boolean remoteNotifySilentFocusEnabled,
+                    Boolean remoteNotifySilentFocusEnabled,
                     Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
                     boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
                     Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget,
@@ -124,7 +124,7 @@ public final class ModuleScope {
                     remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
                     remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
                     remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled, remoteNotifySilentScreenOnEnabled,
+                    remoteNotifySilentPushEnabled,
                     remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
                     myDevicesGranted, myDevicesActive, myDevicesRuntime,
                     remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
@@ -152,7 +152,7 @@ public final class ModuleScope {
                     Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
                     Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
                     Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentScreenOnEnabled, Boolean remoteNotifySilentFocusEnabled,
+                    Boolean remoteNotifySilentFocusEnabled,
                     Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
                     boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
                     Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget,
@@ -165,7 +165,7 @@ public final class ModuleScope {
                     remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
                     remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
                     remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled, remoteNotifySilentScreenOnEnabled,
+                    remoteNotifySilentPushEnabled,
                     remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
                     myDevicesGranted, myDevicesActive, myDevicesRuntime,
                     remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
@@ -191,7 +191,7 @@ public final class ModuleScope {
                     Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
                     Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
                     Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentScreenOnEnabled, Boolean remoteNotifySilentFocusEnabled,
+                    Boolean remoteNotifySilentFocusEnabled,
                     Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
                     boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
                     Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget) {
@@ -203,7 +203,7 @@ public final class ModuleScope {
                     remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
                     remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
                     remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled, remoteNotifySilentScreenOnEnabled,
+                    remoteNotifySilentPushEnabled,
                     remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
                     myDevicesGranted, myDevicesActive, myDevicesRuntime,
                     remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget, null, null);
@@ -228,7 +228,7 @@ public final class ModuleScope {
                     Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
                     Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
                     Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentScreenOnEnabled, Boolean remoteNotifySilentFocusEnabled,
+                    Boolean remoteNotifySilentFocusEnabled,
                     Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled) {
             this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
                     healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
@@ -238,7 +238,7 @@ public final class ModuleScope {
                     remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
                     remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
                     remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled, remoteNotifySilentScreenOnEnabled,
+                    remoteNotifySilentPushEnabled,
                     remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
                     false, false, TargetRuntime.ABSENT, null, null);
         }
@@ -270,7 +270,7 @@ public final class ModuleScope {
                     remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
                     remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
                     remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled, null, null, null, null);
+                    remoteNotifySilentPushEnabled, null, null, null);
         }
         public View(boolean frameworkConnected,
                     String frameworkName,
@@ -550,7 +550,6 @@ public final class ModuleScope {
     private static Integer remoteGameFlashbackLeadSec;
     private static Boolean remoteNotifyMuteDndEnabled;
     private static Boolean remoteNotifySilentPushEnabled;
-    private static Boolean remoteNotifySilentScreenOnEnabled;
     private static Boolean remoteNotifySilentFocusEnabled;
     private static Boolean remoteNotifySilentGameEnabled;
     private static Boolean remoteSleepAutoDndEnabled;
@@ -667,11 +666,6 @@ public final class ModuleScope {
     /** Persists the phone-silent-notification watch silent-push toggle to LSPosed RemotePreferences. */
     public static void writeRemoteNotifySilentPushEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, enabled, callback);
-    }
-
-    /** Persists the screen-unlocked watch silent-push toggle to LSPosed RemotePreferences. */
-    public static void writeRemoteNotifySilentScreenOnEnabled(boolean enabled, Consumer<Boolean> callback) {
-        writeRemoteBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED, enabled, callback);
     }
 
     /** Persists the ZenSpace/Focus-mode watch silent-push toggle to LSPosed RemotePreferences. */
@@ -883,7 +877,6 @@ public final class ModuleScope {
                         else if (WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED.equals(key)) remoteGameFlashbackEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED.equals(key)) remoteNotifyMuteDndEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED.equals(key)) remoteNotifySilentPushEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED.equals(key)) remoteNotifySilentScreenOnEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED.equals(key)) remoteNotifySilentFocusEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED.equals(key)) remoteNotifySilentGameEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED.equals(key)) remoteNotifyDisconnectStageEnabled = enabled;
@@ -1115,7 +1108,6 @@ public final class ModuleScope {
         remoteGameFlashbackLeadSec = null;
         remoteNotifyMuteDndEnabled = null;
         remoteNotifySilentPushEnabled = null;
-        remoteNotifySilentScreenOnEnabled = null;
         remoteNotifySilentFocusEnabled = null;
         remoteNotifySilentGameEnabled = null;
         remoteNotifyDisconnectStageEnabled = null;
@@ -1175,7 +1167,6 @@ public final class ModuleScope {
         remoteGameFlashbackLeadSec = null;
         remoteNotifyMuteDndEnabled = null;
         remoteNotifySilentPushEnabled = null;
-        remoteNotifySilentScreenOnEnabled = null;
         remoteNotifySilentFocusEnabled = null;
         remoteNotifySilentGameEnabled = null;
         remoteNotifyDisconnectStageEnabled = null;
@@ -1243,8 +1234,6 @@ public final class ModuleScope {
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, false) : null;
                 remoteNotifySilentPushEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, false) : null;
-                remoteNotifySilentScreenOnEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED, false) : null;
                 remoteNotifySilentFocusEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, false) : null;
                 remoteNotifySilentGameEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED)
@@ -1425,7 +1414,7 @@ public final class ModuleScope {
                 remoteWifiAutoSyncEnabled, remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
                 remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
                 remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                remoteNotifySilentPushEnabled, remoteNotifySilentScreenOnEnabled,
+                remoteNotifySilentPushEnabled,
                 remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
                 grants != null && grants.contains(TargetProfile.MY_DEVICES.packageName),
                 myDevicesActive, myDevicesRuntime,

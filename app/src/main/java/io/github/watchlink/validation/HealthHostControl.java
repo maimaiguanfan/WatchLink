@@ -35,7 +35,6 @@ public final class HealthHostControl {
             SET_GAME_FLASHBACK_LEAD_PREFIX = "SET_GAME_FLASHBACK_LEAD:",
             ENABLE_NOTIFY_MUTE_DND = "ENABLE_NOTIFY_MUTE_DND", DISABLE_NOTIFY_MUTE_DND = "DISABLE_NOTIFY_MUTE_DND",
             ENABLE_NOTIFY_SILENT_PUSH = "ENABLE_NOTIFY_SILENT_PUSH", DISABLE_NOTIFY_SILENT_PUSH = "DISABLE_NOTIFY_SILENT_PUSH",
-            ENABLE_NOTIFY_SILENT_SCREEN_ON = "ENABLE_NOTIFY_SILENT_SCREEN_ON", DISABLE_NOTIFY_SILENT_SCREEN_ON = "DISABLE_NOTIFY_SILENT_SCREEN_ON",
             ENABLE_NOTIFY_SILENT_FOCUS = "ENABLE_NOTIFY_SILENT_FOCUS", DISABLE_NOTIFY_SILENT_FOCUS = "DISABLE_NOTIFY_SILENT_FOCUS",
             ENABLE_NOTIFY_SILENT_GAME = "ENABLE_NOTIFY_SILENT_GAME", DISABLE_NOTIFY_SILENT_GAME = "DISABLE_NOTIFY_SILENT_GAME",
             ENABLE_NOTIFY_DISCONNECT_STAGE = "ENABLE_NOTIFY_DISCONNECT_STAGE", DISABLE_NOTIFY_DISCONNECT_STAGE = "DISABLE_NOTIFY_DISCONNECT_STAGE",
@@ -186,7 +185,7 @@ public final class HealthHostControl {
                         long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                         boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                         String silentPushWatchSupport,
-                        boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                        boolean notifySilentFocusEnabled,
                         boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled,
                         boolean watchConnected, String watchName, int watchBattery,
                         boolean watchCharging, long watchBatteryAt,
@@ -215,7 +214,7 @@ public final class HealthHostControl {
                      long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                      boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                      String silentPushWatchSupport,
-                     boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                     boolean notifySilentFocusEnabled,
                      boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled,
                      boolean watchConnected, String watchName, int watchBattery,
                      boolean watchCharging, long watchBatteryAt,
@@ -233,7 +232,7 @@ public final class HealthHostControl {
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
                     wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled,
+                    notifySilentFocusEnabled, notifySilentGameEnabled,
                     sleepPauseMediaEnabled, watchConnected, watchName, watchBattery, watchCharging,
                     watchBatteryAt, myDevicesCardEnabled, myDevicesTapTarget,
                     sleepStopVideoEnabled, sleepStopVideoCustomPkgs, writeSettingsAccess,
@@ -258,7 +257,7 @@ public final class HealthHostControl {
                      long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                      boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                      String silentPushWatchSupport,
-                     boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                     boolean notifySilentFocusEnabled,
                      boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled,
                      boolean watchConnected, String watchName, int watchBattery,
                      boolean watchCharging, long watchBatteryAt,
@@ -275,7 +274,7 @@ public final class HealthHostControl {
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
                     wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled,
+                    notifySilentFocusEnabled, notifySilentGameEnabled,
                     sleepPauseMediaEnabled, watchConnected, watchName, watchBattery, watchCharging,
                     watchBatteryAt, myDevicesCardEnabled, myDevicesTapTarget,
                     sleepStopVideoEnabled, sleepStopVideoCustomPkgs, writeSettingsAccess, false);
@@ -296,7 +295,7 @@ public final class HealthHostControl {
                      long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                      boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                      String silentPushWatchSupport,
-                     boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                     boolean notifySilentFocusEnabled,
                      boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled,
                      boolean watchConnected, String watchName, int watchBattery,
                      boolean watchCharging, long watchBatteryAt,
@@ -312,7 +311,7 @@ public final class HealthHostControl {
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
                     wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled,
+                    notifySilentFocusEnabled, notifySilentGameEnabled,
                     sleepPauseMediaEnabled, watchConnected, watchName, watchBattery, watchCharging,
                     watchBatteryAt, myDevicesCardEnabled, myDevicesTapTarget,
                     sleepStopVideoEnabled, sleepStopVideoCustomPkgs, false);
@@ -333,7 +332,7 @@ public final class HealthHostControl {
                      long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                      boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                      String silentPushWatchSupport,
-                     boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                     boolean notifySilentFocusEnabled,
                      boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled,
                      boolean watchConnected, String watchName, int watchBattery,
                      boolean watchCharging, long watchBatteryAt,
@@ -348,7 +347,7 @@ public final class HealthHostControl {
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
                     wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled,
+                    notifySilentFocusEnabled, notifySilentGameEnabled,
                     sleepPauseMediaEnabled, watchConnected, watchName, watchBattery, watchCharging,
                     watchBatteryAt, myDevicesCardEnabled, myDevicesTapTarget, false, "");
         }
@@ -368,7 +367,7 @@ public final class HealthHostControl {
                      long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                      boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                      String silentPushWatchSupport,
-                     boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                     boolean notifySilentFocusEnabled,
                      boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled,
                      boolean watchConnected, String watchName, int watchBattery,
                      boolean watchCharging, long watchBatteryAt) {
@@ -382,7 +381,7 @@ public final class HealthHostControl {
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
                     wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled,
+                    notifySilentFocusEnabled, notifySilentGameEnabled,
                     sleepPauseMediaEnabled, watchConnected, watchName, watchBattery, watchCharging,
                     watchBatteryAt, false, WatchLinkPrefs.TAP_TARGET_HEALTH);
         }
@@ -402,7 +401,7 @@ public final class HealthHostControl {
                      long sleepLastFallAsleepAt, long sleepLastWakeUpAt,
                      boolean wakeExitDndEnabled, boolean notifySilentPushEnabled,
                      String silentPushWatchSupport,
-                     boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                     boolean notifySilentFocusEnabled,
                      boolean notifySilentGameEnabled, boolean sleepPauseMediaEnabled) {
             this(reachable, enabled, calendarEnabled, remotePrefs, serviceWitness, sdkObserver, symbolSource,
                     watchState, lastDispatchMode, lastActionSource, testState, testDispatchMode, testActionSource,
@@ -414,7 +413,7 @@ public final class HealthHostControl {
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
                     wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled,
+                    notifySilentFocusEnabled, notifySilentGameEnabled,
                     sleepPauseMediaEnabled, false, "", -1, false, 0L);
         }
         public Reply(boolean reachable, boolean enabled, boolean calendarEnabled, boolean remotePrefs,
@@ -442,8 +441,7 @@ public final class HealthHostControl {
                     gameFlashbackEnabled, gameFlashbackLeadSec,
                     notifyMuteDndEnabled, sleepAutoDndEnabled, sleepWatchSupport, sleepHookReady,
                     dndPolicyAccess, sleepLastEvent, sleepLastAt, sleepLastFallAsleepAt, sleepLastWakeUpAt,
-                    wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport,
-                    false, false, false, false);
+                    wakeExitDndEnabled, notifySilentPushEnabled, silentPushWatchSupport, false, false, false);
         }
         public Reply(boolean reachable, boolean enabled, boolean calendarEnabled, boolean remotePrefs,
                      boolean serviceWitness, boolean sdkObserver, String symbolSource,
@@ -647,7 +645,6 @@ public final class HealthHostControl {
             wakeExitDndEnabled = reachable && wakeExitDndEnabled;
             notifySilentPushEnabled = reachable && notifySilentPushEnabled;
             silentPushWatchSupport = pick(reachable, SILENT_PUSH_SUPPORTS, silentPushWatchSupport, "UNKNOWN");
-            notifySilentScreenOnEnabled = reachable && notifySilentScreenOnEnabled;
             notifySilentFocusEnabled = reachable && notifySilentFocusEnabled;
             notifySilentGameEnabled = reachable && notifySilentGameEnabled;
             sleepPauseMediaEnabled = reachable && sleepPauseMediaEnabled;
@@ -704,7 +701,6 @@ public final class HealthHostControl {
                 || parseGameFlashbackLeadSecCommand(value) >= 0
                 || ENABLE_NOTIFY_MUTE_DND.equals(value) || DISABLE_NOTIFY_MUTE_DND.equals(value)
                 || ENABLE_NOTIFY_SILENT_PUSH.equals(value) || DISABLE_NOTIFY_SILENT_PUSH.equals(value)
-                || ENABLE_NOTIFY_SILENT_SCREEN_ON.equals(value) || DISABLE_NOTIFY_SILENT_SCREEN_ON.equals(value)
                 || ENABLE_NOTIFY_SILENT_FOCUS.equals(value) || DISABLE_NOTIFY_SILENT_FOCUS.equals(value)
                 || ENABLE_NOTIFY_SILENT_GAME.equals(value) || DISABLE_NOTIFY_SILENT_GAME.equals(value)
                 || ENABLE_NOTIFY_DISCONNECT_STAGE.equals(value) || DISABLE_NOTIFY_DISCONNECT_STAGE.equals(value)
@@ -799,7 +795,6 @@ public final class HealthHostControl {
                             details.putBoolean("wakeExitDndEnabled", reply.wakeExitDndEnabled());
                             details.putBoolean("notifySilentPushEnabled", reply.notifySilentPushEnabled());
                             details.putString("silentPushWatchSupport", reply.silentPushWatchSupport());
-                            details.putBoolean("notifySilentScreenOnEnabled", reply.notifySilentScreenOnEnabled());
                             details.putBoolean("notifySilentFocusEnabled", reply.notifySilentFocusEnabled());
                             details.putBoolean("notifySilentGameEnabled", reply.notifySilentGameEnabled());
                             details.putBoolean("sleepPauseMediaEnabled", reply.sleepPauseMediaEnabled());
@@ -910,7 +905,6 @@ public final class HealthHostControl {
                                         data.getBoolean("wakeExitDndEnabled", false),
                                         data.getBoolean("notifySilentPushEnabled", false),
                                         data.getString("silentPushWatchSupport"),
-                                        data.getBoolean("notifySilentScreenOnEnabled", false),
                                         data.getBoolean("notifySilentFocusEnabled", false),
                                         data.getBoolean("notifySilentGameEnabled", false),
                                         data.getBoolean("sleepPauseMediaEnabled", false),

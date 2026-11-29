@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
  * (BtProxySleepStatusManager.dealDeviceSleepAction: action 16 = fall asleep, 4 = wake up)
  * to independent Android Do Not Disturb toggles and fall-asleep media playback pause,
  * plus 5.2.1 TLV 13 02 00 00 silent-push enforcement across DND, Focus/ZenSpace, Game foreground,
- * unlocked screen, and silent phone notifications.
+ * silent phone notifications.
  */
 @RequiresApi(34)
 final class HealthSleepDndBridge {
@@ -252,7 +252,7 @@ final class HealthSleepDndBridge {
         return TLV_SILENT_REMINDER_HEX;
     }
 
-    /** Returns true when enabled 5-way silent-push rules would silence this notification bundle. */
+    /** Returns true when enabled 4-way silent-push rules would silence this notification bundle. */
     boolean wouldBeSilentByMode(Bundle bundle) {
         return installed && bundle != null && evaluateModeSilentReason(bundle) != null;
     }
@@ -261,9 +261,8 @@ final class HealthSleepDndBridge {
         boolean silentOnDnd = settings.isNotifyMuteDndEnabled();
         boolean silentOnFocus = settings.isNotifySilentFocusEnabled();
         boolean silentOnGame = settings.isNotifySilentGameEnabled();
-        boolean silentOnScreenOn = settings.isNotifySilentScreenOnEnabled();
         boolean silentOnPhoneSilent = settings.isNotifySilentPushEnabled();
-        if (!silentOnDnd && !silentOnFocus && !silentOnGame && !silentOnScreenOn && !silentOnPhoneSilent) {
+        if (!silentOnDnd && !silentOnFocus && !silentOnGame && !silentOnPhoneSilent) {
             return null;
         }
 
@@ -276,14 +275,13 @@ final class HealthSleepDndBridge {
         boolean dndActive = modeObserver.isDndActive() || NotificationDndPolicy.REASON_DND.equals(daemonReason);
         boolean focusActive = modeObserver.isFocusActive() || NotificationDndPolicy.REASON_FOCUS.equals(daemonReason);
         boolean gameActive = modeObserver.isGameForeground() || NotificationDndPolicy.REASON_GAME.equals(daemonReason);
-        boolean screenUnlocked = modeObserver.isScreenUnlocked() || NotificationDndPolicy.REASON_SCREEN_ON.equals(daemonReason);
         boolean markedSilent = NotificationDndPolicy.REASON_PHONE_SILENT.equals(daemonReason)
                 || (daemonTagged && daemonReason == null)
                 || bundle.getInt(EXTRA_REMINDER_STATUS, 15) == 0;
 
         return NotificationDndPolicy.evaluateSilentReason(
-                silentOnDnd, silentOnFocus, silentOnGame, silentOnScreenOn, silentOnPhoneSilent,
-                dndActive, focusActive, gameActive, screenUnlocked, markedSilent,
+                silentOnDnd, silentOnFocus, silentOnGame, silentOnPhoneSilent,
+                dndActive, focusActive, gameActive, markedSilent,
                 pkg, category);
     }
 

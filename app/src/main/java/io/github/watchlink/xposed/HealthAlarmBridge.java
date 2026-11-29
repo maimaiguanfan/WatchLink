@@ -773,14 +773,6 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 settings.setLocalNotifySilentPushFallback(false);
                 if (liveBridge != null) liveBridge.onNotifySilentPushFallbackChanged(false);
             }
-            case HealthHostControl.ENABLE_NOTIFY_SILENT_SCREEN_ON -> {
-                settings.setLocalNotifySilentScreenOnFallback(true);
-                if (liveBridge != null) liveBridge.onNotifySilentScreenOnFallbackChanged(true);
-            }
-            case HealthHostControl.DISABLE_NOTIFY_SILENT_SCREEN_ON -> {
-                settings.setLocalNotifySilentScreenOnFallback(false);
-                if (liveBridge != null) liveBridge.onNotifySilentScreenOnFallbackChanged(false);
-            }
             case HealthHostControl.ENABLE_NOTIFY_SILENT_FOCUS -> {
                 settings.setLocalNotifySilentFocusFallback(true);
                 if (liveBridge != null) liveBridge.onNotifySilentFocusFallbackChanged(true);
@@ -951,7 +943,6 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 settings.isWakeExitDndEnabled(),
                 settings.isNotifySilentPushEnabled(),
                 readiness == null ? "UNKNOWN" : readiness.readSilentPushSupport(),
-                settings.isNotifySilentScreenOnEnabled(),
                 settings.isNotifySilentFocusEnabled(),
                 settings.isNotifySilentGameEnabled(),
                 settings.isSleepPauseMediaEnabled(),

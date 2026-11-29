@@ -27,7 +27,6 @@ public final class NotificationDndPolicy {
     public static final String REASON_DND = "DND";
     public static final String REASON_FOCUS = "FOCUS";
     public static final String REASON_GAME = "GAME";
-    public static final String REASON_SCREEN_ON = "SCREEN_ON";
     public static final String REASON_PHONE_SILENT = "PHONE_SILENT";
     public static final String REASON_DISCONNECT_STAGED = "DISCONNECT_STAGED";
     public static final String REASON_BURST_THROTTLE = "BURST_THROTTLE";
@@ -113,7 +112,7 @@ public final class NotificationDndPolicy {
 
     /**
      * Evaluates all independent silent-push switches and returns the matched reason constant
-     * (DND / FOCUS / GAME / SCREEN_ON / PHONE_SILENT), or null when the notification should
+     * (DND / FOCUS / GAME / PHONE_SILENT), or null when the notification should
      * remain normal (vibrating). Phone alarms, system clock notifications, and call notifications
      * are never silenced.
      */
@@ -121,12 +120,10 @@ public final class NotificationDndPolicy {
             boolean silentOnDndEnabled,
             boolean silentOnFocusEnabled,
             boolean silentOnGameEnabled,
-            boolean silentOnScreenOnEnabled,
             boolean silentOnPhoneSilentEnabled,
             boolean phoneDndActive,
             boolean focusActive,
             boolean gameForeground,
-            boolean screenUnlocked,
             boolean phoneNotificationSilent,
             String packageName,
             String category) {
@@ -144,9 +141,6 @@ public final class NotificationDndPolicy {
         }
         if (silentOnGameEnabled && gameForeground) {
             return REASON_GAME;
-        }
-        if (silentOnScreenOnEnabled && screenUnlocked) {
-            return REASON_SCREEN_ON;
         }
         if (silentOnPhoneSilentEnabled && phoneNotificationSilent) {
             return REASON_PHONE_SILENT;
@@ -167,8 +161,8 @@ public final class NotificationDndPolicy {
             String packageName,
             String category) {
         return evaluateSilentReason(
-                silentOnDndEnabled, false, false, false, silentOnPhoneSilentEnabled,
-                phoneDndActive, false, false, false, phoneNotificationSilent,
+                silentOnDndEnabled, false, false, silentOnPhoneSilentEnabled,
+                phoneDndActive, false, false, phoneNotificationSilent,
                 packageName, category) != null;
     }
 

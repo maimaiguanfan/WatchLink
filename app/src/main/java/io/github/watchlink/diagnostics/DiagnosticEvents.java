@@ -68,7 +68,7 @@ final class DiagnosticEvents {
             + "live_op=CREATE live_op=UPDATE live_op=CLOSE "
             + "live_event=DELIVERY live_event=TAXI live_event=PICK_UP live_event=QUEUE "
             + "sleep_action=FALL_ASLEEP sleep_action=WAKE_UP "
-            + "silent_reason=DND silent_reason=FOCUS silent_reason=GAME silent_reason=SCREEN_ON silent_reason=PHONE_SILENT silent_reason=DISCONNECT_STAGED silent_reason=BURST_THROTTLE "
+            + "silent_reason=DND silent_reason=FOCUS silent_reason=GAME silent_reason=PHONE_SILENT silent_reason=DISCONNECT_STAGED silent_reason=BURST_THROTTLE "
             + "battery_event=PHONE_FULL_100 battery_event=PHONE_FULL_LIMIT battery_event=PHONE_LOW battery_event=WATCH_FULL battery_event=WATCH_LOW "
             + "media_result=PAUSED media_result=SKIP_IN_CALL media_result=SKIP_NOT_PLAYING media_result=SKIP_COOLDOWN media_result=FAILED "
             + "video_result=STOP_MATCHED_SESSION video_result=STOP_SCREEN_ON_VIDEO video_result=STOP_ACTIVE_AUDIO_VIDEO video_result=SKIP_IN_CALL video_result=SKIP_NO_TARGET video_result=SKIP_COOLDOWN video_result=FAILED "

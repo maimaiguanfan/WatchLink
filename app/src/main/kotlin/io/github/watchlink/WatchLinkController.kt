@@ -212,12 +212,6 @@ internal object WatchLinkController {
             }
         }
 
-    private suspend fun writeRemoteNotifySilentScreenOnEnabled(enabled: Boolean): Boolean =
-        suspendCancellableCoroutine { continuation ->
-            ModuleScope.writeRemoteNotifySilentScreenOnEnabled(enabled) { ok ->
-                if (continuation.isActive) continuation.resume(ok)
-            }
-        }
 
     private suspend fun writeRemoteNotifySilentFocusEnabled(enabled: Boolean): Boolean =
         suspendCancellableCoroutine { continuation ->
@@ -369,7 +363,7 @@ internal object WatchLinkController {
     private fun hasAnySaving(): Boolean =
         ui.saving || ui.timerSaving || ui.calendarSaving || ui.wifiAutoSaving || ui.liveWindowSaving
             || ui.gameFlashbackSaving || ui.notifyMuteDndSaving || ui.notifySilentPushSaving
-            || ui.notifySilentScreenOnSaving || ui.notifySilentFocusSaving || ui.notifySilentGameSaving
+            || ui.notifySilentFocusSaving || ui.notifySilentGameSaving
             || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
             || ui.batteryPhoneFullWatchSaving || ui.batteryPhoneLowWatchSaving
             || ui.batteryWatchFullPhoneSaving || ui.batteryWatchLowPhoneSaving
@@ -628,31 +622,6 @@ internal object WatchLinkController {
         }
     }
 
-    fun setNotifySilentScreenOnEnabled(enable: Boolean) {
-        if (ui.notifySilentScreenOnSaving) return
-        ++switchRevision
-        ui = ui.copy(
-            notifySilentScreenOnSaving = true,
-            pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED to enable),
-            message = null,
-        )
-        scope.launch {
-            val remoteOk = writeRemoteNotifySilentScreenOnEnabled(enable)
-            val healthAction = if (enable) HealthHostControl.ENABLE_NOTIFY_SILENT_SCREEN_ON
-            else HealthHostControl.DISABLE_NOTIFY_SILENT_SCREEN_ON
-            val healthReply = healthCommand(healthAction)
-            val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
-            val saved = remoteOk || (healthReply.reachable() && healthReply.notifySilentScreenOnEnabled() == enable)
-            ui = ui.copy(
-                scope = scopeNow,
-                healthHost = healthReply,
-                notifySilentScreenOnSaving = false,
-                pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED,
-                message = if (!saved) "未能保存亮屏静默推送开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
-            )
-            readChecks()
-        }
-    }
 
     fun setNotifySilentFocusEnabled(enable: Boolean) {
         if (ui.notifySilentFocusSaving) return

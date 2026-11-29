@@ -37,7 +37,7 @@ import java.util.function.Predicate;
  * <ul>
  *   <li>Phone -> Watch: listens to sticky {@code ACTION_BATTERY_CHANGED} and ColorOS charging-limit
  *       system settings ({@code regular_charge_protection_*}), pushing native 5.2.1 notifications
- *       through {@code IntegratedServicesReceiver} so enabled silent-push rules (DND/Focus/Game/ScreenOn)
+ *       through {@code IntegratedServicesReceiver} so enabled silent-push rules (DND/Focus/Game)
  *       apply automatically.</li>
  *   <li>Watch -> Phone: listens to {@link HealthWatchStatusCollector} snapshots and posts local
  *       phone notifications on an independent channel, tagged to prevent :DaemonService echo-back
@@ -342,7 +342,9 @@ final class HealthBatteryAlertBridge {
         extras.putString("data_channel_id", CHANNEL_ID);
         extras.putInt("data_noty_id", 0x574C0000 + (seq & 0xFFFF));
         extras.putString("data_extra_noty_key", notyKey);
-        extras.putString("notification_key", notyKey);
+        // Health 17.0.10.330: notification_key is the quick-reply handle (TLV 0x18),
+        // not the notification identity. Battery status has no RemoteInput/reply action.
+        // Keep only data_extra_noty_key for deduplication/deletion and staged replay.
         extras.putLong("data_extra_noty_when", nowWall);
         extras.putLong("data_extra_noty_posttime", nowWall);
         extras.putInt("data_extra_reminder_status", REMINDER_STATUS_NORMAL);

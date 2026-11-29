@@ -140,7 +140,7 @@ final class HealthLiveWindowBridge {
         settings.onLiveWindowChanged(enabled -> worker.execute(() -> {
             syncDaemonFromSettings(Boolean.TRUE.equals(enabled), settings.isGameFlashbackEnabled(),
                     settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                    settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                    settings.isNotifySilentFocusEnabled(),
                     settings.isNotifySilentGameEnabled());
             if (!Boolean.TRUE.equals(enabled)) {
                 closeGroupLocked(false);
@@ -149,7 +149,7 @@ final class HealthLiveWindowBridge {
         settings.onGameFlashbackChanged(enabled -> worker.execute(() -> {
             syncDaemonFromSettings(settings.isLiveWindowEnabled(), Boolean.TRUE.equals(enabled),
                     settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                    settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                    settings.isNotifySilentFocusEnabled(),
                     settings.isNotifySilentGameEnabled());
             if (!Boolean.TRUE.equals(enabled)) {
                 closeGameFlashbackLocked();
@@ -163,27 +163,22 @@ final class HealthLiveWindowBridge {
         settings.onNotifyMuteDndChanged(enabled -> worker.execute(() ->
                 syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                         Boolean.TRUE.equals(enabled), settings.isNotifySilentPushEnabled(),
-                        settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                        settings.isNotifySilentFocusEnabled(),
                         settings.isNotifySilentGameEnabled())));
         settings.onNotifySilentPushChanged(enabled -> worker.execute(() ->
                 syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                         settings.isNotifyMuteDndEnabled(), Boolean.TRUE.equals(enabled),
-                        settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
-                        settings.isNotifySilentGameEnabled())));
-        settings.onNotifySilentScreenOnChanged(enabled -> worker.execute(() ->
-                syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
-                        settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                        Boolean.TRUE.equals(enabled), settings.isNotifySilentFocusEnabled(),
+                        settings.isNotifySilentFocusEnabled(),
                         settings.isNotifySilentGameEnabled())));
         settings.onNotifySilentFocusChanged(enabled -> worker.execute(() ->
                 syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                         settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                        settings.isNotifySilentScreenOnEnabled(), Boolean.TRUE.equals(enabled),
+                        Boolean.TRUE.equals(enabled),
                         settings.isNotifySilentGameEnabled())));
         settings.onNotifySilentGameChanged(enabled -> worker.execute(() ->
                 syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                         settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                        settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                        settings.isNotifySilentFocusEnabled(),
                         Boolean.TRUE.equals(enabled))));
 
         cleanupFuture = worker.scheduleWithFixedDelay(
@@ -201,7 +196,7 @@ final class HealthLiveWindowBridge {
     void onSettingsFallbackChanged(boolean enabled) {
         syncDaemonFromSettings(enabled, settings.isGameFlashbackEnabled(),
                 settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                settings.isNotifySilentFocusEnabled(),
                 settings.isNotifySilentGameEnabled());
         if (!enabled) {
             closeGroupLocked(false);
@@ -211,7 +206,7 @@ final class HealthLiveWindowBridge {
     void onGameFlashbackFallbackChanged(boolean enabled) {
         syncDaemonFromSettings(settings.isLiveWindowEnabled(), enabled,
                 settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                settings.isNotifySilentFocusEnabled(),
                 settings.isNotifySilentGameEnabled());
         if (!enabled) {
             closeGameFlashbackLocked();
@@ -221,35 +216,29 @@ final class HealthLiveWindowBridge {
     void onNotifyMuteDndFallbackChanged(boolean enabled) {
         syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                 enabled, settings.isNotifySilentPushEnabled(),
-                settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                settings.isNotifySilentFocusEnabled(),
                 settings.isNotifySilentGameEnabled());
     }
 
     void onNotifySilentPushFallbackChanged(boolean enabled) {
         syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                 settings.isNotifyMuteDndEnabled(), enabled,
-                settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                settings.isNotifySilentFocusEnabled(),
                 settings.isNotifySilentGameEnabled());
     }
 
-    void onNotifySilentScreenOnFallbackChanged(boolean enabled) {
-        syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
-                settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                enabled, settings.isNotifySilentFocusEnabled(),
-                settings.isNotifySilentGameEnabled());
-    }
 
     void onNotifySilentFocusFallbackChanged(boolean enabled) {
         syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                 settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                settings.isNotifySilentScreenOnEnabled(), enabled,
+                enabled,
                 settings.isNotifySilentGameEnabled());
     }
 
     void onNotifySilentGameFallbackChanged(boolean enabled) {
         syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                 settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                settings.isNotifySilentFocusEnabled(),
                 enabled);
     }
 
@@ -266,7 +255,6 @@ final class HealthLiveWindowBridge {
         settings.onGameFlashbackLeadSecChanged(null);
         settings.onNotifyMuteDndChanged(null);
         settings.onNotifySilentPushChanged(null);
-        settings.onNotifySilentScreenOnChanged(null);
         settings.onNotifySilentFocusChanged(null);
         settings.onNotifySilentGameChanged(null);
         cancelTestFutures();
@@ -434,7 +422,7 @@ final class HealthLiveWindowBridge {
         if (!timer) {
             notifyDaemonState(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                     supported, settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                    settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                    settings.isNotifySilentFocusEnabled(),
                     settings.isNotifySilentGameEnabled());
         }
         if ("WATCH_DISCONNECTED".equals(support)) {
@@ -724,24 +712,23 @@ final class HealthLiveWindowBridge {
     private void syncDaemonCurrent() {
         syncDaemonFromSettings(settings.isLiveWindowEnabled(), settings.isGameFlashbackEnabled(),
                 settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
-                settings.isNotifySilentScreenOnEnabled(), settings.isNotifySilentFocusEnabled(),
+                settings.isNotifySilentFocusEnabled(),
                 settings.isNotifySilentGameEnabled());
     }
 
     private void syncDaemonFromSettings(boolean enabled, boolean gameFlashbackEnabled,
                                         boolean notifyMuteDndEnabled, boolean notifySilentPushEnabled,
-                                        boolean notifySilentScreenOnEnabled, boolean notifySilentFocusEnabled,
+                                        boolean notifySilentFocusEnabled,
                                         boolean notifySilentGameEnabled) {
         notifyDaemonState(enabled, gameFlashbackEnabled, isWatchCapableOrUnknown(),
                 notifyMuteDndEnabled, notifySilentPushEnabled,
-                notifySilentScreenOnEnabled, notifySilentFocusEnabled, notifySilentGameEnabled);
+                notifySilentFocusEnabled, notifySilentGameEnabled);
     }
 
     /** Same-package non-exported notification to Health :DaemonService for local fallback sync. */
     private void notifyDaemonState(boolean enabled, boolean gameFlashbackEnabled,
                                    boolean watchSupported, boolean notifyMuteDndEnabled,
                                    boolean notifySilentPushEnabled,
-                                   boolean notifySilentScreenOnEnabled,
                                    boolean notifySilentFocusEnabled,
                                    boolean notifySilentGameEnabled) {
         try {
@@ -753,7 +740,6 @@ final class HealthLiveWindowBridge {
                     .putExtra("watchSupported", watchSupported)
                     .putExtra("notifyMuteDndEnabled", notifyMuteDndEnabled)
                     .putExtra("notifySilentPushEnabled", notifySilentPushEnabled)
-                    .putExtra("notifySilentScreenOnEnabled", notifySilentScreenOnEnabled)
                     .putExtra("notifySilentFocusEnabled", notifySilentFocusEnabled)
                     .putExtra("notifySilentGameEnabled", notifySilentGameEnabled);
             app.sendBroadcast(sync);

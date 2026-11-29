@@ -24,7 +24,6 @@ final class HostSettings {
     private volatile Consumer<Integer> gameFlashbackLeadSecChangedCallback;
     private volatile Consumer<Boolean> notifyMuteDndChangedCallback;
     private volatile Consumer<Boolean> notifySilentPushChangedCallback;
-    private volatile Consumer<Boolean> notifySilentScreenOnChangedCallback;
     private volatile Consumer<Boolean> notifySilentFocusChangedCallback;
     private volatile Consumer<Boolean> notifySilentGameChangedCallback;
     private volatile Consumer<Boolean> notifyDisconnectStageChangedCallback;
@@ -93,11 +92,6 @@ final class HostSettings {
                     Consumer<Boolean> callback = notifySilentPushChangedCallback;
                     if (callback != null) {
                         callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifySilentScreenOnChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED, false));
                     }
                 } else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED.equals(key)) {
                     Consumer<Boolean> callback = notifySilentFocusChangedCallback;
@@ -283,9 +277,6 @@ final class HostSettings {
         return readBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED);
     }
 
-    boolean isNotifySilentScreenOnEnabled() {
-        return readBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED);
-    }
 
     boolean isNotifySilentFocusEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED);
@@ -473,9 +464,6 @@ final class HostSettings {
         return local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, enabled).commit();
     }
 
-    boolean setLocalNotifySilentScreenOnFallback(boolean enabled) {
-        return local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED, enabled).commit();
-    }
 
     boolean setLocalNotifySilentFocusFallback(boolean enabled) {
         return local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, enabled).commit();
@@ -591,9 +579,6 @@ final class HostSettings {
         notifySilentPushChangedCallback = callback;
     }
 
-    void onNotifySilentScreenOnChanged(Consumer<Boolean> callback) {
-        notifySilentScreenOnChangedCallback = callback;
-    }
 
     void onNotifySilentFocusChanged(Consumer<Boolean> callback) {
         notifySilentFocusChangedCallback = callback;
@@ -681,7 +666,6 @@ final class HostSettings {
         gameFlashbackLeadSecChangedCallback = null;
         notifyMuteDndChangedCallback = null;
         notifySilentPushChangedCallback = null;
-        notifySilentScreenOnChangedCallback = null;
         notifySilentFocusChangedCallback = null;
         notifySilentGameChangedCallback = null;
         notifyDisconnectStageChangedCallback = null;

@@ -72,8 +72,8 @@ public class NotificationDndPolicyTest {
         assertFalse(NotificationDndPolicy.shouldPushSilentlyToWatch(
                 true, true, true, true, "com.tencent.mm", NotificationDndPolicy.CATEGORY_CALL));
         assertNull(NotificationDndPolicy.evaluateSilentReason(
-                true, true, true, true, true,
-                true, true, true, true, true,
+                true, true, true, true,
+                true, true, true, true,
                 "com.tencent.mm", NotificationDndPolicy.CATEGORY_CALL));
     }
 
@@ -96,16 +96,13 @@ public class NotificationDndPolicyTest {
 
     @Test public void evaluatesIndependentSilentReasonsWithoutCrossTriggering() {
         assertEquals(NotificationDndPolicy.REASON_FOCUS, NotificationDndPolicy.evaluateSilentReason(
-                false, true, false, false, false,
-                true, true, true, true, true, "com.tencent.mm", "msg"));
+                false, true, false, false,
+                true, true, true, true, "com.tencent.mm", "msg"));
         assertEquals(NotificationDndPolicy.REASON_GAME, NotificationDndPolicy.evaluateSilentReason(
-                false, false, true, false, false,
-                true, true, true, true, true, "com.tencent.mm", "msg"));
-        assertEquals(NotificationDndPolicy.REASON_SCREEN_ON, NotificationDndPolicy.evaluateSilentReason(
-                false, false, false, true, false,
-                true, true, true, true, true, "com.tencent.mm", "msg"));
+                false, false, true, false,
+                true, true, true, true, "com.tencent.mm", "msg"));
         assertNull(NotificationDndPolicy.evaluateSilentReason(
-                false, true, true, true, false,
-                true, false, false, false, true, "com.tencent.mm", "msg"));
+                false, true, true, false,
+                true, false, false, true, "com.tencent.mm", "msg"));
     }
 }

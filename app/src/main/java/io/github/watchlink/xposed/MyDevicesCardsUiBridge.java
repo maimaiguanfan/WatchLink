@@ -1,9 +1,13 @@
 package io.github.watchlink.xposed;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.IntentSender;
+import android.os.Bundle;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewConfiguration;
 import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
@@ -48,6 +52,9 @@ final class MyDevicesCardsUiBridge {
     }
 
     void install() {
+        installQuickAppTap();
+        installDesktopTap();
+        installDesktopProviderTap();
         try {
             Class<?> homeCardCls = Class.forName(HOME_CARD_VIEW_CLASS, false, loader);
             Method dispatchTouch = homeCardCls.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class);
@@ -77,8 +84,9 @@ final class MyDevicesCardsUiBridge {
                         long now = System.currentTimeMillis();
                         if (now - lastTapLaunchMs > 600L) {
                             lastTapLaunchMs = now;
-                            launchConfiguredTapTarget();
-                            return Boolean.TRUE;
+                            if (launchConfiguredTapTarget(((View) view).getContext(), "HOME")) {
+                                return Boolean.TRUE;
+                            }
                         }
                     }
                 }
@@ -87,7 +95,10 @@ final class MyDevicesCardsUiBridge {
             synchronized (handles) {
                 handles.add(h);
             }
-        } catch (Throwable ignored) {}
+            ProbeLog.info("MYDEVICES_CARD_HOOK_READY route=HOME");
+        } catch (Throwable error) {
+            ProbeLog.failure("MYDEVICES_CARD_HOOK_FAILED route=HOME", error);
+        }
     }
 
     void close() {
@@ -119,18 +130,143 @@ final class MyDevicesCardsUiBridge {
         }
     }
 
-    private void launchConfiguredTapTarget() {
+    /**
+     * MyDevices 17.25.15 classes.dex, :cards, host PackageReady classloader.
+     * The Quick App desktop card calls jumpDeviceDetail with Bundle["deviceId"].
+     * Its normal handler needs an OEM ICardCapabilityProvider; virtual watches have none.
+     * Preserve the provider's public call dispatch and its empty-Bundle response contract.
+     */
+    private void installQuickAppTap() {
+        try {
+            Class<?> provider = Class.forName(
+                    "com.oplus.mydevices.quickapp.provider.DeviceQuickAppCardWidgetProvider", false, loader);
+            Method jump = provider.getDeclaredMethod("handleJumpDeviceDetail", String.class, Bundle.class);
+            if (jump.getReturnType() != Bundle.class) throw new NoSuchMethodException("Quick App response changed");
+            XposedInterface.HookBuilder builder = module.hook(jump);
+            if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.cards.quickapp.tap");
+            XposedInterface.HookHandle handle = builder.intercept(chain -> {
+                if (active && chain.getArg(1) instanceof Bundle extras) {
+                    try {
+                        if (isVirtualDeviceId(extras.getString("deviceId"))) {
+                            boolean enabled = isCardEnabled();
+                            ProbeLog.info("MYDEVICES_CARD_TAP_RECEIVED route=QUICK_APP enabled=" + enabled);
+                            if (enabled && launchConfiguredTapTarget(app, "QUICK_APP")) {
+                                return new Bundle();
+                            }
+                        }
+                    } catch (RuntimeException error) {
+                        ProbeLog.failure("MYDEVICES_CARD_TAP_FAILED route=QUICK_APP", error);
+                    }
+                }
+                return chain.proceed();
+            });
+            synchronized (handles) { handles.add(handle); }
+            ProbeLog.info("MYDEVICES_CARD_HOOK_READY route=QUICK_APP");
+        } catch (Throwable error) {
+            ProbeLog.failure("MYDEVICES_CARD_HOOK_FAILED route=QUICK_APP", error);
+        }
+    }
+
+    /** MyDevices 17.25.15, classes4.dex: onCreate -> F(IDevice, CardSpec, int).
+     * Desktop widgets use this foreground trampoline, never HomeCardView touch dispatch.
+     * Resolve by the unique parameter signature to tolerate method-name obfuscation.
+     */
+    private void installDesktopTap() {
+        try {
+            Class<?> activity = Class.forName(
+                    "com.oplus.mydevices.remotecards.quickcardTmpActivity.QuickCardTmpActivity", false, loader);
+            Class<?> device = Class.forName(
+                    "com.oplus.mydevices.domain.ports.device.IDevice", false, loader);
+            Class<?> spec = Class.forName(
+                    "com.oplus.mydevices.domain.entities.model.CardSpec", false, loader);
+            Method getId = device.getMethod("getMyDeviceId");
+            Method tap = null;
+            for (Method method : activity.getDeclaredMethods()) {
+                if (method.getReturnType() == void.class
+                        && java.util.Arrays.equals(method.getParameterTypes(),
+                                new Class<?>[]{device, spec, int.class})) {
+                    if (tap != null) throw new NoSuchMethodException("Ambiguous desktop tap");
+                    tap = method;
+                }
+            }
+            if (tap == null) throw new NoSuchMethodException("Missing desktop tap");
+            XposedInterface.HookBuilder builder = module.hook(tap);
+            if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.cards.desktop.tap");
+            XposedInterface.HookHandle handle = builder.intercept(chain -> {
+                if (active && isCardEnabled() && chain.getArg(0) != null) {
+                    try {
+                        Object id = getId.invoke(chain.getArg(0));
+                        if (isVirtualDeviceId(id) && chain.getThisObject() instanceof Activity ctx
+                                && launchConfiguredTapTarget(ctx, "DESKTOP_ACTIVITY")) {
+                            // The original onCreate finishes its trampoline after this method returns.
+                            return null;
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException error) {
+                        ProbeLog.failure("MYDEVICES_CARD_TAP_FAILED route=DESKTOP_ACTIVITY", error);
+                    }
+                }
+                return chain.proceed();
+            });
+            synchronized (handles) { handles.add(handle); }
+            ProbeLog.info("MYDEVICES_CARD_HOOK_READY route=DESKTOP_ACTIVITY");
+        } catch (Throwable error) {
+            ProbeLog.failure("MYDEVICES_CARD_HOOK_FAILED route=DESKTOP_ACTIVITY", error);
+        }
+    }
+
+    /** Provider-based startPanel is a separate desktop entry in classes.dex.
+     * Do not intercept clickRemoteCard: that event only records statistics.
+     */
+    private void installDesktopProviderTap() {
+        try {
+            Class<?> provider = Class.forName(
+                    "com.oplus.mydevices.remotecards.provider.DeviceCardWidgetProvider", false, loader);
+            Method call = provider.getDeclaredMethod("processCall", String.class, String.class, Bundle.class);
+            XposedInterface.HookBuilder builder = module.hook(call);
+            if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.cards.desktop.provider");
+            XposedInterface.HookHandle handle = builder.intercept(chain -> {
+                if (active && isCardEnabled()
+                        && "com.oplus.mydevices.startPanel".equals(chain.getArg(0))
+                        && chain.getArg(2) instanceof Bundle extras) {
+                    try {
+                        if (isVirtualDeviceId(extras.getString("com.oplus.cardparser.params.deviceId"))
+                                && launchConfiguredTapTarget(app, "DESKTOP_PROVIDER")) return null;
+                    } catch (RuntimeException error) {
+                        ProbeLog.failure("MYDEVICES_CARD_TAP_FAILED route=DESKTOP_PROVIDER", error);
+                    }
+                }
+                return chain.proceed();
+            });
+            synchronized (handles) { handles.add(handle); }
+            ProbeLog.info("MYDEVICES_CARD_HOOK_READY route=DESKTOP_PROVIDER");
+        } catch (Throwable error) {
+            ProbeLog.failure("MYDEVICES_CARD_HOOK_FAILED route=DESKTOP_PROVIDER", error);
+        }
+    }
+
+    private static boolean isVirtualDeviceId(Object id) {
+        return id instanceof String value && value.startsWith(MyDevicesCardCodec.DEVICE_ID_PREFIX);
+    }
+
+    private boolean launchConfiguredTapTarget(Context context, String route) {
         String pkg = WatchLinkPrefs.TAP_TARGET_WATCHLINK.equals(tapTarget())
-                ? BuildConfig.APPLICATION_ID
-                : TargetProfile.HEALTH.packageName;
+                ? BuildConfig.APPLICATION_ID : TargetProfile.HEALTH.packageName;
         try {
             Intent launch = app.getPackageManager().getLaunchIntentForPackage(pkg);
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                app.startActivity(launch);
-                ProbeLog.info("MYDEVICES_CARD_TAP source=MY_DEVICES");
+                context.startActivity(launch);
+            } else {
+                // Public API 33+: works even when the host cannot query the target package.
+                IntentSender sender = app.getPackageManager().getLaunchIntentSenderForPackage(pkg);
+                context.startIntentSender(sender, null, 0, 0, 0);
             }
-        } catch (RuntimeException ignored) {}
+            ProbeLog.info("MYDEVICES_CARD_TAP_DISPATCHED route=" + route + " target=" + pkg);
+            return true;
+        } catch (RuntimeException | IntentSender.SendIntentException error) {
+            ProbeLog.failure("MYDEVICES_CARD_TAP_FAILED route=" + route + " target=" + pkg, error);
+            return false;
+        }
     }
 
     private static boolean isWatchLinkCardView(Object view) {
