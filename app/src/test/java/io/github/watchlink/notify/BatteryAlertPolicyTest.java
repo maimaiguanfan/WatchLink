@@ -105,6 +105,17 @@ public class BatteryAlertPolicyTest {
         assertNull(policy.onPhoneSample(
                 phoneSample(90, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, true, 90, true, true, 30_000L),
                 true, false, 20));
+
+        // Raising ColorOS limit from 90% -> 95% while plugged in resumes charging and fires at 95%.
+        assertNull(policy.onPhoneSample(
+                phoneSample(90, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 95, false, false, 40_000L),
+                true, false, 20));
+        BatteryAlertPolicy.PhoneAlert raised = policy.onPhoneSample(
+                phoneSample(95, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, true, 95, true, true, 50_000L),
+                true, false, 20);
+        assertNotNull(raised);
+        assertEquals(BatteryAlertPolicy.PhoneFullKind.COLOROS_CHARGE_LIMIT, raised.fullKind());
+        assertEquals(95, raised.level());
     }
 
     @Test
@@ -230,6 +241,15 @@ public class BatteryAlertPolicyTest {
         assertNull(policy.onWatchSample(true, 97, true, 5_000L, true, false, 20));
         policy.markNativeWatchFullNotified(6_000L);
         assertNull(policy.onWatchSample(true, 100, true, 7_000L, true, false, 20));
+
+        // Watch stops charging right as it hits 100% -> still fires WATCH_FULL once.
+        BatteryAlertPolicy stopAtFull = new BatteryAlertPolicy();
+        assertNull(stopAtFull.onWatchSample(true, 99, true, 1_000L, true, false, 20));
+        BatteryAlertPolicy.WatchAlert stopFullAlert =
+                stopAtFull.onWatchSample(true, 100, false, 2_000L, true, false, 20);
+        assertNotNull(stopFullAlert);
+        assertTrue(stopFullAlert.fullAlert());
+        assertEquals(100, stopFullAlert.level());
     }
 
     @Test

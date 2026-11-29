@@ -23,6 +23,7 @@
         android:name=".WatchLinkApplication"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:description="@string/module_description"
@@ -54,6 +55,10 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".SubPageActivity"
+            android:exported="false" />
 
         <!-- Passive Quick Settings tile: bound on-demand by SystemUI only while QS is expanded. -->
         <service

@@ -161,6 +161,10 @@ public final class BatteryAlertPolicy {
             PhoneFullKind fullKind = evaluateFullKindLocked(sample, now);
             if (fullKind == null) {
                 phoneSawNotFullInPlugSession = true;
+                int target = effectiveFullTarget(sample);
+                if (sample.status() == STATUS_CHARGING && level <= target - 3) {
+                    phoneFullNotifiedForPlug = false;
+                }
                 return null;
             }
             if (!phoneFullNotifiedForPlug && phoneSawNotFullInPlugSession) {
@@ -244,8 +248,21 @@ public final class BatteryAlertPolicy {
             }
             return null;
         } else {
+            boolean justFinishedChargingAtFull = watchWasCharging
+                    && watchSawBelowFullInChargeSession
+                    && level >= 100
+                    && !watchFullNotifiedForCharge;
             watchWasCharging = false;
             watchSawBelowFullInChargeSession = false;
+            if (justFinishedChargingAtFull) {
+                boolean suppressedByNative = lastNativeWatchFullElapsedMs >= 0L
+                        && nowElapsedMs >= lastNativeWatchFullElapsedMs
+                        && (nowElapsedMs - lastNativeWatchFullElapsedMs) < NATIVE_WATCH_FULL_DEDUP_MS;
+                watchFullNotifiedForCharge = true;
+                if (!suppressedByNative && fullAlertEnabled) {
+                    return WatchAlert.full(level);
+                }
+            }
             if (level <= 98) {
                 watchFullNotifiedForCharge = false;
             }
@@ -278,6 +295,15 @@ public final class BatteryAlertPolicy {
             if (rem > 0L && (best < 0L || rem < best)) best = rem;
         }
         return best;
+    }
+
+    private static int effectiveFullTarget(PhoneSample sample) {
+        if (sample.regularLimitEnabled()
+                && sample.regularLimitLevel() >= MIN_REGULAR_LIMIT_LEVEL
+                && sample.regularLimitLevel() <= MAX_REGULAR_LIMIT_LEVEL) {
+            return sample.regularLimitLevel();
+        }
+        return 100;
     }
 
     private PhoneFullKind evaluateFullKindLocked(PhoneSample sample, long now) {

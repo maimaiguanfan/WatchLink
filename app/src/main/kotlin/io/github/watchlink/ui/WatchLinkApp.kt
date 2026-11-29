@@ -1,6 +1,14 @@
 package io.github.watchlink.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -103,43 +111,60 @@ internal data class WatchLinkUiState(
     val refreshing: Boolean = false,
     val readError: Boolean = false,
     val message: String? = null,
+    val predictiveBackEnabled: Boolean = true,
+    val pendingToggles: Map<String, Boolean> = emptyMap(),
 ) {
+    private val canWriteHealth: Boolean
+        get() = scope?.remotePrefsSupported() == true || healthHost?.reachable() == true
+
     val effectiveEnabled: Boolean
-        get() = scope?.remoteEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_ENABLED]
+            ?: scope?.remoteEnabled()
             ?: clockHost?.takeIf { it.reachable() }?.enabled()
             ?: healthHost?.takeIf { it.reachable() }?.enabled()
             ?: false
 
     val canToggle: Boolean
-        get() = !saving && (scope?.remotePrefsSupported() == true
-                || clockHost?.reachable() == true
-                || healthHost?.reachable() == true)
+        get() = scope?.remotePrefsSupported() == true
+            || clockHost?.reachable() == true
+            || healthHost?.reachable() == true
 
     val effectiveTimerEnabled: Boolean
-        get() = scope?.timerOptions()?.enabled() == true
+        get() = pendingToggles[WatchLinkPrefs.KEY_TIMER_ENABLED]
+            ?: (scope?.timerOptions()?.enabled() == true)
+
+    val effectiveTimerLive: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_TIMER_LIVE]
+            ?: (scope?.timerOptions()?.live() == true)
+
+    val effectiveTimerRestart: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_TIMER_RESTART]
+            ?: (scope?.timerOptions()?.restart() == true)
 
     val effectiveCalendarEnabled: Boolean
-        get() = scope?.remoteCalendarEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_CALENDAR_ENABLED]
+            ?: scope?.remoteCalendarEnabled()
             ?: calendarHost?.takeIf { it.reachable() }?.enabled()
             ?: healthHost?.takeIf { it.reachable() }?.calendarEnabled()
             ?: false
 
     val canToggleCalendar: Boolean
-        get() = !calendarSaving && (scope?.remotePrefsSupported() == true
-                || calendarHost?.reachable() == true
-                || healthHost?.reachable() == true)
+        get() = scope?.remotePrefsSupported() == true
+            || calendarHost?.reachable() == true
+            || healthHost?.reachable() == true
 
     val effectiveLiveWindowEnabled: Boolean
-        get() = scope?.remoteLiveWindowEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED]
+            ?: scope?.remoteLiveWindowEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.liveWindowEnabled()
             ?: false
 
     val canToggleLiveWindow: Boolean
-        get() = !liveWindowSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveGameFlashbackEnabled: Boolean
-        get() = scope?.remoteGameFlashbackEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED]
+            ?: scope?.remoteGameFlashbackEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.gameFlashbackEnabled()
             ?: false
 
@@ -149,65 +174,65 @@ internal data class WatchLinkUiState(
             ?: WatchLinkPrefs.DEFAULT_GAME_FLASHBACK_LEAD_SEC
 
     val canToggleGameFlashback: Boolean
-        get() = !gameFlashbackSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifyMuteDndEnabled: Boolean
-        get() = scope?.remoteNotifyMuteDndEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED]
+            ?: scope?.remoteNotifyMuteDndEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifyMuteDndEnabled()
             ?: false
 
     val canToggleNotifyMuteDnd: Boolean
-        get() = !notifyMuteDndSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifySilentPushEnabled: Boolean
-        get() = scope?.remoteNotifySilentPushEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED]
+            ?: scope?.remoteNotifySilentPushEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifySilentPushEnabled()
             ?: false
 
     val canToggleNotifySilentPush: Boolean
-        get() = !notifySilentPushSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifySilentScreenOnEnabled: Boolean
-        get() = scope?.remoteNotifySilentScreenOnEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_SCREEN_ON_ENABLED]
+            ?: scope?.remoteNotifySilentScreenOnEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifySilentScreenOnEnabled()
             ?: false
 
     val canToggleNotifySilentScreenOn: Boolean
-        get() = !notifySilentScreenOnSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifySilentFocusEnabled: Boolean
-        get() = scope?.remoteNotifySilentFocusEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED]
+            ?: scope?.remoteNotifySilentFocusEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifySilentFocusEnabled()
             ?: false
 
     val canToggleNotifySilentFocus: Boolean
-        get() = !notifySilentFocusSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifySilentGameEnabled: Boolean
-        get() = scope?.remoteNotifySilentGameEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED]
+            ?: scope?.remoteNotifySilentGameEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifySilentGameEnabled()
             ?: false
 
     val canToggleNotifySilentGame: Boolean
-        get() = !notifySilentGameSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifyDisconnectStageEnabled: Boolean
-        get() = scope?.remoteNotifyDisconnectStageEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED]
+            ?: scope?.remoteNotifyDisconnectStageEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifyDisconnectStageEnabled()
             ?: false
 
     val canToggleNotifyDisconnectStage: Boolean
-        get() = !notifyDisconnectStageSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveNotifyBurstThrottleEnabled: Boolean
-        get() = scope?.remoteNotifyBurstThrottleEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED]
+            ?: scope?.remoteNotifyBurstThrottleEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.notifyBurstThrottleEnabled()
             ?: false
 
@@ -217,20 +242,20 @@ internal data class WatchLinkUiState(
             ?: WatchLinkPrefs.DEFAULT_NOTIFY_BURST_THROTTLE_SEC
 
     val canToggleNotifyBurstThrottle: Boolean
-        get() = !notifyBurstThrottleSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveBatteryPhoneFullWatchEnabled: Boolean
-        get() = scope?.remoteBatteryPhoneFullWatchEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED]
+            ?: scope?.remoteBatteryPhoneFullWatchEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.batteryPhoneFullWatchEnabled()
             ?: false
 
     val canToggleBatteryPhoneFullWatch: Boolean
-        get() = !batteryPhoneFullWatchSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveBatteryPhoneLowWatchEnabled: Boolean
-        get() = scope?.remoteBatteryPhoneLowWatchEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED]
+            ?: scope?.remoteBatteryPhoneLowWatchEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.batteryPhoneLowWatchEnabled()
             ?: false
 
@@ -240,20 +265,20 @@ internal data class WatchLinkUiState(
             ?: WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD
 
     val canToggleBatteryPhoneLowWatch: Boolean
-        get() = !batteryPhoneLowWatchSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveBatteryWatchFullPhoneEnabled: Boolean
-        get() = scope?.remoteBatteryWatchFullPhoneEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED]
+            ?: scope?.remoteBatteryWatchFullPhoneEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.batteryWatchFullPhoneEnabled()
             ?: false
 
     val canToggleBatteryWatchFullPhone: Boolean
-        get() = !batteryWatchFullPhoneSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveBatteryWatchLowPhoneEnabled: Boolean
-        get() = scope?.remoteBatteryWatchLowPhoneEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED]
+            ?: scope?.remoteBatteryWatchLowPhoneEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.batteryWatchLowPhoneEnabled()
             ?: false
 
@@ -263,38 +288,38 @@ internal data class WatchLinkUiState(
             ?: WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD
 
     val canToggleBatteryWatchLowPhone: Boolean
-        get() = !batteryWatchLowPhoneSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveSleepAutoDndEnabled: Boolean
-        get() = scope?.remoteSleepAutoDndEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED]
+            ?: scope?.remoteSleepAutoDndEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.sleepAutoDndEnabled()
             ?: false
 
     val canToggleSleepAutoDnd: Boolean
-        get() = !sleepAutoDndSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveWakeExitDndEnabled: Boolean
-        get() = scope?.remoteWakeExitDndEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED]
+            ?: scope?.remoteWakeExitDndEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.wakeExitDndEnabled()
             ?: false
 
     val canToggleWakeExitDnd: Boolean
-        get() = !wakeExitDndSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveSleepPauseMediaEnabled: Boolean
-        get() = scope?.remoteSleepPauseMediaEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED]
+            ?: scope?.remoteSleepPauseMediaEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.sleepPauseMediaEnabled()
             ?: false
 
     val canToggleSleepPauseMedia: Boolean
-        get() = !sleepPauseMediaSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveSleepStopVideoEnabled: Boolean
-        get() = scope?.remoteSleepStopVideoEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED]
+            ?: scope?.remoteSleepStopVideoEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.sleepStopVideoEnabled()
             ?: false
 
@@ -304,11 +329,11 @@ internal data class WatchLinkUiState(
             ?: ""
 
     val canToggleSleepStopVideo: Boolean
-        get() = !sleepStopVideoSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveMyDevicesCardEnabled: Boolean
-        get() = scope?.remoteMyDevicesCardEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED]
+            ?: scope?.remoteMyDevicesCardEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.myDevicesCardEnabled()
             ?: false
 
@@ -318,26 +343,25 @@ internal data class WatchLinkUiState(
             ?: WatchLinkPrefs.TAP_TARGET_HEALTH
 
     val canToggleMyDevicesCard: Boolean
-        get() = !myDevicesCardSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveWifiAutoEnabled: Boolean
-        get() = scope?.remoteWifiAutoSyncEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED]
+            ?: scope?.remoteWifiAutoSyncEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.wifiAutoSyncEnabled()
             ?: false
 
     val canToggleWifiAuto: Boolean
-        get() = !wifiAutoSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val effectiveRawCommandDebugEnabled: Boolean
-        get() = scope?.remoteRawCommandDebugEnabled()
+        get() = pendingToggles[WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG]
+            ?: scope?.remoteRawCommandDebugEnabled()
             ?: healthHost?.takeIf { it.reachable() }?.rawCommandDebugEnabled()
             ?: false
 
     val canToggleRawCommandDebug: Boolean
-        get() = !rawCommandDebugSaving && (scope?.remotePrefsSupported() == true
-                || healthHost?.reachable() == true)
+        get() = canWriteHealth
 
     val enabledFeatureCount: Int
         get() = listOf(
@@ -366,7 +390,7 @@ internal data class WatchLinkUiState(
         ).count { it }
 }
 
-private enum class Page(val title: String) {
+internal enum class WatchLinkPage(val title: String) {
     HOME("WatchLink"),
     REMINDERS("提醒同步"),
     LIVE("实况窗同步"),
@@ -380,8 +404,11 @@ private enum class Page(val title: String) {
 }
 
 @Composable
-internal fun WatchLinkApp(
+internal fun WatchLinkScreen(
+    page: WatchLinkPage,
     state: WatchLinkUiState,
+    onOpenPage: (WatchLinkPage) -> Unit,
+    onBack: () -> Unit,
     onEnable: (Boolean) -> Unit,
     onCalendarEnable: (Boolean) -> Unit,
     onTimerOption: (String, Boolean) -> Unit,
@@ -429,7 +456,6 @@ internal fun WatchLinkApp(
     onToggleWifiForceResend: (Boolean) -> Unit,
     onStartBulkWifiSync: () -> Unit,
     onCancelBulkWifiSync: () -> Unit,
-    onClearBulkWifiMemory: () -> Unit,
     onHotReload: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onHealthDownload: () -> Unit,
@@ -439,115 +465,120 @@ internal fun WatchLinkApp(
     onStartLiveTest: () -> Unit,
     onCancelLiveTest: () -> Unit,
     onShare: () -> Unit,
+    onPredictiveBackEnable: (Boolean) -> Unit,
 ) {
     MiuixTheme(colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-        var history by rememberSaveable { mutableStateOf(arrayListOf<Page>()) }
-        val page = history.lastOrNull() ?: Page.HOME
-        val openPage: (Page) -> Unit = { next -> history = ArrayList(history + next) }
-        val homeScroll = rememberLazyListState()
-        val scroll = if (page == Page.HOME) homeScroll else key(page) { rememberLazyListState() }
+        val scroll = rememberLazyListState()
         val behavior = MiuixScrollBehavior()
-        val back = {
-            if (page == Page.WIFI_SYNC) onClearBulkWifiMemory()
-            history = ArrayList(history.dropLast(1))
-        }
-        BackHandler(enabled = page != Page.HOME, onBack = back)
-        Scaffold(modifier = Modifier.fillMaxSize(), topBar = {
-            if (page == Page.HOME) TopAppBar(title = page.title, scrollBehavior = behavior)
-            else SmallTopAppBar(title = page.title, navigationIcon = {
-                IconButton(onClick = back) { Icon(Back, "返回") }
-            })
-        }) { insets ->
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                if (page == WatchLinkPage.HOME) TopAppBar(title = page.title, scrollBehavior = behavior)
+                else SmallTopAppBar(
+                    title = page.title,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Back, "返回") }
+                    },
+                )
+            },
+        ) { insets ->
             Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets)) {
-                LazyColumn(
-                    modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize()
-                        .then(if (page == Page.HOME) Modifier.nestedScroll(behavior.nestedScrollConnection) else Modifier),
-                    state = scroll,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    state.message?.let { message ->
-                        item("banner") {
-                            Card(Modifier.fillMaxWidth()) {
-                                BasicComponent(title = message, endActions = { TextButton("知道了", onDismissMessage) })
+                Column(Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize()) {
+                    var lastBanner by remember { mutableStateOf<String?>(null) }
+                    val currentMsg = state.message
+                    if (currentMsg != null) lastBanner = currentMsg
+                    ExpandableSection(visible = currentMsg != null) {
+                        lastBanner?.let { message ->
+                            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    BasicComponent(title = message, endActions = { TextButton("知道了", onDismissMessage) })
+                                }
                             }
                         }
                     }
-                    when (page) {
-                        Page.HOME -> homePage(state, onRefresh, openPage)
-                        Page.REMINDERS -> remindersPage(
-                            state = state,
-                            onEnable = onEnable,
-                            onTimerOption = onTimerOption,
-                            onCalendarEnable = onCalendarEnable,
-                            onRequestCalendarScope = onRequestCalendarScope,
-                            onOpenCalendar = onCalendar,
-                            onRefresh = onRefresh,
-                        )
-                        Page.LIVE -> livePage(
-                            state = state,
-                            onLiveWindowEnable = onLiveWindowEnable,
-                            onGameFlashbackEnable = onGameFlashbackEnable,
-                            onGameFlashbackLeadSec = onGameFlashbackLeadSec,
-                            onRequestUmsScope = onRequestUmsScope,
-                        )
-                        Page.NOTIFICATIONS -> notificationsPage(
-                            state = state,
-                            onNotifyMuteDndEnable = onNotifyMuteDndEnable,
-                            onNotifySilentPushEnable = onNotifySilentPushEnable,
-                            onNotifySilentScreenOnEnable = onNotifySilentScreenOnEnable,
-                            onNotifySilentFocusEnable = onNotifySilentFocusEnable,
-                            onNotifySilentGameEnable = onNotifySilentGameEnable,
-                            onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
-                            onNotifyBurstThrottleEnable = onNotifyBurstThrottleEnable,
-                            onNotifyBurstThrottleSec = onNotifyBurstThrottleSec,
-                            onSleepAutoDndEnable = onSleepAutoDndEnable,
-                            onWakeExitDndEnable = onWakeExitDndEnable,
-                            onSleepPauseMediaEnable = onSleepPauseMediaEnable,
-                            onSleepStopVideoEnable = onSleepStopVideoEnable,
-                            onSleepStopVideoCustomPkgs = onSleepStopVideoCustomPkgs,
-                            onOpenDndAccessSettings = onOpenDndAccessSettings,
-                            onOpenWriteSettingsAccess = onOpenWriteSettingsAccess,
-                        )
-                        Page.BATTERY -> batteryPage(
-                            state = state,
-                            onBatteryPhoneFullWatchEnable = onBatteryPhoneFullWatchEnable,
-                            onBatteryPhoneLowWatchEnable = onBatteryPhoneLowWatchEnable,
-                            onBatteryPhoneLowThreshold = onBatteryPhoneLowThreshold,
-                            onBatteryWatchFullPhoneEnable = onBatteryWatchFullPhoneEnable,
-                            onBatteryWatchLowPhoneEnable = onBatteryWatchLowPhoneEnable,
-                            onBatteryWatchLowThreshold = onBatteryWatchLowThreshold,
-                        )
-                        Page.MY_DEVICES -> myDevicesPage(
-                            state = state,
-                            onMyDevicesCardEnable = onMyDevicesCardEnable,
-                            onMyDevicesTapTarget = onMyDevicesTapTarget,
-                            onRequestMyDevicesScope = onRequestMyDevicesScope,
-                        )
-                        Page.WIFI -> wifiPage(
-                            state = state,
-                            onWifiAutoEnable = onWifiAutoEnable,
-                            onRequestWirelessScope = onRequestWirelessScope,
-                            onSyncCurrentWifi = onSyncCurrentWifi,
-                            onOpenWifiBulk = { openPage(Page.WIFI_SYNC) },
-                        )
-                        Page.WIFI_SYNC -> wifiBulkSyncPage(
-                            state = state,
-                            onLoadSavedWifi = onLoadSavedWifi,
-                            onToggleWifiSelection = onToggleWifiSelection,
-                            onSelectWifiPreset = onSelectWifiPreset,
-                            onToggleWifiForceResend = onToggleWifiForceResend,
-                            onStartBulkWifiSync = onStartBulkWifiSync,
-                            onCancelBulkWifiSync = onCancelBulkWifiSync,
-                        )
-                        Page.DIAGNOSTICS -> {
-                            setupActions(state, onHotReload, onRequestScope, onClock, onHealth, onRefresh, onHealthDownload)
-                            diagnosticsPage(
-                                state, onStartTest, onCancelTest, onStartLiveTest, onCancelLiveTest,
-                                onRawCommandDebugEnable, onHotReload, onRefresh, onShare,
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                            .then(if (page == WatchLinkPage.HOME) Modifier.nestedScroll(behavior.nestedScrollConnection) else Modifier),
+                        state = scroll,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        when (page) {
+                            WatchLinkPage.HOME -> homePage(state, onRefresh, onOpenPage, onPredictiveBackEnable)
+                            WatchLinkPage.REMINDERS -> remindersPage(
+                                state = state,
+                                onEnable = onEnable,
+                                onTimerOption = onTimerOption,
+                                onCalendarEnable = onCalendarEnable,
+                                onRequestCalendarScope = onRequestCalendarScope,
+                                onOpenCalendar = onCalendar,
+                                onRefresh = onRefresh,
                             )
+                            WatchLinkPage.LIVE -> livePage(
+                                state = state,
+                                onLiveWindowEnable = onLiveWindowEnable,
+                                onGameFlashbackEnable = onGameFlashbackEnable,
+                                onGameFlashbackLeadSec = onGameFlashbackLeadSec,
+                                onRequestUmsScope = onRequestUmsScope,
+                            )
+                            WatchLinkPage.NOTIFICATIONS -> notificationsPage(
+                                state = state,
+                                onNotifyMuteDndEnable = onNotifyMuteDndEnable,
+                                onNotifySilentPushEnable = onNotifySilentPushEnable,
+                                onNotifySilentScreenOnEnable = onNotifySilentScreenOnEnable,
+                                onNotifySilentFocusEnable = onNotifySilentFocusEnable,
+                                onNotifySilentGameEnable = onNotifySilentGameEnable,
+                                onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
+                                onNotifyBurstThrottleEnable = onNotifyBurstThrottleEnable,
+                                onNotifyBurstThrottleSec = onNotifyBurstThrottleSec,
+                                onSleepAutoDndEnable = onSleepAutoDndEnable,
+                                onWakeExitDndEnable = onWakeExitDndEnable,
+                                onSleepPauseMediaEnable = onSleepPauseMediaEnable,
+                                onSleepStopVideoEnable = onSleepStopVideoEnable,
+                                onSleepStopVideoCustomPkgs = onSleepStopVideoCustomPkgs,
+                                onOpenDndAccessSettings = onOpenDndAccessSettings,
+                                onOpenWriteSettingsAccess = onOpenWriteSettingsAccess,
+                            )
+                            WatchLinkPage.BATTERY -> batteryPage(
+                                state = state,
+                                onBatteryPhoneFullWatchEnable = onBatteryPhoneFullWatchEnable,
+                                onBatteryPhoneLowWatchEnable = onBatteryPhoneLowWatchEnable,
+                                onBatteryPhoneLowThreshold = onBatteryPhoneLowThreshold,
+                                onBatteryWatchFullPhoneEnable = onBatteryWatchFullPhoneEnable,
+                                onBatteryWatchLowPhoneEnable = onBatteryWatchLowPhoneEnable,
+                                onBatteryWatchLowThreshold = onBatteryWatchLowThreshold,
+                            )
+                            WatchLinkPage.MY_DEVICES -> myDevicesPage(
+                                state = state,
+                                onMyDevicesCardEnable = onMyDevicesCardEnable,
+                                onMyDevicesTapTarget = onMyDevicesTapTarget,
+                                onRequestMyDevicesScope = onRequestMyDevicesScope,
+                            )
+                            WatchLinkPage.WIFI -> wifiPage(
+                                state = state,
+                                onWifiAutoEnable = onWifiAutoEnable,
+                                onRequestWirelessScope = onRequestWirelessScope,
+                                onSyncCurrentWifi = onSyncCurrentWifi,
+                                onOpenWifiBulk = { onOpenPage(WatchLinkPage.WIFI_SYNC) },
+                            )
+                            WatchLinkPage.WIFI_SYNC -> wifiBulkSyncPage(
+                                state = state,
+                                onLoadSavedWifi = onLoadSavedWifi,
+                                onToggleWifiSelection = onToggleWifiSelection,
+                                onSelectWifiPreset = onSelectWifiPreset,
+                                onToggleWifiForceResend = onToggleWifiForceResend,
+                                onStartBulkWifiSync = onStartBulkWifiSync,
+                                onCancelBulkWifiSync = onCancelBulkWifiSync,
+                            )
+                            WatchLinkPage.DIAGNOSTICS -> {
+                                setupActions(state, onHotReload, onRequestScope, onClock, onHealth, onRefresh, onHealthDownload)
+                                diagnosticsPage(
+                                    state, onStartTest, onCancelTest, onStartLiveTest, onCancelLiveTest,
+                                    onRawCommandDebugEnable, onHotReload, onRefresh, onShare,
+                                )
+                            }
+                            WatchLinkPage.GUIDE -> guidePage(onCoolapk)
                         }
-                        Page.GUIDE -> guidePage(onCoolapk)
                     }
                 }
             }
@@ -555,33 +586,46 @@ internal fun WatchLinkApp(
     }
 }
 
-private fun LazyListScope.homePage(state: WatchLinkUiState, onRefresh: () -> Unit, openPage: (Page) -> Unit) {
+private fun LazyListScope.homePage(
+    state: WatchLinkUiState,
+    onRefresh: () -> Unit,
+    openPage: (WatchLinkPage) -> Unit,
+    onPredictiveBackEnable: (Boolean) -> Unit,
+) {
     val issues = state.checks?.issues(state.scope).orEmpty()
-    item("status") { StatusCard(state, issues, onRefresh) { openPage(Page.DIAGNOSTICS) } }
+    item("status") { StatusCard(state, issues, onRefresh) { openPage(WatchLinkPage.DIAGNOSTICS) } }
 
     item("features-title") { SectionTitle("功能设置") }
     item("features") {
         Card(Modifier.fillMaxWidth()) {
-            Menu(Page.REMINDERS.title, "手机闹钟、倒计时与日历强提醒") { openPage(Page.REMINDERS) }
+            Menu(WatchLinkPage.REMINDERS.title, "手机闹钟、倒计时与日历强提醒") { openPage(WatchLinkPage.REMINDERS) }
             HorizontalDivider()
-            Menu(Page.LIVE.title, "流体云、实况通知与游戏闪回") { openPage(Page.LIVE) }
+            Menu(WatchLinkPage.LIVE.title, "流体云、实况通知与游戏闪回") { openPage(WatchLinkPage.LIVE) }
             HorizontalDivider()
-            Menu(Page.NOTIFICATIONS.title, "静默推送、防轰炸、断连暂存与入睡联动") { openPage(Page.NOTIFICATIONS) }
+            Menu(WatchLinkPage.NOTIFICATIONS.title, "静默推送、防轰炸、断连暂存与入睡联动") { openPage(WatchLinkPage.NOTIFICATIONS) }
             HorizontalDivider()
-            Menu(Page.BATTERY.title, "手机与手表充满及低电量双向提醒") { openPage(Page.BATTERY) }
+            Menu(WatchLinkPage.BATTERY.title, "手机与手表充满及低电量双向提醒") { openPage(WatchLinkPage.BATTERY) }
             HorizontalDivider()
-            Menu(Page.MY_DEVICES.title, "在系统设备空间显示手表状态与电量") { openPage(Page.MY_DEVICES) }
+            Menu(WatchLinkPage.MY_DEVICES.title, "在系统设备空间显示手表状态与电量") { openPage(WatchLinkPage.MY_DEVICES) }
             HorizontalDivider()
-            Menu(Page.WIFI.title, "自动或批量同步手机 Wi-Fi 到手表") { openPage(Page.WIFI) }
+            Menu(WatchLinkPage.WIFI.title, "自动或批量同步手机 Wi-Fi 到手表") { openPage(WatchLinkPage.WIFI) }
         }
     }
 
     item("more-title") { SectionTitle("更多") }
     item("more") {
         Card(Modifier.fillMaxWidth()) {
-            Menu(Page.DIAGNOSTICS.title, "提醒测试、宿主状态与日志导出") { openPage(Page.DIAGNOSTICS) }
+            SwitchRow(
+                "预测性返回手势",
+                "侧滑返回时实时预览上一页与桌面，关闭则使用经典返回",
+                state.predictiveBackEnabled,
+                true,
+                onPredictiveBackEnable,
+            )
             HorizontalDivider()
-            Menu(Page.GUIDE.title, "配置步骤、作用域说明与版本信息") { openPage(Page.GUIDE) }
+            Menu(WatchLinkPage.DIAGNOSTICS.title, "提醒测试、宿主状态与日志导出") { openPage(WatchLinkPage.DIAGNOSTICS) }
+            HorizontalDivider()
+            Menu(WatchLinkPage.GUIDE.title, "配置步骤、作用域说明与版本信息") { openPage(WatchLinkPage.GUIDE) }
         }
     }
 }
@@ -688,17 +732,14 @@ private fun ClockRemindersCard(
 ) {
     val alarmEnabled = state.effectiveEnabled
     val alarmSummary = when {
-        state.saving -> "正在保存…"
         !state.canToggle -> "请先启用模块或打开系统时钟"
         else -> "手机响铃时同步手表，支持表端停止或延后"
     }
 
-    val options = state.scope?.timerOptions()
-    val timerEnabled = options?.enabled() == true
-    val canSaveTimer = state.scope?.remotePrefsSupported() == true && !state.timerSaving
+    val timerEnabled = state.effectiveTimerEnabled
+    val canSaveTimer = state.scope?.remotePrefsSupported() == true
     val timerSummary = when {
-        state.timerSaving -> "正在保存…"
-        state.scope?.remotePrefsSupported() != true -> "需要 LSPosed RemotePreferences 支持"
+        !canSaveTimer -> "需要 LSPosed RemotePreferences 支持"
         else -> "倒计时结束时提醒手表，支持表端停止"
     }
     val liveSupport = state.healthHost?.takeIf { it.reachable() }?.liveWatchSupport()
@@ -710,13 +751,13 @@ private fun ClockRemindersCard(
         SwitchRow("同步倒计时", timerSummary, timerEnabled, canSaveTimer) {
             onTimerOption(WatchLinkPrefs.KEY_TIMER_ENABLED, it)
         }
-        if (timerEnabled) {
+        ExpandableSection(visible = timerEnabled) {
             HorizontalDivider()
-            SwitchRow("运行中显示实况窗", timerLiveSummary, options.live(), canSaveTimer) {
+            SwitchRow("运行中显示实况窗", timerLiveSummary, state.effectiveTimerLive, canSaveTimer) {
                 onTimerOption(WatchLinkPrefs.KEY_TIMER_LIVE, it)
             }
             HorizontalDivider()
-            SwitchRow("延后键改为再次计时", "表端点击延后时按原时长重新计时", options.restart(), canSaveTimer) {
+            SwitchRow("延后键改为再次计时", "表端点击延后时按原时长重新计时", state.effectiveTimerRestart, canSaveTimer) {
                 onTimerOption(WatchLinkPrefs.KEY_TIMER_RESTART, it)
             }
         }
@@ -741,7 +782,6 @@ private fun CalendarReminderCard(
 
     val summary = when {
         !trusted -> "未检测到官方系统日历"
-        state.calendarSaving -> "正在保存…"
         !state.canToggleCalendar -> "请先启用模块或打开系统日历"
         needsScope -> "需授权「系统日历」作用域"
         needsLaunch -> "请打开或重启系统日历以生效"
@@ -750,14 +790,15 @@ private fun CalendarReminderCard(
 
     Card(Modifier.fillMaxWidth()) {
         SwitchRow("同步日历强提醒", summary, enabled, trusted && state.canToggleCalendar, onEnable)
-        if (needsScope) {
+        ExpandableSection(visible = needsScope) {
             HorizontalDivider()
-            if (scope.requestPending()) {
+            if (scope?.requestPending() == true) {
                 BasicComponent(title = "等待 LSPosed 授权", summary = "请在弹窗中同意「系统日历」")
             } else {
                 Menu("申请系统日历作用域", "授权后即可同步日历强提醒", onRequestCalendarScope)
             }
-        } else if (needsLaunch) {
+        }
+        ExpandableSection(visible = !needsScope && needsLaunch) {
             HorizontalDivider()
             Menu("打开系统日历", "启动日历以加载模块", onOpenCalendar)
             HorizontalDivider()
@@ -782,13 +823,11 @@ private fun LazyListScope.livePage(
     val needsUmsScope = (liveEnabled || gameEnabled) && umsTrusted && scope?.frameworkConnected() == true && !scope.umsGranted()
 
     val liveSummary = when {
-        state.liveWindowSaving -> "正在保存…"
         !state.canToggleLiveWindow -> "请先启用模块或打开运动健康"
         needsUmsScope -> "需授权「智慧服务」以读取流体云"
         else -> "同步取餐、外卖、打车、出行、快递与排号进度"
     }
     val gameSummary = when {
-        state.gameFlashbackSaving -> "正在保存…"
         !state.canToggleGameFlashback -> "请先启用模块或打开运动健康"
         else -> "同步游戏复活与起飞倒计时"
     }
@@ -797,9 +836,9 @@ private fun LazyListScope.livePage(
     item("live-regular-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow("同步流体云与实况通知", liveSummary, liveEnabled, state.canToggleLiveWindow, onLiveWindowEnable)
-            if (needsUmsScope) {
+            ExpandableSection(visible = needsUmsScope) {
                 HorizontalDivider()
-                if (scope.requestPending()) {
+                if (scope?.requestPending() == true) {
                     BasicComponent(title = "等待 LSPosed 授权", summary = "请在弹窗中同意「智慧服务」")
                 } else {
                     Menu("申请智慧服务作用域", "用于读取 ColorOS 流体云进度", onRequestUmsScope)
@@ -812,7 +851,7 @@ private fun LazyListScope.livePage(
     item("live-game-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow("同步游戏闪回", gameSummary, gameEnabled, state.canToggleGameFlashback, onGameFlashbackEnable)
-            if (gameEnabled) {
+            ExpandableSection(visible = gameEnabled) {
                 HorizontalDivider()
                 var leadInput by rememberSaveable(leadSec) { mutableStateOf(leadSec.toString()) }
                 var leadError by remember { mutableStateOf<String?>(null) }
@@ -862,12 +901,14 @@ private fun LazyListScope.livePage(
                             },
                         )
                     }
-                    leadError?.let { err ->
-                        Text(
-                            text = err,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.error,
-                        )
+                    ExpandableSection(visible = leadError != null) {
+                        leadError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -914,59 +955,48 @@ private fun LazyListScope.notificationsPage(
             && health?.reachable() == true && !health.writeSettingsAccess()
 
     val muteDndSummary = when {
-        state.notifyMuteDndSaving -> "正在保存…"
         !state.canToggleNotifyMuteDnd -> "请先启用模块或打开运动健康"
         else -> "手机开启免打扰时，手表静默接收不震动"
     }
     val silentPushSummary = when {
-        state.notifySilentPushSaving -> "正在保存…"
         !state.canToggleNotifySilentPush -> "请先启用模块或打开运动健康"
         else -> "手机无声无震动的通知，推送至手表时保持静默"
     }
     val silentScreenOnSummary = when {
-        state.notifySilentScreenOnSaving -> "正在保存…"
         !state.canToggleNotifySilentScreenOn -> "请先启用模块或打开运动健康"
         else -> "手机亮屏且已解锁使用时，手表仅接收不震动"
     }
     val silentFocusSummary = when {
-        state.notifySilentFocusSaving -> "正在保存…"
         !state.canToggleNotifySilentFocus -> "请先启用模块或打开运动健康"
         else -> "开启禅定空间（含轻禅定）或专注模式时静默接收"
     }
     val silentGameSummary = when {
-        state.notifySilentGameSaving -> "正在保存…"
         !state.canToggleNotifySilentGame -> "请先启用模块或打开运动健康"
         else -> "游戏在前台运行时普通通知静默，游戏闪回不受影响"
     }
     val disconnectStageSummary = when {
-        state.notifyDisconnectStageSaving -> "正在保存…"
         !state.canToggleNotifyDisconnectStage -> "请先启用模块或打开运动健康"
         else -> "断连 1 分钟内最多暂存 5 条通知，重连后仅 1 条震动提醒，其余静默补发"
     }
     val burstThrottleSummary = when {
-        state.notifyBurstThrottleSaving -> "正在保存…"
         !state.canToggleNotifyBurstThrottle -> "请先启用模块或打开运动健康"
         else -> "设定时间窗口内，同一应用仅首条震动，后续通知改为静默推送"
     }
     val sleepDndSummary = when {
-        state.sleepAutoDndSaving -> "正在保存…"
         !state.canToggleSleepAutoDnd -> "请先启用模块或打开运动健康"
         sleepDndEnabled && missingDndPolicy -> "需在系统「勿扰权限」允许华为运动健康"
         else -> "检测到入睡时自动开启手机免打扰"
     }
     val wakeDndSummary = when {
-        state.wakeExitDndSaving -> "正在保存…"
         !state.canToggleWakeExitDnd -> "请先启用模块或打开运动健康"
         wakeDndEnabled && missingDndPolicy -> "需在系统「勿扰权限」允许华为运动健康"
         else -> "检测到醒来时自动关闭手机免打扰"
     }
     val sleepPauseMediaSummary = when {
-        state.sleepPauseMediaSaving -> "正在保存…"
         !state.canToggleSleepPauseMedia -> "请先启用模块或打开运动健康"
         else -> "检测到入睡时暂停手机媒体播放，醒来不自动恢复"
     }
     val sleepStopVideoSummary = when {
-        state.sleepStopVideoSaving -> "正在保存…"
         !state.canToggleSleepStopVideo -> "请先启用模块或打开运动健康"
         else -> "检测到入睡时停止短视频与直播、返回桌面并自动息屏"
     }
@@ -1026,7 +1056,7 @@ private fun LazyListScope.notificationsPage(
                 state.canToggleNotifyBurstThrottle,
                 onNotifyBurstThrottleEnable,
             )
-            if (burstThrottleEnabled) {
+            ExpandableSection(visible = burstThrottleEnabled) {
                 HorizontalDivider()
                 var secInput by rememberSaveable(burstThrottleSec) { mutableStateOf(burstThrottleSec.toString()) }
                 var secError by remember { mutableStateOf<String?>(null) }
@@ -1076,12 +1106,14 @@ private fun LazyListScope.notificationsPage(
                             },
                         )
                     }
-                    secError?.let { err ->
-                        Text(
-                            text = err,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.error,
-                        )
+                    ExpandableSection(visible = secError != null) {
+                        secError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -1135,105 +1167,109 @@ private fun LazyListScope.notificationsPage(
                 state.canToggleSleepStopVideo,
                 onSleepStopVideoEnable,
             )
-            if (missingDndPolicy) {
+            ExpandableSection(visible = missingDndPolicy) {
                 HorizontalDivider()
                 Menu("授予免打扰控制权限", "前往系统「勿扰权限」允许华为运动健康", onOpenDndAccessSettings)
             }
-            if (missingWriteSettings) {
+            ExpandableSection(visible = missingWriteSettings) {
                 HorizontalDivider()
                 Menu("授予修改系统设置权限", "允许华为运动健康在停止视频后自动息屏", onOpenWriteSettingsAccess)
             }
         }
     }
 
-    if (sleepStopVideoEnabled) {
-        item("sleep-video-pkgs-title") { SectionTitle("短视频与直播应用列表") }
-        item("sleep-video-pkgs-card") {
+    item("sleep-video-pkgs") {
+        ExpandableSection(visible = sleepStopVideoEnabled) {
             var inputPkg by rememberSaveable { mutableStateOf("") }
             var inputError by remember { mutableStateOf<String?>(null) }
             val presetLabels = remember {
                 SleepVideoStopPolicy.DEFAULT_PRESETS.joinToString("、") { it.label() }
             }
-            Card(Modifier.fillMaxWidth()) {
-                BasicComponent(
-                    title = "内置支持平台（${SleepVideoStopPolicy.DEFAULT_PRESETS.size} 个）",
-                    summary = presetLabels,
-                )
-                HorizontalDivider()
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "添加自定义包名",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextField(
-                            value = inputPkg,
-                            onValueChange = {
-                                inputPkg = it
-                                inputError = null
-                            },
-                            label = "例如 com.example.video",
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            text = "添加",
-                            enabled = state.canToggleSleepStopVideo && inputPkg.isNotBlank(),
-                            onClick = {
-                                val candidate = inputPkg.trim()
-                                if (!SleepVideoStopPolicy.isValidPackageName(candidate)) {
-                                    inputError = "包名格式不正确，需包含点号（如 com.example.app）"
-                                } else if (customVideoPkgs.contains(candidate)) {
-                                    inputError = "该包名已在自定义列表中"
-                                } else {
-                                    val updated = SleepVideoStopPolicy.addCustomPackage(customVideoPkgsRaw, candidate)
-                                    inputPkg = ""
-                                    inputError = null
-                                    onSleepStopVideoCustomPkgs(updated)
-                                }
-                            },
-                        )
-                    }
-                    inputError?.let { err ->
-                        Text(
-                            text = err,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.error,
-                        )
-                    }
-                }
-                if (customVideoPkgs.isEmpty()) {
-                    HorizontalDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionTitle("短视频与直播应用列表")
+                Card(Modifier.fillMaxWidth()) {
                     BasicComponent(
-                        title = "已添加自定义包名",
-                        summary = "暂未添加，可按需补充其他短视频、短剧或直播 APP 包名",
+                        title = "内置支持平台（${SleepVideoStopPolicy.DEFAULT_PRESETS.size} 个）",
+                        summary = presetLabels,
                     )
-                } else {
-                    customVideoPkgs.forEach { pkg ->
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "添加自定义包名",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextField(
+                                value = inputPkg,
+                                onValueChange = {
+                                    inputPkg = it
+                                    inputError = null
+                                },
+                                label = "例如 com.example.video",
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                text = "添加",
+                                enabled = state.canToggleSleepStopVideo && inputPkg.isNotBlank(),
+                                onClick = {
+                                    val candidate = inputPkg.trim()
+                                    if (!SleepVideoStopPolicy.isValidPackageName(candidate)) {
+                                        inputError = "包名格式不正确，需包含点号（如 com.example.app）"
+                                    } else if (customVideoPkgs.contains(candidate)) {
+                                        inputError = "该包名已在自定义列表中"
+                                    } else {
+                                        val updated = SleepVideoStopPolicy.addCustomPackage(customVideoPkgsRaw, candidate)
+                                        inputPkg = ""
+                                        inputError = null
+                                        onSleepStopVideoCustomPkgs(updated)
+                                    }
+                                },
+                            )
+                        }
+                        ExpandableSection(visible = inputError != null) {
+                            inputError?.let { err ->
+                                Text(
+                                    text = err,
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                    if (customVideoPkgs.isEmpty()) {
                         HorizontalDivider()
                         BasicComponent(
-                            title = pkg,
-                            summary = "自定义短视频 / 直播应用",
-                            endActions = {
-                                TextButton(
-                                    text = "移除",
-                                    enabled = state.canToggleSleepStopVideo,
-                                    onClick = {
-                                        val updated = SleepVideoStopPolicy.removeCustomPackage(customVideoPkgsRaw, pkg)
-                                        onSleepStopVideoCustomPkgs(updated)
-                                    },
-                                )
-                            },
+                            title = "已添加自定义包名",
+                            summary = "暂未添加，可按需补充其他短视频、短剧或直播 APP 包名",
                         )
+                    } else {
+                        customVideoPkgs.forEach { pkg ->
+                            HorizontalDivider()
+                            BasicComponent(
+                                title = pkg,
+                                summary = "自定义短视频 / 直播应用",
+                                endActions = {
+                                    TextButton(
+                                        text = "移除",
+                                        enabled = state.canToggleSleepStopVideo,
+                                        onClick = {
+                                            val updated = SleepVideoStopPolicy.removeCustomPackage(customVideoPkgsRaw, pkg)
+                                            onSleepStopVideoCustomPkgs(updated)
+                                        },
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1258,22 +1294,18 @@ private fun LazyListScope.batteryPage(
     val watchLowThreshold = state.effectiveBatteryWatchLowThreshold
 
     val phoneFullSummary = when {
-        state.batteryPhoneFullWatchSaving -> "正在保存…"
         !state.canToggleBatteryPhoneFullWatch -> "请先启用模块或打开运动健康"
         else -> "手机充至 100% 或达到 ColorOS 充电上限时提醒手表（智能充电保护暂缓与旁路供电不触发），遵循手表静默推送规则"
     }
     val phoneLowSummary = when {
-        state.batteryPhoneLowWatchSaving -> "正在保存…"
         !state.canToggleBatteryPhoneLowWatch -> "请先启用模块或打开运动健康"
         else -> "手机未插电且电量降至设定阈值时提醒手表，遵循手表静默推送规则"
     }
     val watchFullSummary = when {
-        state.batteryWatchFullPhoneSaving -> "正在保存…"
         !state.canToggleBatteryWatchFullPhone -> "请先启用模块或打开运动健康"
         else -> "手表充电至 100% 时在手机弹出通知（自动过滤防回声）"
     }
     val watchLowSummary = when {
-        state.batteryWatchLowPhoneSaving -> "正在保存…"
         !state.canToggleBatteryWatchLowPhone -> "请先启用模块或打开运动健康"
         else -> "手表未充电且电量降至设定阈值时在手机弹出通知"
     }
@@ -1296,7 +1328,7 @@ private fun LazyListScope.batteryPage(
                 state.canToggleBatteryPhoneLowWatch,
                 onBatteryPhoneLowWatchEnable,
             )
-            if (phoneLowEnabled) {
+            ExpandableSection(visible = phoneLowEnabled) {
                 HorizontalDivider()
                 var phoneInput by rememberSaveable(phoneLowThreshold) { mutableStateOf(phoneLowThreshold.toString()) }
                 var phoneError by remember { mutableStateOf<String?>(null) }
@@ -1347,12 +1379,14 @@ private fun LazyListScope.batteryPage(
                             },
                         )
                     }
-                    phoneError?.let { err ->
-                        Text(
-                            text = err,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.error,
-                        )
+                    ExpandableSection(visible = phoneError != null) {
+                        phoneError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -1377,7 +1411,7 @@ private fun LazyListScope.batteryPage(
                 state.canToggleBatteryWatchLowPhone,
                 onBatteryWatchLowPhoneEnable,
             )
-            if (watchLowEnabled) {
+            ExpandableSection(visible = watchLowEnabled) {
                 HorizontalDivider()
                 var watchInput by rememberSaveable(watchLowThreshold) { mutableStateOf(watchLowThreshold.toString()) }
                 var watchError by remember { mutableStateOf<String?>(null) }
@@ -1428,12 +1462,14 @@ private fun LazyListScope.batteryPage(
                             },
                         )
                     }
-                    watchError?.let { err ->
-                        Text(
-                            text = err,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.error,
-                        )
+                    ExpandableSection(visible = watchError != null) {
+                        watchError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -1456,7 +1492,6 @@ private fun LazyListScope.myDevicesPage(
 
     val cardSummary = when {
         !trusted -> "未检测到官方 ColorOS 设备空间"
-        state.myDevicesCardSaving -> "正在保存…"
         !state.canToggleMyDevicesCard -> "请先启用模块或打开运动健康"
         needsScope -> "需授权「设备空间」作用域"
         else -> "在系统设备空间与控制中心显示手表状态与电量"
@@ -1472,15 +1507,15 @@ private fun LazyListScope.myDevicesPage(
                 trusted && state.canToggleMyDevicesCard,
                 onMyDevicesCardEnable,
             )
-            if (needsScope) {
+            ExpandableSection(visible = needsScope) {
                 HorizontalDivider()
-                if (scope.requestPending()) {
+                if (scope?.requestPending() == true) {
                     BasicComponent(title = "等待 LSPosed 授权", summary = "请在弹窗中同意「我的设备（设备空间）」")
                 } else {
                     Menu("申请设备空间作用域", "向 LSPosed 申请「设备空间」作用域", onRequestMyDevicesScope)
                 }
             }
-            if (enabled) {
+            ExpandableSection(visible = enabled) {
                 HorizontalDivider()
                 val options = listOf("华为运动健康", "WatchLink")
                 val selectedIndex = if (tapTarget == WatchLinkPrefs.TAP_TARGET_WATCHLINK) 1 else 0
@@ -1553,7 +1588,6 @@ private fun LazyListScope.wifiPage(
 
     val autoSummary = when {
         !trusted -> "未检测到官方无线设置"
-        state.wifiAutoSaving -> "正在保存…"
         !state.canToggleWifiAuto -> "请先启用模块或打开运动健康"
         needsScope -> "需授权「无线设置」作用域"
         else -> "手机连入新网络时免 Root 自动同步到手表"
@@ -1563,14 +1597,17 @@ private fun LazyListScope.wifiPage(
     item("wifi-auto-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow("自动同步新连接的 Wi-Fi", autoSummary, enabled, trusted && state.canToggleWifiAuto, onWifiAutoEnable)
-            if (needsScope) {
+            ExpandableSection(visible = needsScope) {
                 HorizontalDivider()
-                if (scope.requestPending()) {
+                if (scope?.requestPending() == true) {
                     BasicComponent(title = "等待 LSPosed 授权", summary = "请在弹窗中同意「无线设置」")
                 } else {
                     Menu("申请无线设置作用域", "无需定位权限即可读取当前已连接网络", onRequestWirelessScope)
                 }
-            } else if (trusted && health?.reachable() == true && (scope?.wirelessGranted() == true || scope?.frameworkConnected() != true)) {
+            }
+            val showManualSync = !needsScope && trusted && health?.reachable() == true
+                && (scope?.wirelessGranted() == true || scope?.frameworkConnected() != true)
+            ExpandableSection(visible = showManualSync) {
                 HorizontalDivider()
                 BasicComponent(
                     title = "立即同步当前 Wi-Fi",
@@ -2110,6 +2147,36 @@ private fun LazyListScope.guidePage(onCoolapk: () -> Unit) {
             )
             HorizontalDivider()
             Menu("作者的酷安主页", "查看更新日志与问题反馈", onCoolapk)
+        }
+    }
+}
+
+@Composable
+private fun ExpandableSection(
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)) +
+            expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                expandFrom = Alignment.Top,
+            ),
+        exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)) +
+            shrinkVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                shrinkTowards = Alignment.Top,
+            ),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            content()
         }
     }
 }

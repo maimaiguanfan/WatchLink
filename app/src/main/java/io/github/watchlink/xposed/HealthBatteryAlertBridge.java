@@ -28,7 +28,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /**
  * Bidirectional Phone <-> Watch charging & battery alert bridge inside Huawei Health :PhoneService.
@@ -75,7 +76,8 @@ final class HealthBatteryAlertBridge {
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
-    private final Consumer<Intent> watchNotificationDispatcher;
+    private final Predicate<Intent> watchNotificationDispatcher;
+    private final BooleanSupplier watchConnectedSupplier;
     private final BatteryAlertPolicy policy = new BatteryAlertPolicy();
     private final AtomicInteger watchNotifySeq = new AtomicInteger(1);
 
@@ -83,24 +85,25 @@ final class HealthBatteryAlertBridge {
     private ContentObserver chargeSettingsObserver;
     private ScheduledFuture<?> pendingSustainCheck;
     private volatile boolean installed;
-    private volatile boolean watchConnected;
     private volatile Intent lastBatteryIntent;
 
     HealthBatteryAlertBridge(Context app,
                              HostSettings settings,
                              ScheduledExecutorService worker,
-                             Consumer<Intent> watchNotificationDispatcher) {
+                             Predicate<Intent> watchNotificationDispatcher,
+                             BooleanSupplier watchConnectedSupplier) {
         this.app = app;
         this.settings = settings;
         this.worker = worker;
         this.watchNotificationDispatcher = watchNotificationDispatcher;
+        this.watchConnectedSupplier = watchConnectedSupplier;
     }
 
     void install(AlarmObserverInstaller installer) {
+        installed = true;
         installNativeWatchFullDedupHook(installer);
         registerBatteryReceiver();
         registerChargeSettingsObserver();
-        installed = true;
         ProbeLog.info("HEALTH_BATTERY_ALERT_READY source=HEALTH");
     }
 
@@ -123,7 +126,6 @@ final class HealthBatteryAlertBridge {
     /** Called on worker thread whenever HealthWatchStatusCollector publishes a watch status update. */
     void onWatchStatusObserved(HealthWatchStatusCollector.WatchStatusSnapshot snap) {
         if (!installed || snap == null) return;
-        watchConnected = snap.connected();
         if (!snap.connected() || snap.batteryPercent() < 0) return;
 
         BatteryAlertPolicy.WatchAlert alert = policy.onWatchSample(
@@ -303,7 +305,8 @@ final class HealthBatteryAlertBridge {
     private void dispatchPhoneAlertToWatch(BatteryAlertPolicy.PhoneAlert alert) {
         if (!installed || watchNotificationDispatcher == null) return;
         // Skip pushing when watch is disconnected and short-disconnect staging is disabled.
-        if (!watchConnected && !settings.isNotifyDisconnectStageEnabled()) return;
+        boolean connected = watchConnectedSupplier == null || watchConnectedSupplier.getAsBoolean();
+        if (!connected && !settings.isNotifyDisconnectStageEnabled()) return;
 
         String title;
         String text;
@@ -326,6 +329,7 @@ final class HealthBatteryAlertBridge {
 
         int seq = watchNotifySeq.getAndIncrement();
         long nowWall = System.currentTimeMillis();
+        String notyKey = "watchlink:battery:" + eventTag + ":" + seq;
         Bundle extras = new Bundle();
         extras.putInt("type", MSG_TYPE_OTHER_APP);
         extras.putString("packagename", BuildConfig.APPLICATION_ID);
@@ -335,8 +339,10 @@ final class HealthBatteryAlertBridge {
         extras.putInt("text_type", TEXT_TYPE_NORMAL);
         extras.putString("text", text);
         extras.putString("data_category", "status");
+        extras.putString("data_channel_id", CHANNEL_ID);
         extras.putInt("data_noty_id", 0x574C0000 + (seq & 0xFFFF));
-        extras.putString("data_extra_noty_key", "watchlink:battery:" + eventTag + ":" + seq);
+        extras.putString("data_extra_noty_key", notyKey);
+        extras.putString("notification_key", notyKey);
         extras.putLong("data_extra_noty_when", nowWall);
         extras.putLong("data_extra_noty_posttime", nowWall);
         extras.putInt("data_extra_reminder_status", REMINDER_STATUS_NORMAL);
@@ -345,8 +351,12 @@ final class HealthBatteryAlertBridge {
         Intent push = new Intent(ACTION_NOTIFICATION_PUSH);
         push.putExtras(extras);
         try {
-            watchNotificationDispatcher.accept(push);
-            ProbeLog.info("HEALTH_BATTERY_PHONE_ALERT source=HEALTH battery_event=" + eventTag);
+            boolean dispatched = watchNotificationDispatcher.test(push);
+            if (dispatched) {
+                ProbeLog.info("HEALTH_BATTERY_PHONE_ALERT source=HEALTH battery_event=" + eventTag);
+            } else {
+                ProbeLog.info("HEALTH_BATTERY_ALERT_DEGRADED source=HEALTH result=UNAVAILABLE");
+            }
         } catch (RuntimeException err) {
             ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
         }

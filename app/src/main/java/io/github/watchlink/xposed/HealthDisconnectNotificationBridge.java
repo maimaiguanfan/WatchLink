@@ -37,6 +37,8 @@ import java.util.concurrent.TimeUnit;
 final class HealthDisconnectNotificationBridge {
     private static final String RECEIVER_CLASS =
             "com.huawei.hwdevice.phoneprocess.receiver.IntegratedServicesReceiver";
+    private static final String LOCAL_BROADCAST_CLASS =
+            "com.huawei.haf.localbroadcastmanager.LocalBroadcastManager";
     private static final String ACTION_NOTIFICATION_PUSH = "com.huawei.bone.ACTION_NOTIFICATION_PUSH";
     private static final String ACTION_NOTIFICATION_DELETE = "com.huawei.bone.ACTION_NOTIFICATION_DELETE";
     private static final String ACTION_CONNECTION_CHANGED = "com.huawei.bone.action.CONNECTION_STATE_CHANGED";
@@ -58,7 +60,10 @@ final class HealthDisconnectNotificationBridge {
     private final ThreadLocal<Bundle> inflightBundle = new ThreadLocal<>();
 
     private BroadcastReceiver stateReceiver;
+    private Class<?> receiverClass;
     private Method receiverOnReceive;
+    private Method localBroadcastGetInstance;
+    private Method localBroadcastSend;
     private Method deviceConnectStateMethod;
     private volatile WeakReference<Object> receiverRef;
     private volatile boolean installed;
@@ -81,6 +86,7 @@ final class HealthDisconnectNotificationBridge {
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
         resolveDeviceStateMethod(installer);
+        resolveLocalBroadcastMethods(installer);
         hookReady = installReceiverHook(installer);
         boolean sendGuardReady = installSendFailureGuard(installer, symbols);
         registerStateReceiver();
@@ -115,31 +121,56 @@ final class HealthDisconnectNotificationBridge {
         }
     }
 
+    boolean isWatchConnected() {
+        return watchConnected && bluetoothEnabled;
+    }
+
     /**
-     * Dispatches a synthetic watch notification (e.g. WatchLink phone battery alert) directly
-     * through Health's live IntegratedServicesReceiver when captured, falling back to an explicit
-     * package-scoped registered-only broadcast so it works even before the first regular notification.
+     * Dispatches a synthetic watch notification (e.g. WatchLink phone battery alert) through
+     * Health's live IntegratedServicesReceiver:
+     * 1) Captured live receiver instance -> direct onReceive invocation;
+     * 2) Huawei's LocalBroadcastManager (where PhoneService registers IntegratedServicesReceiver);
+     * 3) Fresh IntegratedServicesReceiver(Context) direct invocation fallback.
      */
-    void dispatchSyntheticWatchNotification(Intent pushIntent) {
-        if (!installed || pushIntent == null) return;
+    boolean dispatchSyntheticWatchNotification(Intent pushIntent) {
+        if (!installed || pushIntent == null) return false;
         WeakReference<Object> ref = receiverRef;
         Object receiver = ref == null ? null : ref.get();
         Method onReceive = receiverOnReceive;
         if (receiver != null && onReceive != null) {
             try {
                 onReceive.invoke(receiver, app, pushIntent);
-                return;
+                return true;
             } catch (Throwable err) {
                 ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
             }
         }
-        try {
-            pushIntent.setPackage(app.getPackageName());
-            pushIntent.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
-            app.sendBroadcast(pushIntent);
-        } catch (RuntimeException err) {
-            ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
+        Method getInst = localBroadcastGetInstance;
+        Method sendLocal = localBroadcastSend;
+        if (getInst != null && sendLocal != null) {
+            try {
+                Object mgr = getInst.invoke(null);
+                if (mgr != null) {
+                    Object sent = sendLocal.invoke(mgr, pushIntent);
+                    if (Boolean.TRUE.equals(sent)) {
+                        return true;
+                    }
+                }
+            } catch (Throwable err) {
+                ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
+            }
         }
+        Class<?> cls = receiverClass;
+        if (cls != null && onReceive != null) {
+            try {
+                Object fresh = cls.getDeclaredConstructor(Context.class).newInstance(app);
+                onReceive.invoke(fresh, app, pushIntent);
+                return true;
+            } catch (Throwable err) {
+                ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
+            }
+        }
+        return false;
     }
 
     /** Called on worker thread when HealthWatchStatusCollector observes a connection change. */
@@ -177,10 +208,23 @@ final class HealthDisconnectNotificationBridge {
         }
     }
 
+    private void resolveLocalBroadcastMethods(AlarmObserverInstaller installer) {
+        if (installer == null) return;
+        try {
+            Class<?> lbm = installer.target(LOCAL_BROADCAST_CLASS);
+            localBroadcastGetInstance = lbm.getMethod("getInstance");
+            localBroadcastSend = lbm.getMethod("sendBroadcast", Intent.class);
+        } catch (Throwable ignored) {
+            localBroadcastGetInstance = null;
+            localBroadcastSend = null;
+        }
+    }
+
     private boolean installReceiverHook(AlarmObserverInstaller installer) {
         if (installer == null) return false;
         try {
             Class<?> cls = installer.target(RECEIVER_CLASS);
+            receiverClass = cls;
             Method onReceive = installer.method(cls, "onReceive", void.class, false, Context.class, Intent.class);
             receiverOnReceive = onReceive;
             installer.intercept("health.notify.disconnect.recv", onReceive, chain -> {
@@ -219,7 +263,9 @@ final class HealthDisconnectNotificationBridge {
                     stageBundle(extras);
                     return null;
                 }
-                maybeApplyBurstThrottle(intent, extras);
+                if (watchConnected && bluetoothEnabled) {
+                    maybeApplyBurstThrottle(intent, extras);
+                }
                 if (!eligibleForStage) {
                     return chain.proceed();
                 }

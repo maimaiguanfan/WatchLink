@@ -160,7 +160,10 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         disconnectNotifyBridge = disconnectNotify;
 
         HealthBatteryAlertBridge batteryAlert = new HealthBatteryAlertBridge(
-                app, settings, worker, disconnectNotify::dispatchSyntheticWatchNotification);
+                app, settings, worker,
+                disconnectNotify::dispatchSyntheticWatchNotification,
+                () -> disconnectNotify.isWatchConnected()
+                        || (readiness != null && readiness.readWatchDeviceInfo().connected()));
         batteryAlert.install(installer);
         batteryAlertBridge = batteryAlert;
 
