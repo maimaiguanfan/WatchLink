@@ -1,0 +1,447 @@
+package io.github.watchlink.xposed;
+
+import android.app.Activity;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentSender;
+import android.content.res.Configuration;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+import androidx.annotation.RequiresApi;
+import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.BuildConfig;
+import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.alarm.probe.TargetProfile;
+import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Native MyDevices 17.25.15 template adapter, :cards / PackageReady classloader.
+ * d0():aa.eE supplies PluginBaseFragment to the ORIGINAL S/e0 host flow. The host
+ * creates its own COUIBottomSheetDialogFragment, toolbar, blur and lifecycle.
+ * The body is the SAME fragment_bluetooth_device_detail_page XML used by the
+ * speaker, including BlueToothCardView. Links use the native BtDetailPageFragment
+ * and COUIJumpPreference/XML, with only data/actions adapted for our instances.
+ */
+@RequiresApi(34)
+final class MyDevicesWatchPanel implements AutoCloseable {
+    private static final String HOST = "com.oplus.mydevices.bluetooth.PluginPanelHostActivity";
+    private static final String BASE = "com.heytap.mydevices.sdk.panel.host.ui.PluginBaseFragment";
+    private static final String LINKS = "com.heytap.mydevices.plugin.bluetooth.fragment.BtDetailPageFragment";
+    private static final String TICKET = BuildConfig.APPLICATION_ID + ".panel_ticket";
+    private record Request(String deviceId, long created) {}
+    private final Context app;
+    private final XposedInterface module;
+    private final ClassLoader loader;
+    private final BooleanSupplier enabled;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<String, Request> requests = new ConcurrentHashMap<>();
+    // Native fragment/activity callbacks and all session state run on the main thread.
+    private final Map<Activity, Session> sessions = new HashMap<>();
+    private final Map<Object, Session> panels = new IdentityHashMap<>();
+    private final Map<Object, Session> links = new IdentityHashMap<>();
+    private final List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private Class<?> baseClass, linksClass, preferenceClass, groupClass, clickClass, jumpClass;
+    private Object connected, disconnected;
+    private volatile boolean ready, closed;
+
+    private final class Session {
+        final Activity activity;
+        final String ticket, deviceId;
+        View body, card;
+        ImageView image;
+        Object panel, bluetoothPreference;
+        BluetoothDevice device;
+        boolean bluetoothReady;
+        MyDevicesPanelData data;
+        MyDevicesPanelData.State state;
+        Session(Activity activity, String ticket, String deviceId) {
+            this.activity = activity;
+            this.ticket = ticket;
+            this.deviceId = deviceId;
+        }
+        void stopData() { if (data != null) data.close(); data = null; }
+        boolean valid() { return !closed && enabled.getAsBoolean() && sessions.get(activity) == this && !activity.isFinishing(); }
+    }
+
+    MyDevicesWatchPanel(XposedInterface module, ClassLoader loader, Context app, BooleanSupplier enabled) {
+        this.module = module;
+        this.loader = loader;
+        this.app = app;
+        this.enabled = enabled;
+        try {
+            if (!"17.25.15".equals(app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName)) {
+                throw new IllegalStateException("Unsupported native panel version");
+            }
+            Class<?> host = load(HOST);
+            baseClass = load(BASE);
+            linksClass = load(LINKS);
+            preferenceClass = load("androidx.preference.Preference");
+            groupClass = load("androidx.preference.PreferenceGroup");
+            clickClass = load("androidx.preference.Preference$d");
+            jumpClass = load("com.coui.appcompat.preference.COUIJumpPreference");
+            Class<?> state = load("com.oplus.mydevices.domain.entities.device.ConnectState");
+            connected = state.getField("CONNECTED").get(null);
+            disconnected = state.getField("DISCONNECTED").get(null);
+            Class<?> provider = load("aa.eE");
+            hooks.add(hook(host.getDeclaredMethod("d0")).intercept(chain -> {
+                Activity activity = (Activity) chain.getThisObject();
+                Session session = sessionFor(activity);
+                if (session == null) return chain.proceed();
+                return Proxy.newProxyInstance(loader, new Class<?>[]{provider}, (proxy, method, args) -> {
+                    if (method.getName().equals("createFragment")) {
+                        Object fragment = baseClass.getConstructor().newInstance();
+                        panels.put(fragment, session);
+                        session.panel = fragment;
+                        return fragment;
+                    }
+                    return proxyObject(proxy, method, args);
+                });
+            }));
+            hooks.add(hook(baseClass.getDeclaredMethod("panelLayoutRes")).intercept(chain ->
+                    panels.containsKey(chain.getThisObject()) ? resource("layout", "fragment_bluetooth_device_detail_page") : chain.proceed()));
+            hooks.add(hook(baseClass.getDeclaredMethod("shouldShowRemoveMenuItem")).intercept(chain ->
+                    panels.containsKey(chain.getThisObject()) ? false : chain.proceed()));
+            // BlueToothCardView owns its own header and status views. Do not let the generic
+            // plugin header binder overwrite them or remove the native battery/hint children.
+            for (String name : new String[]{"bindDeviceHeader", "bindDeviceStateContainer"}) {
+                hooks.add(hook(baseClass.getDeclaredMethod(name)).intercept(chain ->
+                        panels.containsKey(chain.getThisObject()) ? null : chain.proceed()));
+            }
+            hooks.add(hook(baseClass.getDeclaredMethod("createLinksPreferenceFragment")).intercept(chain -> {
+                Session session = panels.get(chain.getThisObject());
+                if (session == null) return chain.proceed();
+                Object fragment = linksClass.getConstructor().newInstance();
+                links.put(fragment, session);
+                return fragment;
+            }));
+            hooks.add(hook(baseClass.getDeclaredMethod("bindPanelBodyViews", View.class)).intercept(chain -> {
+                Session session = panels.get(chain.getThisObject());
+                View body = (View) chain.getArg(0);
+                if (session != null) {
+                    // The Bluetooth XML contains BtConnectLoadingButton; the generic plugin
+                    // binder expects PluginConnectLoadingButton. This watch panel has no native
+                    // connect action, so remove that unused strip before the binder casts it.
+                    View strip = body.findViewById(resource("id", "fl_connect_layout"));
+                    if (strip != null && strip.getParent() instanceof ViewGroup parent) parent.removeView(strip);
+                }
+                Object result = chain.proceed();
+                if (session != null) bindBody(session, body);
+                return result;
+            }));
+            for (Method method : new Method[]{baseClass.getDeclaredMethod("initView", View.class),
+                    baseClass.getDeclaredMethod("onPanelContentReloaded")}) {
+                hooks.add(hook(method).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Session session = panels.get(chain.getThisObject());
+                    if (session != null) main.post(() -> startData(session));
+                    return result;
+                }));
+            }
+            hooks.add(hook(baseClass.getDeclaredMethod("onDestroyView")).intercept(chain -> {
+                Session session = panels.get(chain.getThisObject());
+                if (session != null && session.panel == chain.getThisObject()) {
+                    session.stopData(); session.body = null; session.card = null; session.image = null;
+                }
+                return chain.proceed();
+            }));
+            installLinks();
+            for (String name : new String[]{"onStop", "onDestroy"}) {
+                hooks.add(hook(host.getDeclaredMethod(name)).intercept(chain -> {
+                    Activity activity = (Activity) chain.getThisObject();
+                    Session session = sessions.get(activity);
+                    if (session != null) session.stopData();
+                    if (name.equals("onDestroy")) release(activity);
+                    return chain.proceed();
+                }));
+            }
+            hooks.add(hook(host.getDeclaredMethod("onStart")).intercept(chain -> {
+                Object result = chain.proceed();
+                Session session = sessions.get(chain.getThisObject());
+                if (session != null) main.post(() -> startData(session));
+                return result;
+            }));
+            ready = true;
+            ProbeLog.info("MYDEVICES_NATIVE_PANEL_HOOK_READY");
+        } catch (Throwable error) {
+            for (XposedInterface.HookHandle hook : hooks) hook.unhook();
+            hooks.clear();
+            ProbeLog.failure("MYDEVICES_NATIVE_PANEL_HOOK_FAILED", error);
+        }
+    }
+
+    private void installLinks() throws ReflectiveOperationException {
+        // Native BtDetailPageFragment is the speaker's concrete links renderer. Keep its
+        // native preference superclass lifecycle, substituting only our scoped data binding.
+        for (Method method : new Method[]{linksClass.getDeclaredMethod("onCreate", Bundle.class),
+                linksClass.getDeclaredMethod("onViewCreated", View.class, Bundle.class),
+                linksClass.getDeclaredMethod("onConfigurationChanged", Configuration.class)}) {
+            Method parent = linksClass.getSuperclass().getMethod(method.getName(), method.getParameterTypes());
+            hooks.add(hook(method).intercept(chain -> {
+                if (!links.containsKey(chain.getThisObject())) return chain.proceed();
+                Object[] args = new Object[method.getParameterCount()];
+                for (int i = 0; i < args.length; i++) args[i] = chain.getArg(i);
+                return module.getInvoker(parent).invokeSpecial(chain.getThisObject(), args);
+            }));
+        }
+        hooks.add(hook(linksClass.getDeclaredMethod("onCreatePreferences", Bundle.class, String.class)).intercept(chain -> {
+            Object fragment = chain.getThisObject();
+            Session session = links.get(fragment);
+            if (session == null) return chain.proceed();
+            call(fragment, "setPreferencesFromResource", new Class<?>[]{int.class, String.class},
+                    resource("xml", "preference_bt_detail_links"), null);
+            Object category = call(fragment, "findPreference", new Class<?>[]{CharSequence.class}, "cat_bt_general");
+            Object screen = call(fragment, "getPreferenceScreen", new Class<?>[]{});
+            groupClass.getMethod("e1").invoke(screen); // removeAll: omit speaker disconnect/connect controls
+            groupClass.getMethod("e1").invoke(category);
+            groupClass.getMethod("W0", preferenceClass).invoke(screen, category); // addPreference
+            addPreference(category, "华为运动健康", "watchlink_health", session, 1);
+            addPreference(category, "WatchLink", "watchlink_app", session, 2);
+            session.bluetoothPreference = addPreference(category, "蓝牙设置", "watchlink_bluetooth", session, 0);
+            preferenceClass.getMethod("x0", boolean.class).invoke(session.bluetoothPreference, session.bluetoothReady);
+            return null;
+        }));
+    }
+
+    private Object addPreference(Object category, String title, String key, Session session, int action) throws ReflectiveOperationException {
+        Object pref = jumpClass.getConstructor(Context.class).newInstance(session.activity);
+        preferenceClass.getMethod("D0", String.class).invoke(pref, key); // setKey
+        preferenceClass.getMethod("O0", CharSequence.class).invoke(pref, title); // setTitle
+        Object listener = Proxy.newProxyInstance(loader, new Class<?>[]{clickClass}, (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) return proxyObject(proxy, method, args);
+            if (!session.valid()) return true;
+            if (action == 0) openBluetooth(session.activity, session.device);
+            else openApp(session.activity, action == 1 ? TargetProfile.HEALTH.packageName : BuildConfig.APPLICATION_ID);
+            return true;
+        });
+        preferenceClass.getMethod("H0", clickClass).invoke(pref, listener); // native preference listener
+        groupClass.getMethod("W0", preferenceClass).invoke(category, pref);
+        return pref;
+    }
+
+    private void bindBody(Session session, View body) throws ReflectiveOperationException {
+        session.body = body;
+        session.card = body.findViewById(resource("id", "bt_device_card"));
+        if (session.card == null) throw new IllegalStateException("Missing native device header");
+        // Field g is BlueToothCardView's selected native ImageView, assigned by k():void.
+        session.image = (ImageView) session.card.getClass().getField("g").get(session.card);
+        call(session.card, "setDeviceName", new Class<?>[]{String.class}, "华为手表");
+        if (session.image != null) session.image.setImageResource(resource("drawable", "default_watch"));
+        for (String id : new String[]{"fl_connect_layout", "panel_connect_host"}) {
+            View strip = body.findViewById(resource("id", id));
+            if (strip != null) strip.setVisibility(View.GONE);
+        }
+        if (session.state != null) render(session, session.state);
+        else setUnknownHint(session);
+    }
+
+    private void startData(Session session) {
+        if (!session.valid() || session.body == null || session.data != null) return;
+        try {
+            session.data = new MyDevicesPanelData(app, session.deviceId, worker, state -> {
+                if (!session.valid() || session.card == null) return;
+                session.state = state;
+                try { render(session, state); }
+                catch (ReflectiveOperationException | RuntimeException error) { ProbeLog.failure("MYDEVICES_NATIVE_PANEL_BIND_FAILED", error); }
+            });
+            session.data.start();
+            worker.execute(() -> {
+                BluetoothDevice device = findDevice(session.deviceId);
+                main.post(() -> {
+                    if (!session.valid()) return;
+                    session.device = device;
+                    session.bluetoothReady = true;
+                    if (session.bluetoothPreference != null) {
+                        try { preferenceClass.getMethod("x0", boolean.class).invoke(session.bluetoothPreference, true); }
+                        catch (ReflectiveOperationException error) { ProbeLog.failure("MYDEVICES_NATIVE_PANEL_ACTION_BIND_FAILED", error); }
+                    }
+                });
+            });
+            ProbeLog.info("MYDEVICES_NATIVE_PANEL_SHOWN");
+        } catch (RuntimeException error) {
+            session.stopData();
+            if (!closed) ProbeLog.failure("MYDEVICES_NATIVE_PANEL_DATA_FAILED", error);
+        }
+    }
+
+    private void render(Session session, MyDevicesPanelData.State state) throws ReflectiveOperationException {
+        MyDevicesCardCodec.CardSnapshot snap = state.snapshot();
+        call(session.card, "setDeviceName", new Class<?>[]{String.class}, MyDevicesCardCodec.sanitizeDisplayName(snap.watchName()));
+        Class<?> connectType = connected.getClass();
+        call(session.card, "setConnectStatus", new Class<?>[]{connectType}, state.fresh() && snap.connected() ? connected : disconnected);
+        call(session.card, "setBatteryPower", new Class<?>[]{int.class}, state.fresh() && snap.connected() ? snap.batteryPercent() : -1);
+        if (!state.fresh()) setUnknownHint(session);
+        else {
+            View hint = session.body.findViewById(resource("id", "device_not_connected_hint_id"));
+            if (hint != null) setHintText(hint, "未连接");
+        }
+        if (session.image != null && state.image() != null) session.image.setImageBitmap(state.image());
+    }
+
+    private void setUnknownHint(Session session) {
+        View hint = session.body.findViewById(resource("id", "device_not_connected_hint_id"));
+        if (hint != null) setHintText(hint, "状态待更新");
+    }
+    private static void setHintText(View view, String text) {
+        if (view instanceof TextView label) label.setText(text);
+        else if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) setHintText(group.getChildAt(i), text);
+    }
+
+    private Session sessionFor(Activity activity) {
+        if (closed || !enabled.getAsBoolean()) return null;
+        Intent intent = activity.getIntent();
+        String ticket = intent == null ? null : intent.getStringExtra(TICKET);
+        Session existing = sessions.get(activity);
+        if (existing != null && existing.ticket.equals(ticket)) return existing;
+        if (ticket == null) { if (existing != null) release(activity); return null; }
+        Request request = requests.get(ticket);
+        if (request == null || SystemClock.elapsedRealtime() - request.created() > 30_000L) return null;
+        if (existing != null) release(activity);
+        Session session = new Session(activity, ticket, request.deviceId());
+        sessions.put(activity, session);
+        return session;
+    }
+
+    boolean open(Context context, String deviceId) {
+        if (!ready || closed || !enabled.getAsBoolean()) return false;
+        long now = SystemClock.elapsedRealtime();
+        requests.entrySet().removeIf(entry -> now - entry.getValue().created() > 30_000L);
+        if (requests.size() >= 16) return false;
+        String ticket = UUID.randomUUID().toString();
+        requests.put(ticket, new Request(deviceId, now));
+        try {
+            context.startActivity(new Intent().setClassName(app.getPackageName(), HOST)
+                    .putExtra(TICKET, ticket).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (RuntimeException error) {
+            requests.remove(ticket);
+            ProbeLog.failure("MYDEVICES_NATIVE_PANEL_LAUNCH_FAILED", error);
+            return false;
+        }
+    }
+
+    private void release(Activity activity) {
+        Session session = sessions.remove(activity);
+        if (session == null) return;
+        session.stopData();
+        requests.remove(session.ticket);
+        panels.entrySet().removeIf(entry -> entry.getValue() == session);
+        links.entrySet().removeIf(entry -> entry.getValue() == session);
+    }
+
+    private Class<?> load(String name) throws ClassNotFoundException { return Class.forName(name, false, loader); }
+    private int resource(String type, String name) {
+        int id = app.getResources().getIdentifier(name, type, app.getPackageName());
+        if (id == 0) throw new IllegalStateException("Missing native panel resource");
+        return id;
+    }
+    private static Object call(Object target, String name, Class<?>[] types, Object... args) throws ReflectiveOperationException {
+        return target.getClass().getMethod(name, types).invoke(target, args);
+    }
+    private XposedInterface.HookBuilder hook(Method method) {
+        XposedInterface.HookBuilder builder = module.hook(method);
+        if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.native.panel." + method.getDeclaringClass().getSimpleName() + "." + method.getName());
+        return builder;
+    }
+    private static Object proxyObject(Object proxy, Method method, Object[] args) {
+        return switch (method.getName()) {
+            case "hashCode" -> System.identityHashCode(proxy);
+            case "equals" -> args != null && args.length == 1 && proxy == args[0];
+            case "toString" -> "WatchLinkNativePanelAdapter";
+            default -> null;
+        };
+    }
+    private BluetoothDevice findDevice(String id) {
+        if (id == null || id.isEmpty()) return null;
+        try {
+            BluetoothManager manager = app.getSystemService(BluetoothManager.class);
+            if (manager == null || manager.getAdapter() == null) return null;
+            for (BluetoothDevice device : manager.getAdapter().getBondedDevices()) {
+                if (id.equals(MyDevicesCardCodec.syntheticDeviceId(device.getAddress(), null))) return device;
+            }
+        } catch (RuntimeException error) {
+            ProbeLog.failure("MYDEVICES_PANEL_DEVICE_LOOKUP_FAILED", error);
+        }
+        return null;
+    }
+
+    private void openBluetooth(Activity activity, BluetoothDevice device) {
+        if (device != null) {
+            // Exact native BtDetailPageFragment.H(String) contract, MyDevices 17.25.15;
+            // WirelessSettings 17.6.5 receives Bundle["device"] in its profile fragment.
+            Bundle args = new Bundle();
+            args.putParcelable("device", device);
+            try {
+                activity.startActivity(new Intent("wireless.settings.DEVICE_PROFILES_SETTINGS")
+                        .setPackage("com.oplus.wirelesssettings")
+                        .putExtra(":settings:show_fragment_args", args));
+                activity.finish();
+                return;
+            } catch (RuntimeException error) {
+                ProbeLog.failure("MYDEVICES_PANEL_BLUETOOTH_DETAIL_FALLBACK", error);
+            }
+        }
+        try {
+            activity.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+            activity.finish();
+        } catch (RuntimeException error) { failed(activity, error); }
+    }
+
+    private void openApp(Activity activity, String pkg) {
+        try {
+            Intent intent = app.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (intent != null) activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            else activity.startIntentSender(app.getPackageManager().getLaunchIntentSenderForPackage(pkg), null, 0, 0, 0);
+            activity.finish();
+        } catch (RuntimeException | IntentSender.SendIntentException error) { failed(activity, error); }
+    }
+
+    private void failed(Activity activity, Exception error) {
+        ProbeLog.failure("MYDEVICES_PANEL_ACTION_FAILED", error);
+        Toast.makeText(activity, "无法打开目标页面，请确认应用已安装并启用", Toast.LENGTH_SHORT).show();
+    }
+
+
+    @Override public void close() {
+        closed = true;
+        ready = false;
+        requests.clear();
+        worker.shutdown();
+        // Keep scoped fragment hooks until native destruction has completed; their parent
+        // lifecycle adapter must still be present while the framework tears down the sheets.
+        main.post(() -> {
+            for (Activity activity : new ArrayList<>(sessions.keySet())) {
+                Session session = sessions.get(activity);
+                if (session != null) session.stopData();
+                activity.finish();
+            }
+            main.post(() -> {
+                for (Activity activity : new ArrayList<>(sessions.keySet())) release(activity);
+                for (XposedInterface.HookHandle hook : hooks) hook.unhook();
+                hooks.clear();
+            });
+        });
+    }
+}

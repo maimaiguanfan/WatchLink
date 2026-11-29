@@ -577,7 +577,6 @@ internal fun WatchLinkScreen(
                             WatchLinkPage.MY_DEVICES -> myDevicesPage(
                                 state = state,
                                 onMyDevicesCardEnable = onMyDevicesCardEnable,
-                                onMyDevicesTapTarget = onMyDevicesTapTarget,
                                 onRequestMyDevicesScope = onRequestMyDevicesScope,
                             )
                             WatchLinkPage.WIFI -> wifiPage(
@@ -1515,11 +1514,9 @@ private fun LazyListScope.batteryPage(
 private fun LazyListScope.myDevicesPage(
     state: WatchLinkUiState,
     onMyDevicesCardEnable: (Boolean) -> Unit,
-    onMyDevicesTapTarget: (String) -> Unit,
     onRequestMyDevicesScope: () -> Unit,
 ) {
     val enabled = state.effectiveMyDevicesCardEnabled
-    val tapTarget = state.effectiveMyDevicesTapTarget
     val scope = state.scope
     val checks = state.checks
     val trusted = checks == null || checks.myDevicesTrusted
@@ -1552,55 +1549,9 @@ private fun LazyListScope.myDevicesPage(
             }
             ExpandableSection(visible = enabled) {
                 HorizontalDivider()
-                val options = listOf("华为运动健康", "WatchLink")
-                val selectedIndex = if (tapTarget == WatchLinkPrefs.TAP_TARGET_WATCHLINK) 1 else 0
-                var expanded by remember { mutableStateOf(false) }
                 BasicComponent(
-                    title = "点击卡片打开",
-                    enabled = state.canToggleMyDevicesCard,
-                    onClick = { if (state.canToggleMyDevicesCard) expanded = true },
-                    endActions = {
-                        Box(contentAlignment = Alignment.CenterEnd) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = options[selectedIndex],
-                                    fontSize = 14.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                )
-                                DropdownArrowEndAction(
-                                    actionColor = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                )
-                            }
-                            WindowListPopup(
-                                show = expanded,
-                                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                alignment = PopupPositionProvider.Align.End,
-                                onDismissRequest = { expanded = false },
-                            ) {
-                                ListPopupColumn {
-                                    options.forEachIndexed { idx, label ->
-                                        DropdownImpl(
-                                            text = label,
-                                            optionSize = options.size,
-                                            isSelected = idx == selectedIndex,
-                                            index = idx,
-                                            onSelectedIndexChange = { picked ->
-                                                expanded = false
-                                                val nextTarget = if (picked == 1) WatchLinkPrefs.TAP_TARGET_WATCHLINK
-                                                else WatchLinkPrefs.TAP_TARGET_HEALTH
-                                                if (nextTarget != tapTarget) {
-                                                    onMyDevicesTapTarget(nextTarget)
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    },
+                    title = "点击卡片打开手表面板",
+                    summary = "设备空间与桌面卡片统一提供华为运动健康、WatchLink 和蓝牙设置三个入口",
                 )
             }
         }
@@ -2149,7 +2100,7 @@ private fun LazyListScope.guidePage(
             HorizontalDivider()
             BasicComponent(
                 title = "设备空间卡片（需勾选设备空间）",
-                summary = "需额外勾选「我的设备 / 设备空间（com.heytap.mydevices）」，不依赖 OPPO 健康，也无需 WatchLink 常驻后台。运动健康会自动同步手表图标、连接状态与电量到设备空间；可在设置页自定义点击卡片打开华为运动健康或 WatchLink。"
+                summary = "需额外勾选「我的设备 / 设备空间（com.heytap.mydevices）」，不依赖 OPPO 健康，也无需 WatchLink 常驻后台。运动健康会自动同步手表图标、连接状态与电量到设备空间；点击卡片或桌面卡片会先打开手表面板，可选择华为运动健康、WatchLink 或蓝牙设置。"
             )
             HorizontalDivider()
             BasicComponent(

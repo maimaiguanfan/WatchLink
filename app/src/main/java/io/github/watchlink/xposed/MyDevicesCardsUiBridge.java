@@ -23,8 +23,8 @@ import java.util.List;
 
 /**
  * Lightweight UI-process bridge for com.heytap.mydevices:cards (which hosts DeviceCardHomeActivity
- * and HomeCardView). Intercepts taps on WatchLink's virtual watch card and opens either Huawei
- * Health or WatchLink according to RemotePreferences, with zero WatchLink process wake-up.
+ * and HomeCardView). Virtual watch taps open a native host bottom sheet with three destinations.
+ * Opening the panel never starts the WatchLink app process.
  */
 @RequiresApi(34)
 final class MyDevicesCardsUiBridge {
@@ -39,6 +39,7 @@ final class MyDevicesCardsUiBridge {
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
 
     private volatile boolean active = true;
+    private MyDevicesWatchPanel panel;
     private float downX;
     private float downY;
     private boolean trackingTap;
@@ -52,6 +53,7 @@ final class MyDevicesCardsUiBridge {
     }
 
     void install() {
+        panel = new MyDevicesWatchPanel(module, loader, app, () -> active && isCardEnabled());
         installQuickAppTap();
         installDesktopTap();
         installDesktopProviderTap();
@@ -84,7 +86,7 @@ final class MyDevicesCardsUiBridge {
                         long now = System.currentTimeMillis();
                         if (now - lastTapLaunchMs > 600L) {
                             lastTapLaunchMs = now;
-                            if (launchConfiguredTapTarget(((View) view).getContext(), "HOME")) {
+                            if (openPanel(((View) view).getContext(), "HOME", findDeviceId(view))) {
                                 return Boolean.TRUE;
                             }
                         }
@@ -103,6 +105,7 @@ final class MyDevicesCardsUiBridge {
 
     void close() {
         active = false;
+        if (panel != null) panel.close();
         synchronized (handles) {
             for (XposedInterface.HookHandle h : handles) {
                 try { h.unhook(); } catch (RuntimeException ignored) {}
@@ -150,7 +153,7 @@ final class MyDevicesCardsUiBridge {
                         if (isVirtualDeviceId(extras.getString("deviceId"))) {
                             boolean enabled = isCardEnabled();
                             ProbeLog.info("MYDEVICES_CARD_TAP_RECEIVED route=QUICK_APP enabled=" + enabled);
-                            if (enabled && launchConfiguredTapTarget(app, "QUICK_APP")) {
+                            if (enabled && openPanel(app, "QUICK_APP", extras.getString("deviceId"))) {
                                 return new Bundle();
                             }
                         }
@@ -197,7 +200,7 @@ final class MyDevicesCardsUiBridge {
                     try {
                         Object id = getId.invoke(chain.getArg(0));
                         if (isVirtualDeviceId(id) && chain.getThisObject() instanceof Activity ctx
-                                && launchConfiguredTapTarget(ctx, "DESKTOP_ACTIVITY")) {
+                                && openPanel(ctx, "DESKTOP_ACTIVITY", (String) id)) {
                             // The original onCreate finishes its trampoline after this method returns.
                             return null;
                         }
@@ -230,7 +233,7 @@ final class MyDevicesCardsUiBridge {
                         && chain.getArg(2) instanceof Bundle extras) {
                     try {
                         if (isVirtualDeviceId(extras.getString("com.oplus.cardparser.params.deviceId"))
-                                && launchConfiguredTapTarget(app, "DESKTOP_PROVIDER")) return null;
+                                && openPanel(app, "DESKTOP_PROVIDER", extras.getString("com.oplus.cardparser.params.deviceId"))) return null;
                     } catch (RuntimeException error) {
                         ProbeLog.failure("MYDEVICES_CARD_TAP_FAILED route=DESKTOP_PROVIDER", error);
                     }
@@ -246,6 +249,26 @@ final class MyDevicesCardsUiBridge {
 
     private static boolean isVirtualDeviceId(Object id) {
         return id instanceof String value && value.startsWith(MyDevicesCardCodec.DEVICE_ID_PREFIX);
+    }
+
+    private boolean openPanel(Context context, String route, String deviceId) {
+        if (panel != null && panel.open(context, deviceId)) return true;
+        // Future incompatible host versions retain the previously configured direct launch.
+        ProbeLog.info("MYDEVICES_PANEL_UNAVAILABLE route=" + route);
+        return launchConfiguredTapTarget(context, route);
+    }
+
+    private static String findDeviceId(Object view) {
+        // HomeCardView stores its bound device ID as a String (17.25.15, field j).
+        for (Field field : view.getClass().getDeclaredFields()) {
+            if (field.getType() != String.class) continue;
+            try {
+                field.setAccessible(true);
+                Object value = field.get(view);
+                if (isVirtualDeviceId(value)) return (String) value;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        return null;
     }
 
     private boolean launchConfiguredTapTarget(Context context, String route) {
