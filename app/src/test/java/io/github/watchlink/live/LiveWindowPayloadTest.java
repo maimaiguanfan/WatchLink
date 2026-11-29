@@ -38,7 +38,7 @@ public class LiveWindowPayloadTest {
         Map<String, Object> capsule = (Map<String, Object>) root.get("notification.live.capsule");
         assertNotNull(capsule);
         assertEquals(1L, capsule.get("notification.live.capsuleStatus"));
-        assertEquals(Boolean.TRUE, capsule.get("notification.live.capsuleRemind"));
+        assertEquals(Boolean.FALSE, capsule.get("notification.live.capsuleRemind"));
         assertEquals("美团外卖", capsule.get("notification.live.capsuleTitle"));
         assertEquals("预计10分钟", capsule.get("notification.live.capsuleContent"));
     }

@@ -17,10 +17,14 @@ import io.github.watchlink.diagnostics.DiagnosticShare
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
+import io.github.watchlink.ui.AppUpdateStatus
+import io.github.watchlink.ui.AppUpdateUiState
 import io.github.watchlink.ui.HomeChecks
 import io.github.watchlink.ui.WatchLinkUiState
 import io.github.watchlink.ui.WifiBulkItem
 import io.github.watchlink.ui.WifiBulkUiState
+import io.github.watchlink.update.AppUpdater
+import io.github.watchlink.update.ReleaseUpdateModel
 import io.github.watchlink.validation.CalendarHostControl
 import io.github.watchlink.validation.ClockHostControl
 import io.github.watchlink.validation.HealthHostControl
@@ -57,6 +61,7 @@ internal object WatchLinkController {
     private var resumedActivities = 0
     private var pollJob: Job? = null
     private var bulkSyncJob: Job? = null
+    private var updateJob: Job? = null
 
     var ui by mutableStateOf(WatchLinkUiState())
         private set
@@ -1510,6 +1515,165 @@ internal object WatchLinkController {
         val profile = "https://www.coolapk.com/u/1224931".toUri()
         if (!launchIfAvailable(activity, Intent(Intent.ACTION_VIEW, profile).setPackage("com.coolapk.market"))) {
             open(activity, Intent(Intent.ACTION_VIEW, profile))
+        }
+    }
+
+    fun openGitHubRepo(activity: Activity) {
+        open(activity, Intent(Intent.ACTION_VIEW, ReleaseUpdateModel.REPO_URL.toUri()))
+    }
+
+    fun openReleasePage(activity: Activity) {
+        val url = ui.appUpdate.release?.htmlUrl()?.takeIf { it.isNotBlank() }
+            ?: ReleaseUpdateModel.RELEASES_PAGE_URL
+        open(activity, Intent(Intent.ACTION_VIEW, url.toUri()))
+    }
+
+    fun checkForUpdates() {
+        val status = ui.appUpdate.status
+        if (status == AppUpdateStatus.CHECKING || status == AppUpdateStatus.DOWNLOADING) return
+        updateJob?.cancel()
+        ui = ui.copy(
+            appUpdate = AppUpdateUiState(status = AppUpdateStatus.CHECKING),
+            message = null,
+        )
+        updateJob = scope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    AppUpdater.checkLatestRelease(BuildConfig.VERSION_NAME)
+                }
+                ui = when (outcome) {
+                    is AppUpdater.CheckOutcome.UpdateAvailable -> ui.copy(
+                        appUpdate = AppUpdateUiState(
+                            status = AppUpdateStatus.AVAILABLE,
+                            release = outcome.release,
+                            totalBytes = outcome.release.apkSizeBytes(),
+                        ),
+                    )
+                    is AppUpdater.CheckOutcome.UpToDate -> ui.copy(
+                        appUpdate = AppUpdateUiState(
+                            status = AppUpdateStatus.UP_TO_DATE,
+                            release = outcome.latest,
+                        ),
+                    )
+                    is AppUpdater.CheckOutcome.Failed -> ui.copy(
+                        appUpdate = AppUpdateUiState(
+                            status = AppUpdateStatus.ERROR,
+                            errorMessage = outcome.message,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ui = ui.copy(
+                    appUpdate = AppUpdateUiState(
+                        status = AppUpdateStatus.ERROR,
+                        errorMessage = e.message ?: "检测更新失败，请稍后重试",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(activity: Activity) {
+        val current = ui.appUpdate
+        if (current.status == AppUpdateStatus.DOWNLOADING) return
+        val existingPath = current.downloadedApkPath
+        if (current.status == AppUpdateStatus.READY_TO_INSTALL && !existingPath.isNullOrBlank()) {
+            val file = java.io.File(existingPath)
+            if (file.isFile && file.length() > 0L) {
+                launchInstaller(activity, file)
+                return
+            }
+        }
+        val release = current.release ?: return
+        if (release.apkUrl().isNullOrBlank()) {
+            openReleasePage(activity)
+            return
+        }
+        updateJob?.cancel()
+        ui = ui.copy(
+            appUpdate = current.copy(
+                status = AppUpdateStatus.DOWNLOADING,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes(),
+                activeMirror = "",
+                downloadedApkPath = null,
+                errorMessage = null,
+            ),
+            message = null,
+        )
+        val activityRef = java.lang.ref.WeakReference(activity)
+        updateJob = scope.launch {
+            try {
+                val apkFile = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadReleaseApk(appContext, release) { downloaded, total, mirror ->
+                        scope.launch {
+                            if (ui.appUpdate.status == AppUpdateStatus.DOWNLOADING) {
+                                ui = ui.copy(
+                                    appUpdate = ui.appUpdate.copy(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = total,
+                                        activeMirror = mirror,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                ui = ui.copy(
+                    appUpdate = ui.appUpdate.copy(
+                        status = AppUpdateStatus.READY_TO_INSTALL,
+                        downloadedBytes = apkFile.length(),
+                        totalBytes = apkFile.length(),
+                        downloadedApkPath = apkFile.absolutePath,
+                        errorMessage = null,
+                    ),
+                )
+                val targetActivity = activityRef.get()
+                if (targetActivity != null && !targetActivity.isFinishing && !targetActivity.isDestroyed) {
+                    launchInstaller(targetActivity, apkFile)
+                }
+            } catch (_: CancellationException) {
+                ui = ui.copy(
+                    appUpdate = ui.appUpdate.copy(
+                        status = AppUpdateStatus.AVAILABLE,
+                        downloadedBytes = 0L,
+                        activeMirror = "",
+                        errorMessage = null,
+                    ),
+                )
+            } catch (e: Exception) {
+                ui = ui.copy(
+                    appUpdate = ui.appUpdate.copy(
+                        status = AppUpdateStatus.AVAILABLE,
+                        downloadedBytes = 0L,
+                        activeMirror = "",
+                        errorMessage = e.message ?: "下载失败，请重试或前往浏览器下载",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        if (ui.appUpdate.status == AppUpdateStatus.DOWNLOADING) {
+            updateJob?.cancel()
+            updateJob = null
+        }
+    }
+
+    private fun launchInstaller(activity: Activity, apkFile: java.io.File) {
+        when (val outcome = AppUpdater.installApk(activity, apkFile)) {
+            AppUpdater.InstallOutcome.Launched -> {
+                ui = ui.copy(message = null)
+            }
+            AppUpdater.InstallOutcome.NeedsUnknownSourcesPermission -> {
+                ui = ui.copy(message = "请先在系统设置中允许 WatchLink 安装未知应用，授权后返回点击「立即安装」。")
+            }
+            is AppUpdater.InstallOutcome.Failed -> {
+                ui = ui.copy(message = outcome.message)
+            }
         }
     }
 

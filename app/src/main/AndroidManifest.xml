@@ -7,6 +7,10 @@
     <!-- ColorOS Clock protects ACTION_SHOW_ALARMS with this normal permission. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
+    <!-- On-demand manual update check and APK installation from GitHub Releases. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.SHOW_ALARMS" />

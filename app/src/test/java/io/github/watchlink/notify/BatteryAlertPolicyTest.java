@@ -57,7 +57,12 @@ public class BatteryAlertPolicyTest {
         assertNull(policy.onPhoneSample(
                 phoneSample(95, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, false, 0, false, false, 2_000L),
                 true, false, 20));
-        // Reach 100% -> fires once.
+        // Reach 100% while still STATUS_CHARGING (CV trickle phase) -> must wait for true full.
+        assertNull(policy.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, false, 0, false, false, 2_500L),
+                true, false, 20));
+
+        // Transition to BATTERY_STATUS_FULL at 100% -> fires once.
         BatteryAlertPolicy.PhoneAlert alert = policy.onPhoneSample(
                 phoneSample(100, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 3_000L),
                 true, false, 20);
@@ -71,18 +76,109 @@ public class BatteryAlertPolicyTest {
                 phoneSample(100, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 4_000L),
                 true, false, 20));
 
-        // Unplug and replug at 98% -> fires again at 100%.
+        // Unplug and replug at 98% -> 100% CHARGING still waits; 100% NOT_CHARGING sustained 20s fires fallback.
         assertNull(policy.onPhoneSample(
                 phoneSample(98, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 5_000L),
                 true, false, 20));
         assertNull(policy.onPhoneSample(
                 phoneSample(98, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, false, 0, false, false, 6_000L),
                 true, false, 20));
-        BatteryAlertPolicy.PhoneAlert second = policy.onPhoneSample(
+        assertNull(policy.onPhoneSample(
                 phoneSample(100, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, false, 0, false, false, 7_000L),
+                true, false, 20));
+        assertNull(policy.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 10_000L),
+                true, false, 20));
+        assertTrue(policy.pendingSustainCheckDelayMs(10_000L) > 0L);
+        assertNull(policy.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 25_000L),
+                true, false, 20));
+        BatteryAlertPolicy.PhoneAlert second = policy.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 30_000L),
                 true, false, 20);
         assertNotNull(second);
         assertEquals(BatteryAlertPolicy.PhoneFullKind.STANDARD_100, second.fullKind());
+        assertEquals(100, second.level());
+    }
+
+    @Test
+    public void phoneDropFrom100To99NeverTriggersFullAlert() {
+        // 1) Unplugged drop 100% -> 99% never fires.
+        BatteryAlertPolicy unplugged = new BatteryAlertPolicy();
+        assertNull(unplugged.onPhoneSample(
+                phoneSample(100, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 1_000L),
+                true, false, 20));
+        assertNull(unplugged.onPhoneSample(
+                phoneSample(99, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 2_000L),
+                true, false, 20));
+
+        // 2) Plugged in already at 100%, then drops 100% -> 99% while plugged -> must never fire.
+        BatteryAlertPolicy pluggedAtFull = new BatteryAlertPolicy();
+        assertNull(pluggedAtFull.onPhoneSample(
+                phoneSample(100, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 1_000L),
+                true, false, 20));
+        assertNull(pluggedAtFull.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 2_000L),
+                true, false, 20));
+        assertNull(pluggedAtFull.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 3_000L),
+                true, false, 20));
+        assertNull(pluggedAtFull.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 30_000L),
+                true, false, 20));
+        assertNull(pluggedAtFull.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 35_000L),
+                true, false, 20));
+        assertNull(pluggedAtFull.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 40_000L),
+                true, false, 20));
+
+        // 3) Actively charged 95% -> 100% (trickle), then drops 100% -> 99% (stale STATUS_FULL / NOT_CHARGING / DISCHARGING) -> must never fire.
+        BatteryAlertPolicy trickleDrop = new BatteryAlertPolicy();
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(95, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, false, 0, false, false, 1_000L),
+                true, false, 20));
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, false, 0, false, false, 2_000L),
+                true, false, 20));
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 3_000L),
+                true, false, 20));
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 4_000L),
+                true, false, 20));
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, false, 0, false, false, 35_000L),
+                true, false, 20));
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(99, 1, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 40_000L),
+                true, false, 20));
+        // Unplug during 100% trickle then drop to 99% -> must never fire.
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(100, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 45_000L),
+                true, false, 20));
+        assertNull(trickleDrop.onPhoneSample(
+                phoneSample(99, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 50_000L),
+                true, false, 20));
+    }
+
+    @Test
+    public void phoneFullRequiresActiveChargingInCurrentPlugSession() {
+        BatteryAlertPolicy policy = new BatteryAlertPolicy();
+        // Seed unplugged at 95%.
+        assertNull(policy.onPhoneSample(
+                phoneSample(95, 0, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 1_000L),
+                true, false, 20));
+        // Plugged into weak/unpowered source reporting DISCHARGING/NOT_CHARGING without ever actively charging.
+        assertNull(policy.onPhoneSample(
+                phoneSample(95, 1, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 2_000L),
+                true, false, 20));
+        assertNull(policy.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_DISCHARGING, false, false, false, false, 0, false, false, 3_000L),
+                true, false, 20));
+        assertNull(policy.onPhoneSample(
+                phoneSample(100, 1, BatteryAlertPolicy.STATUS_FULL, false, false, false, false, 0, false, false, 4_000L),
+                true, false, 20));
     }
 
     @Test
@@ -92,7 +188,11 @@ public class BatteryAlertPolicyTest {
         assertNull(policy.onPhoneSample(
                 phoneSample(85, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 90, false, false, 1_000L),
                 true, false, 20));
-        // Hits 90% and stops charging with regularLimitActive=true -> immediately fires COLOROS_CHARGE_LIMIT.
+        // Reaches 90% while ColorOS is still actively topping off (STATUS_CHARGING) -> must wait!
+        assertNull(policy.onPhoneSample(
+                phoneSample(90, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 90, true, true, 1_500L),
+                true, false, 20));
+        // Stops charging at 90% with regularLimitActive=true -> immediately fires COLOROS_CHARGE_LIMIT.
         BatteryAlertPolicy.PhoneAlert alert = policy.onPhoneSample(
                 phoneSample(90, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, true, 90, true, true, 2_000L),
                 true, false, 20);
@@ -119,24 +219,32 @@ public class BatteryAlertPolicyTest {
     }
 
     @Test
-    public void colorosChargeLimitSustainedWithoutExplicitStatusAlsoFires() {
+    public void colorosChargeLimitWaitsUntilChargingStopsThenFires() {
         BatteryAlertPolicy policy = new BatteryAlertPolicy();
         assertNull(policy.onPhoneSample(
                 phoneSample(78, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 80, false, false, 1_000L),
                 true, false, 20));
-        // Reaches 80% while status still reports CHARGING -> arms 15s sustain check.
+        // Reaches 80% while still actively charging (even for > 60s or with protection flags already set) -> must NOT fire.
         assertNull(policy.onPhoneSample(
                 phoneSample(80, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 80, false, false, 10_000L),
                 true, false, 20));
-        assertTrue(policy.pendingSustainCheckDelayMs(10_000L) > 0L);
-
-        // Before 15s -> still waiting.
+        assertTrue(policy.pendingSustainCheckDelayMs(10_000L) < 0L);
         assertNull(policy.onPhoneSample(
-                phoneSample(80, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 80, false, false, 20_000L),
+                phoneSample(80, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 80, true, true, 90_000L),
                 true, false, 20));
-        // At >= 15s -> fires COLOROS_CHARGE_LIMIT.
+        assertTrue(policy.pendingSustainCheckDelayMs(90_000L) < 0L);
+
+        // Once charging actually stops (STATUS_NOT_CHARGING without explicit protection flags) -> arms 15s sustain check.
+        assertNull(policy.onPhoneSample(
+                phoneSample(80, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, true, 80, false, false, 100_000L),
+                true, false, 20));
+        assertTrue(policy.pendingSustainCheckDelayMs(100_000L) > 0L);
+        assertNull(policy.onPhoneSample(
+                phoneSample(80, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, true, 80, false, false, 110_000L),
+                true, false, 20));
+        // At >= 15s of NOT_CHARGING -> fires COLOROS_CHARGE_LIMIT.
         BatteryAlertPolicy.PhoneAlert alert = policy.onPhoneSample(
-                phoneSample(80, 1, BatteryAlertPolicy.STATUS_CHARGING, false, false, false, true, 80, false, false, 25_000L),
+                phoneSample(80, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING, false, false, false, true, 80, false, false, 115_000L),
                 true, false, 20);
         assertNotNull(alert);
         assertEquals(BatteryAlertPolicy.PhoneFullKind.COLOROS_CHARGE_LIMIT, alert.fullKind());

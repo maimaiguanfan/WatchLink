@@ -4,12 +4,15 @@ package io.github.watchlink.notify;
  * Pure-Java state machine for bidirectional phone <-> watch battery and charging alerts.
  *
  * <ul>
- *   <li>Phone -> Watch full alert: fires once per plug session on 100%/FULL, ColorOS charging
- *       limit ({@code regular_charge_protection_switch_state=1} +
+ *   <li>Phone -> Watch full alert: fires once per plug session only after active charging below
+ *       target has been observed, when standard 100% reaches true full ({@code BATTERY_STATUS_FULL}
+ *       or sustained {@code NOT_CHARGING} at 100% — never immediately on trickle 100%
+ *       {@code STATUS_CHARGING} and never on a 100->99 drop), ColorOS charging limit
+ *       ({@code regular_charge_protection_switch_state=1} +
  *       {@code regular_charge_protection_open_power_level}), or sustained generic {@code NOT_CHARGING}
- *       cap (>= 80%). Explicitly excludes ColorOS smart-charging overnight pause
- *       ({@code smart_charge_protection_status > 0}), bypass charging ({@code bypass_charge_state > 0}),
- *       and battery overheat.</li>
+ *       cap (>= 80% at session peak). Explicitly excludes {@code DISCHARGING}/{@code UNKNOWN},
+ *       ColorOS smart-charging overnight pause ({@code smart_charge_protection_status > 0}),
+ *       bypass charging ({@code bypass_charge_state > 0}), and battery overheat.</li>
  *   <li>Phone -> Watch low alert: fires once when unplugged battery drops to {@code <= threshold}
  *       (1..80%, default 20%), resetting on plug-in or recovery to {@code min(100, threshold + 5)}.</li>
  *   <li>Watch -> Phone full alert: fires once per watch charging session when connected &amp; charging
@@ -31,6 +34,7 @@ public final class BatteryAlertPolicy {
     public static final int MAX_REGULAR_LIMIT_LEVEL = 99;
     public static final int GENERIC_CAP_MIN_LEVEL = 80;
     public static final long COLOROS_LIMIT_SUSTAIN_MS = 15_000L;
+    public static final long STANDARD_FULL_NOT_CHARGING_SUSTAIN_MS = 20_000L;
     public static final long GENERIC_NOT_CHARGING_SUSTAIN_MS = 20_000L;
     public static final long NATIVE_WATCH_FULL_DEDUP_MS = 60_000L;
 
@@ -76,9 +80,11 @@ public final class BatteryAlertPolicy {
     // Phone state
     private boolean phoneSeeded;
     private boolean phoneWasPlugged;
-    private boolean phoneSawNotFullInPlugSession;
+    private boolean phoneSawActiveChargingInPlugSession;
     private boolean phoneFullNotifiedForPlug;
+    private int maxLevelInPlugSession = -1;
     private long colorosLimitReachedSinceMs = -1L;
+    private long standardFullNotChargingSinceMs = -1L;
     private long genericNotChargingSinceMs = -1L;
     private boolean phoneLowNotified;
 
@@ -93,9 +99,11 @@ public final class BatteryAlertPolicy {
     public synchronized void resetAll() {
         phoneSeeded = false;
         phoneWasPlugged = false;
-        phoneSawNotFullInPlugSession = false;
+        phoneSawActiveChargingInPlugSession = false;
         phoneFullNotifiedForPlug = false;
+        maxLevelInPlugSession = -1;
         colorosLimitReachedSinceMs = -1L;
+        standardFullNotChargingSinceMs = -1L;
         genericNotChargingSinceMs = -1L;
         phoneLowNotified = false;
         watchSeeded = false;
@@ -135,13 +143,17 @@ public final class BatteryAlertPolicy {
         if (!phoneSeeded) {
             phoneSeeded = true;
             phoneWasPlugged = plugged;
+            maxLevelInPlugSession = plugged ? level : -1;
             PhoneFullKind initialFull = evaluateFullKindLocked(sample, now);
             if (plugged) {
+                int target = effectiveFullTarget(sample);
                 phoneFullNotifiedForPlug = initialFull != null;
-                phoneSawNotFullInPlugSession = initialFull == null;
+                phoneSawActiveChargingInPlugSession = initialFull == null
+                        && sample.status() == STATUS_CHARGING
+                        && level < target;
             } else {
                 phoneFullNotifiedForPlug = false;
-                phoneSawNotFullInPlugSession = false;
+                phoneSawActiveChargingInPlugSession = false;
             }
             phoneLowNotified = !plugged && level <= lowThreshold;
             return null;
@@ -152,24 +164,31 @@ public final class BatteryAlertPolicy {
                 // Fresh plug-in session.
                 phoneWasPlugged = true;
                 phoneFullNotifiedForPlug = false;
-                phoneSawNotFullInPlugSession = false;
+                phoneSawActiveChargingInPlugSession = false;
+                maxLevelInPlugSession = level;
                 colorosLimitReachedSinceMs = -1L;
+                standardFullNotChargingSinceMs = -1L;
                 genericNotChargingSinceMs = -1L;
+            } else if (level > maxLevelInPlugSession) {
+                maxLevelInPlugSession = level;
             }
             phoneLowNotified = false;
 
+            int target = effectiveFullTarget(sample);
             PhoneFullKind fullKind = evaluateFullKindLocked(sample, now);
             if (fullKind == null) {
-                phoneSawNotFullInPlugSession = true;
-                int target = effectiveFullTarget(sample);
-                if (sample.status() == STATUS_CHARGING && level <= target - 3) {
-                    phoneFullNotifiedForPlug = false;
+                if (sample.status() == STATUS_CHARGING && level < target) {
+                    phoneSawActiveChargingInPlugSession = true;
+                    if (level <= target - 3) {
+                        phoneFullNotifiedForPlug = false;
+                        maxLevelInPlugSession = level;
+                    }
                 }
                 return null;
             }
-            if (!phoneFullNotifiedForPlug && phoneSawNotFullInPlugSession) {
+            if (!phoneFullNotifiedForPlug) {
                 phoneFullNotifiedForPlug = true;
-                if (fullAlertEnabled) {
+                if (phoneSawActiveChargingInPlugSession && fullAlertEnabled) {
                     return PhoneAlert.full(fullKind, level);
                 }
             }
@@ -178,8 +197,10 @@ public final class BatteryAlertPolicy {
             // Unplugged.
             phoneWasPlugged = false;
             phoneFullNotifiedForPlug = false;
-            phoneSawNotFullInPlugSession = false;
+            phoneSawActiveChargingInPlugSession = false;
+            maxLevelInPlugSession = -1;
             colorosLimitReachedSinceMs = -1L;
+            standardFullNotChargingSinceMs = -1L;
             genericNotChargingSinceMs = -1L;
 
             if (level >= resetLowAt) {
@@ -290,6 +311,10 @@ public final class BatteryAlertPolicy {
             long rem = COLOROS_LIMIT_SUSTAIN_MS - Math.max(0L, nowElapsedMs - colorosLimitReachedSinceMs);
             if (rem > 0L) best = rem;
         }
+        if (standardFullNotChargingSinceMs >= 0L) {
+            long rem = STANDARD_FULL_NOT_CHARGING_SUSTAIN_MS - Math.max(0L, nowElapsedMs - standardFullNotChargingSinceMs);
+            if (rem > 0L && (best < 0L || rem < best)) best = rem;
+        }
         if (genericNotChargingSinceMs >= 0L) {
             long rem = GENERIC_NOT_CHARGING_SUSTAIN_MS - Math.max(0L, nowElapsedMs - genericNotChargingSinceMs);
             if (rem > 0L && (best < 0L || rem < best)) best = rem;
@@ -307,26 +332,37 @@ public final class BatteryAlertPolicy {
     }
 
     private PhoneFullKind evaluateFullKindLocked(PhoneSample sample, long now) {
-        if (sample.overheat() || sample.bypassCharging() || sample.smartChargeProtecting()) {
+        int status = sample.status();
+        if (sample.plugged() == 0
+                || status == STATUS_DISCHARGING
+                || status == STATUS_UNKNOWN
+                || sample.overheat()
+                || sample.bypassCharging()
+                || sample.smartChargeProtecting()) {
             colorosLimitReachedSinceMs = -1L;
+            standardFullNotChargingSinceMs = -1L;
             genericNotChargingSinceMs = -1L;
             return null;
         }
         int level = sample.level();
-        int status = sample.status();
         boolean validRegularLimit = sample.regularLimitEnabled()
                 && sample.regularLimitLevel() >= MIN_REGULAR_LIMIT_LEVEL
                 && sample.regularLimitLevel() <= MAX_REGULAR_LIMIT_LEVEL;
 
-        // 1) ColorOS explicit charging limit (e.g. 80/85/90/95%).
+        // 1) ColorOS explicit charging limit (e.g. 80/85/90/95%):
+        //    ColorOS may continue charging briefly after reaching the target percentage before
+        //    cutting off; never trigger while status is still STATUS_CHARGING — wait until
+        //    charging actually stops (STATUS_FULL or STATUS_NOT_CHARGING).
         if (validRegularLimit && level >= sample.regularLimitLevel()) {
-            boolean explicitStop = status == STATUS_FULL
-                    || status == STATUS_NOT_CHARGING
-                    || sample.regularLimitActive()
-                    || sample.chargeProtectionActive();
-            if (explicitStop) {
+            standardFullNotChargingSinceMs = -1L;
+            genericNotChargingSinceMs = -1L;
+            boolean chargingStopped = status == STATUS_FULL || status == STATUS_NOT_CHARGING;
+            if (!chargingStopped) {
                 colorosLimitReachedSinceMs = -1L;
-                genericNotChargingSinceMs = -1L;
+                return null;
+            }
+            if (status == STATUS_FULL || sample.regularLimitActive() || sample.chargeProtectionActive()) {
+                colorosLimitReachedSinceMs = -1L;
                 return PhoneFullKind.COLOROS_CHARGE_LIMIT;
             }
             if (colorosLimitReachedSinceMs < 0L) {
@@ -334,7 +370,6 @@ public final class BatteryAlertPolicy {
             } else if (now >= colorosLimitReachedSinceMs
                     && (now - colorosLimitReachedSinceMs) >= COLOROS_LIMIT_SUSTAIN_MS) {
                 colorosLimitReachedSinceMs = -1L;
-                genericNotChargingSinceMs = -1L;
                 return PhoneFullKind.COLOROS_CHARGE_LIMIT;
             }
             return null;
@@ -342,14 +377,36 @@ public final class BatteryAlertPolicy {
             colorosLimitReachedSinceMs = -1L;
         }
 
-        // 2) Standard 100% / BATTERY_STATUS_FULL.
-        if (level >= 100 || status == STATUS_FULL) {
+        // 2) Standard 100% true full: wait for BATTERY_STATUS_FULL (CV trickle complete),
+        //    or sustained NOT_CHARGING at 100% (20s) for chargers/kernels that never emit FULL.
+        //    Just reaching 100% with STATUS_CHARGING stays pending; level < 100 never matches.
+        if (level >= 100) {
             genericNotChargingSinceMs = -1L;
-            return PhoneFullKind.STANDARD_100;
+            if (status == STATUS_FULL) {
+                standardFullNotChargingSinceMs = -1L;
+                return PhoneFullKind.STANDARD_100;
+            }
+            if (status == STATUS_NOT_CHARGING) {
+                if (standardFullNotChargingSinceMs < 0L) {
+                    standardFullNotChargingSinceMs = now;
+                } else if (now >= standardFullNotChargingSinceMs
+                        && (now - standardFullNotChargingSinceMs) >= STANDARD_FULL_NOT_CHARGING_SUSTAIN_MS) {
+                    standardFullNotChargingSinceMs = -1L;
+                    return PhoneFullKind.STANDARD_100;
+                }
+            } else {
+                standardFullNotChargingSinceMs = -1L;
+            }
+            return null;
+        } else {
+            standardFullNotChargingSinceMs = -1L;
         }
 
-        // 3) Generic third-party / kernel charge-cap fallback: NOT_CHARGING at >= 80% sustained.
-        if (status == STATUS_NOT_CHARGING && level >= GENERIC_CAP_MIN_LEVEL) {
+        // 3) Generic third-party / kernel charge-cap fallback: NOT_CHARGING at >= 80% sustained
+        //    at session peak (never triggers on a battery-level drop such as 100% -> 99%).
+        if (status == STATUS_NOT_CHARGING
+                && level >= GENERIC_CAP_MIN_LEVEL
+                && level >= maxLevelInPlugSession) {
             if (genericNotChargingSinceMs < 0L) {
                 genericNotChargingSinceMs = now;
             } else if (now >= genericNotChargingSinceMs

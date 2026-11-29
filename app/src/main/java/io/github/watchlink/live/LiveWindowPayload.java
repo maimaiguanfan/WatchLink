@@ -111,9 +111,14 @@ public record LiveWindowPayload(
         return sha256Hex(raw).substring(0, 24);
     }
 
-    /** Encodes the verified SmartEdge JSON consumed by Huawei Health HandleIntentService / HwNotificationLiveMgr. */
+    /**
+     * Encodes the verified SmartEdge JSON consumed by Huawei Health HandleIntentService / HwNotificationLiveMgr.
+     * Standard live-window cards (Fluid Cloud, promoted notifications, timers) always stay silent
+     * ({@code capsuleRemind=false}); only explicit alert paths such as game revive reminders opt in via
+     * {@link #toSmartEdgeJson(boolean)}.
+     */
     public String toSmartEdgeJson() {
-        return toSmartEdgeJson(operation == OP_CREATE && !SOURCE_CLOCK_TIMER.equals(source));
+        return toSmartEdgeJson(false);
     }
 
     /** Encodes SmartEdge JSON with an explicit {@code capsuleRemind} flag (used for game revive vibration alerts). */

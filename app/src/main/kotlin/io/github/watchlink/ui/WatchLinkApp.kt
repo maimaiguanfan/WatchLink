@@ -17,11 +17,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -42,6 +44,7 @@ import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
+import io.github.watchlink.update.ReleaseUpdateModel
 import io.github.watchlink.validation.CalendarHostControl
 import io.github.watchlink.validation.ClockHostControl
 import io.github.watchlink.validation.HealthHostControl
@@ -71,6 +74,26 @@ internal data class WifiBulkUiState(
     val totalCount: Int = 0,
     val successCount: Int = 0,
     val summaryMessage: String? = null,
+)
+
+internal enum class AppUpdateStatus {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    AVAILABLE,
+    DOWNLOADING,
+    READY_TO_INSTALL,
+    ERROR,
+}
+
+internal data class AppUpdateUiState(
+    val status: AppUpdateStatus = AppUpdateStatus.IDLE,
+    val release: ReleaseUpdateModel.ReleaseInfo? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val activeMirror: String = "",
+    val downloadedApkPath: String? = null,
+    val errorMessage: String? = null,
 )
 
 internal data class WatchLinkUiState(
@@ -113,6 +136,7 @@ internal data class WatchLinkUiState(
     val message: String? = null,
     val predictiveBackEnabled: Boolean = true,
     val pendingToggles: Map<String, Boolean> = emptyMap(),
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
     private val canWriteHealth: Boolean
         get() = scope?.remotePrefsSupported() == true || healthHost?.reachable() == true
@@ -460,6 +484,11 @@ internal fun WatchLinkScreen(
     onRefresh: () -> Unit,
     onHealthDownload: () -> Unit,
     onCoolapk: () -> Unit,
+    onGitHub: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadInstallUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onOpenReleasePage: () -> Unit,
     onStartTest: () -> Unit,
     onCancelTest: () -> Unit,
     onStartLiveTest: () -> Unit,
@@ -504,7 +533,17 @@ internal fun WatchLinkScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (page) {
-                            WatchLinkPage.HOME -> homePage(state, onRefresh, onOpenPage, onPredictiveBackEnable)
+                            WatchLinkPage.HOME -> homePage(
+                                state = state,
+                                onRefresh = onRefresh,
+                                openPage = onOpenPage,
+                                onPredictiveBackEnable = onPredictiveBackEnable,
+                                onCheckUpdate = onCheckUpdate,
+                                onDownloadInstallUpdate = onDownloadInstallUpdate,
+                                onCancelUpdateDownload = onCancelUpdateDownload,
+                                onOpenReleasePage = onOpenReleasePage,
+                                onGitHub = onGitHub,
+                            )
                             WatchLinkPage.REMINDERS -> remindersPage(
                                 state = state,
                                 onEnable = onEnable,
@@ -577,7 +616,15 @@ internal fun WatchLinkScreen(
                                     onRawCommandDebugEnable, onHotReload, onRefresh, onShare,
                                 )
                             }
-                            WatchLinkPage.GUIDE -> guidePage(onCoolapk)
+                            WatchLinkPage.GUIDE -> guidePage(
+                                state = state,
+                                onCoolapk = onCoolapk,
+                                onGitHub = onGitHub,
+                                onCheckUpdate = onCheckUpdate,
+                                onDownloadInstallUpdate = onDownloadInstallUpdate,
+                                onCancelUpdateDownload = onCancelUpdateDownload,
+                                onOpenReleasePage = onOpenReleasePage,
+                            )
                         }
                     }
                 }
@@ -591,6 +638,11 @@ private fun LazyListScope.homePage(
     onRefresh: () -> Unit,
     openPage: (WatchLinkPage) -> Unit,
     onPredictiveBackEnable: (Boolean) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadInstallUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+    onGitHub: () -> Unit,
 ) {
     val issues = state.checks?.issues(state.scope).orEmpty()
     item("status") { StatusCard(state, issues, onRefresh) { openPage(WatchLinkPage.DIAGNOSTICS) } }
@@ -626,6 +678,16 @@ private fun LazyListScope.homePage(
             Menu(WatchLinkPage.DIAGNOSTICS.title, "提醒测试、宿主状态与日志导出") { openPage(WatchLinkPage.DIAGNOSTICS) }
             HorizontalDivider()
             Menu(WatchLinkPage.GUIDE.title, "配置步骤、作用域说明与版本信息") { openPage(WatchLinkPage.GUIDE) }
+            HorizontalDivider()
+            UpdateCheckSection(
+                update = state.appUpdate,
+                onCheckUpdate = onCheckUpdate,
+                onDownloadInstallUpdate = onDownloadInstallUpdate,
+                onCancelUpdateDownload = onCancelUpdateDownload,
+                onOpenReleasePage = onOpenReleasePage,
+            )
+            HorizontalDivider()
+            Menu("GitHub 项目主页", ReleaseUpdateModel.REPO_URL, onGitHub)
         }
     }
 }
@@ -825,7 +887,7 @@ private fun LazyListScope.livePage(
     val liveSummary = when {
         !state.canToggleLiveWindow -> "请先启用模块或打开运动健康"
         needsUmsScope -> "需授权「智慧服务」以读取流体云"
-        else -> "同步取餐、外卖、打车、出行、快递与排号进度"
+        else -> "静默同步取餐、外卖、打车、出行、快递与排号进度（无震动无响铃）"
     }
     val gameSummary = when {
         !state.canToggleGameFlashback -> "请先启用模块或打开运动健康"
@@ -1295,7 +1357,7 @@ private fun LazyListScope.batteryPage(
 
     val phoneFullSummary = when {
         !state.canToggleBatteryPhoneFullWatch -> "请先启用模块或打开运动健康"
-        else -> "手机充至 100% 或达到 ColorOS 充电上限时提醒手表（智能充电保护暂缓与旁路供电不触发），遵循手表静默推送规则"
+        else -> "手机完全充满或达到 ColorOS 充电上限时提醒手表（智能充电保护暂缓与旁路供电不触发），遵循手表静默推送规则"
     }
     val phoneLowSummary = when {
         !state.canToggleBatteryPhoneLowWatch -> "请先启用模块或打开运动健康"
@@ -2045,7 +2107,15 @@ private fun ScopeActions(
     }
 }
 
-private fun LazyListScope.guidePage(onCoolapk: () -> Unit) {
+private fun LazyListScope.guidePage(
+    state: WatchLinkUiState,
+    onCoolapk: () -> Unit,
+    onGitHub: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadInstallUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+) {
     item("guide-start-title") { SectionTitle("快速配置") }
     item("guide-start-card") {
         Card(Modifier.fillMaxWidth()) {
@@ -2146,7 +2216,177 @@ private fun LazyListScope.guidePage(onCoolapk: () -> Unit) {
                     "基线：时钟 $VERIFIED_CLOCK · 日历 $VERIFIED_CALENDAR · 智慧服务 $VERIFIED_UMS · 设备空间 $VERIFIED_MY_DEVICES · 无线设置 $VERIFIED_WIRELESS · 运动健康 $VERIFIED_HEALTH"
             )
             HorizontalDivider()
+            UpdateCheckSection(
+                update = state.appUpdate,
+                onCheckUpdate = onCheckUpdate,
+                onDownloadInstallUpdate = onDownloadInstallUpdate,
+                onCancelUpdateDownload = onCancelUpdateDownload,
+                onOpenReleasePage = onOpenReleasePage,
+            )
+            HorizontalDivider()
+            Menu("GitHub 项目主页", ReleaseUpdateModel.REPO_URL, onGitHub)
+            HorizontalDivider()
             Menu("作者的酷安主页", "查看更新日志与问题反馈", onCoolapk)
+        }
+    }
+}
+
+@Composable
+private fun UpdateCheckSection(
+    update: AppUpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onDownloadInstallUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+) {
+    val busy = update.status == AppUpdateStatus.CHECKING || update.status == AppUpdateStatus.DOWNLOADING
+    val summary = when (update.status) {
+        AppUpdateStatus.IDLE -> "当前版本 v${BuildConfig.VERSION_NAME}，通过国内 CDN 检测 GitHub 新版本"
+        AppUpdateStatus.CHECKING -> "正在通过国内 CDN 检测最新版本…"
+        AppUpdateStatus.UP_TO_DATE -> {
+            val src = update.release?.sourceLabel()?.takeIf { it.isNotBlank() }?.let { " · 节点 $it" }.orEmpty()
+            "当前已是最新版本 v${BuildConfig.VERSION_NAME}$src"
+        }
+        AppUpdateStatus.AVAILABLE -> {
+            val ver = update.release?.versionName().orEmpty()
+            val size = ReleaseUpdateModel.formatBytes(update.release?.apkSizeBytes() ?: -1L)
+                .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+            "发现新版本 v$ver$size"
+        }
+        AppUpdateStatus.DOWNLOADING -> {
+            val mirror = update.activeMirror.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+            if (update.totalBytes > 0L) {
+                val pct = ((update.downloadedBytes * 100L) / update.totalBytes).coerceIn(0L, 100L)
+                "正在下载更新$mirror $pct% · ${ReleaseUpdateModel.formatBytes(update.downloadedBytes)} / ${ReleaseUpdateModel.formatBytes(update.totalBytes)}"
+            } else if (update.downloadedBytes > 0L) {
+                "正在下载更新$mirror ${ReleaseUpdateModel.formatBytes(update.downloadedBytes)}"
+            } else {
+                "正在连接下载节点$mirror…"
+            }
+        }
+        AppUpdateStatus.READY_TO_INSTALL -> {
+            val ver = update.release?.versionName().orEmpty()
+            "v$ver 安装包已校验就绪，点击下方按钮安装"
+        }
+        AppUpdateStatus.ERROR -> update.errorMessage ?: "检测更新失败，点此重试"
+    }
+
+    val endActionLabel = when (update.status) {
+        AppUpdateStatus.CHECKING -> "检测中"
+        AppUpdateStatus.DOWNLOADING -> "下载中"
+        AppUpdateStatus.ERROR -> "重试"
+        else -> "检测"
+    }
+
+    BasicComponent(
+        title = "检查更新",
+        summary = summary,
+        enabled = !busy,
+        onClick = if (busy) null else onCheckUpdate,
+        endActions = {
+            TextButton(
+                text = endActionLabel,
+                enabled = !busy,
+                onClick = onCheckUpdate,
+            )
+        },
+    )
+
+    val showPanel = update.status == AppUpdateStatus.AVAILABLE
+        || update.status == AppUpdateStatus.DOWNLOADING
+        || update.status == AppUpdateStatus.READY_TO_INSTALL
+        || update.status == AppUpdateStatus.ERROR
+    ExpandableSection(visible = showPanel) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (update.status == AppUpdateStatus.DOWNLOADING) {
+                val fraction = if (update.totalBytes > 0L) {
+                    (update.downloadedBytes.toFloat() / update.totalBytes.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainerHighest),
+                ) {
+                    if (fraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MiuixTheme.colorScheme.primary),
+                        )
+                    }
+                }
+            }
+
+            val notes = update.release?.notes().orEmpty()
+            if (notes.isNotBlank() && update.status != AppUpdateStatus.ERROR) {
+                Text(
+                    text = notes,
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+
+            if (!update.errorMessage.isNullOrBlank() && update.status != AppUpdateStatus.ERROR) {
+                Text(
+                    text = update.errorMessage,
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.error,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (update.status) {
+                    AppUpdateStatus.AVAILABLE -> {
+                        TextButton(
+                            text = if (!update.release?.apkUrl().isNullOrBlank()) "下载并安装" else "前往下载",
+                            onClick = onDownloadInstallUpdate,
+                        )
+                        TextButton(
+                            text = "在浏览器打开",
+                            onClick = onOpenReleasePage,
+                        )
+                    }
+                    AppUpdateStatus.DOWNLOADING -> {
+                        TextButton(
+                            text = "取消下载",
+                            onClick = onCancelUpdateDownload,
+                        )
+                    }
+                    AppUpdateStatus.READY_TO_INSTALL -> {
+                        TextButton(
+                            text = "立即安装",
+                            onClick = onDownloadInstallUpdate,
+                        )
+                        TextButton(
+                            text = "重新检测",
+                            onClick = onCheckUpdate,
+                        )
+                    }
+                    AppUpdateStatus.ERROR -> {
+                        TextButton(
+                            text = "重新检测",
+                            onClick = onCheckUpdate,
+                        )
+                        TextButton(
+                            text = "前往 Releases",
+                            onClick = onOpenReleasePage,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
         }
     }
 }

@@ -9,8 +9,8 @@ import java.util.Map;
  * Minimal pure-Java RFC 8259 JSON parser & escaper (zero Android / third-party deps)
  * so live-window codecs and Fluid Cloud parsers run identically on Android ART and JVM unit tests.
  */
-final class SimpleJson {
-    private static final int MAX_LEN = 65_536;
+public final class SimpleJson {
+    private static final int MAX_LEN = 262_144;
     private static final int MAX_DEPTH = 16;
 
     private final String src;
@@ -22,7 +22,7 @@ final class SimpleJson {
         this.len = src.length();
     }
 
-    static Object parse(String raw) {
+    public static Object parse(String raw) {
         if (raw == null || raw.isEmpty() || raw.length() > MAX_LEN) return null;
         SimpleJson parser = new SimpleJson(raw);
         parser.skipWs();
@@ -34,7 +34,7 @@ final class SimpleJson {
     }
 
     @SuppressWarnings("unchecked")
-    static Map<String, Object> parseObject(String raw) {
+    public static Map<String, Object> parseObject(String raw) {
         Object parsed = parse(raw);
         return parsed instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
     }
