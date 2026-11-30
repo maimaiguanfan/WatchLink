@@ -44,6 +44,16 @@ public final class DiagnosticEventsTest {
                 DiagnosticEvents.event("HEALTH_BATTERY_PHONE_ALERT source=HEALTH battery_event=PHONE_FULL_LIMIT level=90"));
         assertEquals("HEALTH_BATTERY_WATCH_ALERT source=HEALTH battery_event=WATCH_LOW",
                 DiagnosticEvents.event("HEALTH_BATTERY_WATCH_ALERT source=HEALTH battery_event=WATCH_LOW name=secret"));
+        assertEquals("WECHAT_NATIVE_BLOCKED source=PHONE route=RECEIVER",
+                DiagnosticEvents.event("WECHAT_NATIVE_BLOCKED source=PHONE route=RECEIVER text=private key=secret"));
+        assertEquals("WECHAT_NATIVE_SWITCH_UNSUPPORTED source=PHONE",
+                DiagnosticEvents.event("WECHAT_NATIVE_SWITCH_UNSUPPORTED source=PHONE device=private"));
+        assertEquals("WECHAT_PROXY_ENCODED type=127 silent=true link=false",
+                DiagnosticEvents.event("WECHAT_PROXY_ENCODED type=127 silent=true link=false text=private key=secret"));
+        assertEquals("WECHAT_ICON_REQUESTED modern=true legacy=false link_capability=true",
+                DiagnosticEvents.event("WECHAT_ICON_REQUESTED modern=true legacy=false link_capability=true package=private"));
+        assertEquals("WECHAT_TAKEOVER_UNSUPPORTED source=HEALTH reason=TRANSPORT",
+                DiagnosticEvents.event("WECHAT_TAKEOVER_UNSUPPORTED source=HEALTH reason=TRANSPORT"));
         assertNull(DiagnosticEvents.event("UNKNOWN_EVENT private=anything"));
         assertNull(DiagnosticEvents.event("DAILY_HEALTH_OUTBOUND\nDAILY_HEALTH_DISMISS"));
     }

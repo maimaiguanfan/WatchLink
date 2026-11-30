@@ -86,6 +86,7 @@ internal fun WatchLinkHostScreen(
         onNotifySilentPushEnable = WatchLinkController::setNotifySilentPushEnabled,
         onNotifySilentFocusEnable = WatchLinkController::setNotifySilentFocusEnabled,
         onNotifySilentGameEnable = WatchLinkController::setNotifySilentGameEnabled,
+        onWechatSilentTakeoverEnable = WatchLinkController::setWechatSilentTakeoverEnabled,
         onNotifyDisconnectStageEnable = WatchLinkController::setNotifyDisconnectStageEnabled,
         onNotifyBurstThrottleEnable = WatchLinkController::setNotifyBurstThrottleEnabled,
         onNotifyBurstThrottleSec = WatchLinkController::setNotifyBurstThrottleSec,

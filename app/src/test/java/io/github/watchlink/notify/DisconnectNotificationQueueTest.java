@@ -9,6 +9,61 @@ import java.util.List;
 import org.junit.Test;
 
 public class DisconnectNotificationQueueTest {
+    @Test public void interruptedBatchKeepsOnlyUnsentItemsWithOriginalTtl() {
+        var q = new DisconnectNotificationQueue<String>();
+        q.stage("a", "first", 1_000, false);
+        q.stage("b", "second", 2_000, false);
+        q.stage("c", "third", 3_000, false);
+        var batch = q.snapshotForDelivery(4_000);
+        assertTrue(q.takeForDelivery(batch.get(0), 4_000));
+        // Disconnect cancels the next timer. No callback is needed to restore b/c.
+        var reconnected = q.snapshotForDelivery(5_000);
+        assertEquals(List.of("b", "c"), reconnected.stream().map(i -> i.dedupKey()).toList());
+        assertTrue(reconnected.get(0).forceSilent());
+        assertFalse(reconnected.get(1).forceSilent());
+        assertEquals(2_000, reconnected.get(0).stagedAtElapsedMs());
+        assertFalse(q.takeForDelivery(reconnected.get(0), 62_001));
+        assertTrue(q.takeForDelivery(reconnected.get(1), 62_001));
+    }
+
+    @Test public void dismissAndUpdateInvalidateAlreadyScheduledBatchItems() {
+        var q = new DisconnectNotificationQueue<String>();
+        q.stage("a", "removed", 1_000, false);
+        q.stage("b", "old", 1_000, false);
+        var batch = q.snapshotForDelivery(2_000);
+        q.removeByKey("a");
+        q.stage("b", "new", 2_000, false);
+        assertFalse(q.takeForDelivery(batch.get(0), 2_001));
+        assertFalse(q.takeForDelivery(batch.get(1), 2_001));
+        var next = q.snapshotForDelivery(2_001);
+        assertEquals(1, next.size());
+        assertEquals("new", next.get(0).payload());
+        assertTrue(q.takeForDelivery(next.get(0), 2_001));
+        assertFalse(q.takeForDelivery(next.get(0), 2_002));
+    }
+
+    @Test public void removalThenSameMillisecondRepostCannotReuseOldBatchIdentity() {
+        var q = new DisconnectNotificationQueue<String>();
+        q.stage("same", "content", 1_000, false);
+        var old = q.snapshotForDelivery(1_000).get(0);
+        q.removeByKey("same");
+        q.stage("same", "content", 1_000, false);
+        assertFalse(q.takeForDelivery(old, 1_000));
+        assertTrue(q.takeForDelivery(q.snapshotForDelivery(1_000).get(0), 1_000));
+    }
+
+    @Test public void clearingAndCapacityEvictionAlsoInvalidateScheduledItems() {
+        var q = new DisconnectNotificationQueue<String>(60_000, 2);
+        q.stage("a", "a", 1_000, false);
+        q.stage("b", "b", 2_000, false);
+        var batch = q.snapshotForDelivery(3_000);
+        q.stage("c", "c", 3_000, false);
+        assertFalse(q.takeForDelivery(batch.get(0), 3_000));
+        assertEquals(2, q.size(3_000));
+        q.clear();
+        assertFalse(q.takeForDelivery(batch.get(1), 3_000));
+    }
+
 
     @Test
     public void singleMessageVibratesNormally() {

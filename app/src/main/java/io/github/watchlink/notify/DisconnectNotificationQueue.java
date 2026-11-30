@@ -24,17 +24,20 @@ public final class DisconnectNotificationQueue<T> {
             T payload,
             long stagedAtElapsedMs,
             boolean originallySilent,
-            boolean forceSilent) {}
+            boolean forceSilent,
+            long revision) {}
 
     private record Entry<T>(
             String dedupKey,
             T payload,
             long stagedAtElapsedMs,
-            boolean originallySilent) {}
+            boolean originallySilent,
+            long revision) {}
 
     private final long ttlMs;
     private final int maxStaged;
     private final LinkedHashMap<String, Entry<T>> entries = new LinkedHashMap<>();
+    private long revision;
 
     public DisconnectNotificationQueue() {
         this(TTL_MS, MAX_STAGED);
@@ -99,7 +102,7 @@ public final class DisconnectNotificationQueue<T> {
         if (dedupKey == null || dedupKey.isEmpty() || payload == null) return entries.size();
         pruneExpiredLocked(nowElapsedMs);
         entries.remove(dedupKey);
-        entries.put(dedupKey, new Entry<>(dedupKey, payload, nowElapsedMs, originallySilent));
+        entries.put(dedupKey, new Entry<>(dedupKey, payload, nowElapsedMs, originallySilent, ++revision));
         while (entries.size() > maxStaged) {
             Iterator<Map.Entry<String, Entry<T>>> it = entries.entrySet().iterator();
             if (it.hasNext()) {
@@ -120,7 +123,7 @@ public final class DisconnectNotificationQueue<T> {
         pruneExpiredLocked(nowElapsedMs);
         if (isExpired(originalStagedAtElapsedMs, nowElapsedMs)) return false;
         if (entries.containsKey(dedupKey)) return false;
-        entries.put(dedupKey, new Entry<>(dedupKey, payload, originalStagedAtElapsedMs, originallySilent));
+        entries.put(dedupKey, new Entry<>(dedupKey, payload, originalStagedAtElapsedMs, originallySilent, ++revision));
         while (entries.size() > maxStaged) {
             Iterator<Map.Entry<String, Entry<T>>> it = entries.entrySet().iterator();
             if (it.hasNext()) {
@@ -161,10 +164,19 @@ public final class DisconnectNotificationQueue<T> {
      * - If all staged notifications were already originally silent, all remain silent.
      */
     public synchronized List<DeliveryItem<T>> drainForDelivery(long nowElapsedMs) {
+        List<DeliveryItem<T>> out = snapshotForDelivery(nowElapsedMs);
+        entries.clear();
+        return out;
+    }
+
+    /**
+     * Plans paced delivery without removing unsent items. Cancelling a timer on disconnect
+     * therefore retains the original timestamp, deletion identity and capacity limit.
+     */
+    public synchronized List<DeliveryItem<T>> snapshotForDelivery(long nowElapsedMs) {
         pruneExpiredLocked(nowElapsedMs);
         if (entries.isEmpty()) return List.of();
         List<Entry<T>> snapshot = new ArrayList<>(entries.values());
-        entries.clear();
 
         int vibratingIndex = -1;
         for (int i = snapshot.size() - 1; i >= 0; i--) {
@@ -179,9 +191,18 @@ public final class DisconnectNotificationQueue<T> {
             Entry<T> e = snapshot.get(i);
             boolean forceSilent = (i != vibratingIndex);
             out.add(new DeliveryItem<>(e.dedupKey(), e.payload(), e.stagedAtElapsedMs(),
-                    e.originallySilent(), forceSilent));
+                    e.originallySilent(), forceSilent, e.revision()));
         }
         return out;
+    }
+
+    /** Atomically claims only the still-current item immediately before dispatch. */
+    public synchronized boolean takeForDelivery(DeliveryItem<T> item, long nowElapsedMs) {
+        pruneExpiredLocked(nowElapsedMs);
+        Entry<T> current = entries.get(item.dedupKey());
+        if (current == null || current.revision() != item.revision()) return false;
+        entries.remove(item.dedupKey());
+        return true;
     }
 
     private void pruneExpiredLocked(long nowElapsedMs) {

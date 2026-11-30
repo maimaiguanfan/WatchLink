@@ -127,6 +127,8 @@ final class HealthSleepDndBridge {
                 + " source=HEALTH");
     }
 
+    boolean isSilentPushReady() { return installed && silentPushHookReady; }
+
     void close() {
         installed = false;
         restorePendingScreenTimeoutIfAny();
@@ -223,6 +225,10 @@ final class HealthSleepDndBridge {
                 || !(rawBundle instanceof Bundle bundle)) {
             return null;
         }
+        if (bundle.getBoolean(HealthWechatTakeover.PROXY, false)
+                && bundle.getBoolean(HealthWechatTakeover.QUIET, false)) {
+            return TLV_SILENT_REMINDER_HEX;
+        }
         if (bundle.getBoolean(EXTRA_WATCHLINK_FORCE_SILENT_STAGED, false)) {
             long now = SystemClock.elapsedRealtime();
             if (now - lastSilentLogElapsedMs >= SILENT_LOG_INTERVAL_MS) {
@@ -254,7 +260,9 @@ final class HealthSleepDndBridge {
 
     /** Returns true when enabled 4-way silent-push rules would silence this notification bundle. */
     boolean wouldBeSilentByMode(Bundle bundle) {
-        return installed && bundle != null && evaluateModeSilentReason(bundle) != null;
+        return installed && bundle != null && (evaluateModeSilentReason(bundle) != null
+                || (bundle.getBoolean(HealthWechatTakeover.PROXY, false)
+                    && bundle.getBoolean(HealthWechatTakeover.QUIET, false)));
     }
 
     private String evaluateModeSilentReason(Bundle bundle) {

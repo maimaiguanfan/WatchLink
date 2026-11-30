@@ -363,7 +363,7 @@ internal object WatchLinkController {
     private fun hasAnySaving(): Boolean =
         ui.saving || ui.timerSaving || ui.calendarSaving || ui.wifiAutoSaving || ui.liveWindowSaving
             || ui.gameFlashbackSaving || ui.notifyMuteDndSaving || ui.notifySilentPushSaving
-            || ui.notifySilentFocusSaving || ui.notifySilentGameSaving
+            || ui.notifySilentFocusSaving || ui.notifySilentGameSaving || ui.wechatSilentTakeoverSaving
             || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
             || ui.batteryPhoneFullWatchSaving || ui.batteryPhoneLowWatchSaving
             || ui.batteryWatchFullPhoneSaving || ui.batteryWatchLowPhoneSaving
@@ -646,6 +646,31 @@ internal object WatchLinkController {
                 message = if (!saved) "未能保存禅定与专注静默推送开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
+        }
+    }
+
+    fun setWechatSilentTakeoverEnabled(enable: Boolean) {
+        if (ui.wechatSilentTakeoverSaving) return
+        ++switchRevision
+        val key = WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED
+        ui = ui.copy(
+            wechatSilentTakeoverSaving = true,
+            pendingToggles = ui.pendingToggles + (key to enable),
+            message = null,
+        )
+        scope.launch {
+            val saved = suspendCancellableCoroutine { continuation ->
+                ModuleScope.writeRemoteWechatSilentTakeoverEnabled(enable) {
+                    if (continuation.isActive) continuation.resume(it)
+                }
+            }
+            val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
+            ui = ui.copy(
+                wechatSilentTakeoverSaving = false,
+                scope = scopeNow,
+                pendingToggles = ui.pendingToggles - key,
+                message = if (saved) null else "未能保存微信静默接管设置，请检查 LSPosed 连接。",
+            )
         }
     }
 

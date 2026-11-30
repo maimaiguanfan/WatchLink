@@ -59,6 +59,17 @@ final class HealthDisconnectNotificationBridge {
     private final NotificationBurstThrottlePolicy burstThrottle = new NotificationBurstThrottlePolicy();
     private final ThreadLocal<Bundle> inflightBundle = new ThreadLocal<>();
 
+    private volatile java.util.function.Predicate<Intent> wechatNativeInterceptor;
+    private volatile java.util.function.Predicate<Bundle> wechatReplayGuard;
+
+    void setWechatNativeInterceptor(java.util.function.Predicate<Intent> interceptor) {
+        wechatNativeInterceptor = interceptor;
+    }
+
+    void setWechatReplayGuard(java.util.function.Predicate<Bundle> guard) {
+        wechatReplayGuard = guard;
+    }
+
     private BroadcastReceiver stateReceiver;
     private Class<?> receiverClass;
     private Method receiverOnReceive;
@@ -121,6 +132,8 @@ final class HealthDisconnectNotificationBridge {
         }
     }
 
+    boolean isSyntheticReady() { return installed && hookReady && receiverOnReceive != null; }
+
     boolean isWatchConnected() {
         return watchConnected && bluetoothEnabled;
     }
@@ -171,6 +184,23 @@ final class HealthDisconnectNotificationBridge {
             }
         }
         return false;
+    }
+
+    /** Continue the original native method on the worker without counting burst policy twice. */
+    void resumeNativeNotification(Bundle extras, Runnable resume) {
+        boolean stage = installed && settings.isNotifyDisconnectStageEnabled() && isEligibleBundle(extras);
+        if (stage && (!watchConnected || !bluetoothEnabled)) {
+            stageBundle(extras);
+            return;
+        }
+        // The native command race guard must still see its source Bundle on this worker thread.
+        Bundle previous = inflightBundle.get();
+        if (stage) inflightBundle.set(extras);
+        try { resume.run(); }
+        finally {
+            if (previous == null) inflightBundle.remove();
+            else inflightBundle.set(previous);
+        }
     }
 
     /** Called on worker thread when HealthWatchStatusCollector observes a connection change. */
@@ -232,6 +262,8 @@ final class HealthDisconnectNotificationBridge {
                 if (!installed) return chain.proceed();
                 Object rawIntent = chain.getArg(1);
                 if (!(rawIntent instanceof Intent intent)) return chain.proceed();
+                java.util.function.Predicate<Intent> interceptor = wechatNativeInterceptor;
+                if (interceptor != null && interceptor.test(intent)) return null;
                 String action = intent.getAction();
                 if (ACTION_NOTIFICATION_DELETE.equals(action)) {
                     try {
@@ -521,7 +553,7 @@ final class HealthDisconnectNotificationBridge {
         if (receiver == null || onReceive == null) return;
 
         List<DisconnectNotificationQueue.DeliveryItem<Bundle>> items =
-                queue.drainForDelivery(SystemClock.elapsedRealtime());
+                queue.snapshotForDelivery(SystemClock.elapsedRealtime());
         if (items.isEmpty()) return;
         deliverNextLocked(receiver, onReceive, items, 0, 0);
     }
@@ -539,12 +571,7 @@ final class HealthDisconnectNotificationBridge {
             return;
         }
         if (!watchConnected || !bluetoothEnabled) {
-            long now = SystemClock.elapsedRealtime();
-            for (int i = index; i < items.size(); i++) {
-                DisconnectNotificationQueue.DeliveryItem<Bundle> rem = items.get(i);
-                queue.restageIfFresh(rem.dedupKey(), rem.payload(),
-                        rem.stagedAtElapsedMs(), rem.originallySilent(), now);
-            }
+            // Unsent items remain in the queue even if pendingStep was cancelled before here.
             if (deliveredCount > 0) {
                 ProbeLog.info("HEALTH_NOTIFY_DISCONNECT_FLUSHED source=HEALTH");
             }
@@ -554,6 +581,9 @@ final class HealthDisconnectNotificationBridge {
         DisconnectNotificationQueue.DeliveryItem<Bundle> item = items.get(index);
         try {
             Bundle copy = new Bundle(item.payload());
+            java.util.function.Predicate<Bundle> guard = wechatReplayGuard;
+            boolean allowed = !copy.getBoolean(HealthWechatTakeover.PROXY, false)
+                    || (guard != null && guard.test(copy));
             if (item.forceSilent()) {
                 copy.putInt(EXTRA_REMINDER_STATUS, 0);
                 copy.putBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_STAGED, true);
@@ -561,8 +591,11 @@ final class HealthDisconnectNotificationBridge {
             Intent replay = new Intent(ACTION_NOTIFICATION_PUSH);
             replay.putExtras(copy);
             replay.putExtra(EXTRA_WATCHLINK_REPLAY, true);
-            onReceive.invoke(receiver, app, replay);
-            deliveredCount++;
+            boolean current = queue.takeForDelivery(item, SystemClock.elapsedRealtime());
+            if (allowed && current) {
+                onReceive.invoke(receiver, app, replay);
+                deliveredCount++;
+            }
         } catch (Throwable err) {
             ProbeLog.failure("HEALTH_NOTIFY_DISCONNECT_DEGRADED", err);
         }

@@ -26,6 +26,7 @@ final class HostSettings {
     private volatile Consumer<Boolean> notifySilentPushChangedCallback;
     private volatile Consumer<Boolean> notifySilentFocusChangedCallback;
     private volatile Consumer<Boolean> notifySilentGameChangedCallback;
+    private volatile Consumer<Boolean> wechatSilentTakeoverChangedCallback;
     private volatile Consumer<Boolean> notifyDisconnectStageChangedCallback;
     private volatile Consumer<Boolean> notifyBurstThrottleChangedCallback;
     private volatile Consumer<Integer> notifyBurstThrottleSecChangedCallback;
@@ -49,6 +50,10 @@ final class HostSettings {
         this.local = Objects.requireNonNull(local);
         if (remote != null) {
             remoteListener = (prefs, key) -> {
+                if (key == null || WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED.equals(key)) {
+                    Consumer<Boolean> callback = wechatSilentTakeoverChangedCallback;
+                    if (callback != null) callback.accept(isWechatSilentTakeoverEnabled());
+                }
                 if (WatchLinkPrefs.KEY_ENABLED.equals(key) && !prefs.getBoolean(WatchLinkPrefs.KEY_ENABLED, false)) {
                     Runnable callback = disabledCallback;
                     if (callback != null) callback.run();
@@ -280,6 +285,14 @@ final class HostSettings {
 
     boolean isNotifySilentFocusEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED);
+    }
+
+    boolean isWechatSilentTakeoverEnabled() {
+        return readBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED);
+    }
+
+    void onWechatSilentTakeoverChanged(Consumer<Boolean> callback) {
+        wechatSilentTakeoverChangedCallback = callback;
     }
 
     boolean isNotifySilentGameEnabled() {
@@ -668,6 +681,7 @@ final class HostSettings {
         notifySilentPushChangedCallback = null;
         notifySilentFocusChangedCallback = null;
         notifySilentGameChangedCallback = null;
+        wechatSilentTakeoverChangedCallback = null;
         notifyDisconnectStageChangedCallback = null;
         notifyBurstThrottleChangedCallback = null;
         notifyBurstThrottleSecChangedCallback = null;

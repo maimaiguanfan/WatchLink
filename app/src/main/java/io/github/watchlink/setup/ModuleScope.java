@@ -89,7 +89,7 @@ public final class ModuleScope {
                        Boolean remoteBatteryPhoneFullWatchEnabled, Boolean remoteBatteryPhoneLowWatchEnabled,
                        Integer remoteBatteryPhoneLowThreshold,
                        Boolean remoteBatteryWatchFullPhoneEnabled, Boolean remoteBatteryWatchLowPhoneEnabled,
-                       Integer remoteBatteryWatchLowThreshold) {
+                       Integer remoteBatteryWatchLowThreshold, Boolean remoteWechatSilentTakeoverEnabled) {
         public View(boolean frameworkConnected,
                     String frameworkName,
                     String frameworkVersion,
@@ -130,7 +130,7 @@ public final class ModuleScope {
                     remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
                     remoteSleepStopVideoEnabled, remoteSleepStopVideoCustomPkgs,
                     remoteNotifyDisconnectStageEnabled,
-                    null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null);
         }
         public View(boolean frameworkConnected,
                     String frameworkName,
@@ -552,6 +552,7 @@ public final class ModuleScope {
     private static Boolean remoteNotifySilentPushEnabled;
     private static Boolean remoteNotifySilentFocusEnabled;
     private static Boolean remoteNotifySilentGameEnabled;
+    private static Boolean remoteWechatSilentTakeoverEnabled;
     private static Boolean remoteSleepAutoDndEnabled;
     private static Boolean remoteWakeExitDndEnabled;
     private static Boolean remoteSleepPauseMediaEnabled;
@@ -671,6 +672,11 @@ public final class ModuleScope {
     /** Persists the ZenSpace/Focus-mode watch silent-push toggle to LSPosed RemotePreferences. */
     public static void writeRemoteNotifySilentFocusEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, enabled, callback);
+    }
+
+    /** Persists the opt-in WeChat silent takeover toggle to LSPosed RemotePreferences. */
+    public static void writeRemoteWechatSilentTakeoverEnabled(boolean enabled, Consumer<Boolean> callback) {
+        writeRemoteBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, enabled, callback);
     }
 
     /** Persists the game-foreground watch silent-push toggle to LSPosed RemotePreferences. */
@@ -878,6 +884,7 @@ public final class ModuleScope {
                         else if (WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED.equals(key)) remoteNotifyMuteDndEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED.equals(key)) remoteNotifySilentPushEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED.equals(key)) remoteNotifySilentFocusEnabled = enabled;
+                        else if (WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED.equals(key)) remoteWechatSilentTakeoverEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED.equals(key)) remoteNotifySilentGameEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED.equals(key)) remoteNotifyDisconnectStageEnabled = enabled;
                         else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED.equals(key)) remoteNotifyBurstThrottleEnabled = enabled;
@@ -1110,6 +1117,7 @@ public final class ModuleScope {
         remoteNotifySilentPushEnabled = null;
         remoteNotifySilentFocusEnabled = null;
         remoteNotifySilentGameEnabled = null;
+        remoteWechatSilentTakeoverEnabled = null;
         remoteNotifyDisconnectStageEnabled = null;
         remoteNotifyBurstThrottleEnabled = null;
         remoteNotifyBurstThrottleSec = null;
@@ -1169,6 +1177,7 @@ public final class ModuleScope {
         remoteNotifySilentPushEnabled = null;
         remoteNotifySilentFocusEnabled = null;
         remoteNotifySilentGameEnabled = null;
+        remoteWechatSilentTakeoverEnabled = null;
         remoteNotifyDisconnectStageEnabled = null;
         remoteNotifyBurstThrottleEnabled = null;
         remoteNotifyBurstThrottleSec = null;
@@ -1236,6 +1245,7 @@ public final class ModuleScope {
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, false) : null;
                 remoteNotifySilentFocusEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, false) : null;
+                remoteWechatSilentTakeoverEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, false);
                 remoteNotifySilentGameEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED, false) : null;
                 remoteNotifyDisconnectStageEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED)
@@ -1425,7 +1435,7 @@ public final class ModuleScope {
                 remoteBatteryPhoneFullWatchEnabled, remoteBatteryPhoneLowWatchEnabled,
                 remoteBatteryPhoneLowThreshold,
                 remoteBatteryWatchFullPhoneEnabled, remoteBatteryWatchLowPhoneEnabled,
-                remoteBatteryWatchLowThreshold);
+                remoteBatteryWatchLowThreshold, remoteWechatSilentTakeoverEnabled);
     }
 
     private ModuleScope() {}

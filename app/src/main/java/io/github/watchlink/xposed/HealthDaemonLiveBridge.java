@@ -67,6 +67,7 @@ final class HealthDaemonLiveBridge {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private HostSettings settings;
+    private volatile HealthWechatTakeover.Capture wechatCapture;
     private BroadcastReceiver syncReceiver;
     private PhoneModeObserver modeObserver;
     private Method isPromotedMethod;
@@ -75,6 +76,7 @@ final class HealthDaemonLiveBridge {
     private volatile long lastDndMuteLogElapsedMs;
     private volatile boolean watchSupported = true;
     private volatile boolean active;
+    private final ThreadLocal<Boolean> resumingWechat = new ThreadLocal<>();
 
     HealthDaemonLiveBridge(XposedInterface module, ClassLoader loader, Context app, SharedPreferences remotePrefs) {
         this.module = module;
@@ -83,7 +85,8 @@ final class HealthDaemonLiveBridge {
         this.remotePrefs = remotePrefs;
     }
 
-    void install() {
+    // Installation and teardown share this monitor, including partial-install failure cleanup.
+    synchronized void install() {
         if (closed.get() || app == null || loader == null) return;
         if (!TargetProfile.HEALTH.packageName.equals(app.getPackageName())
                 || !SenderVerifier.trustedReminderTarget(app, TargetProfile.HEALTH)) {
@@ -98,8 +101,8 @@ final class HealthDaemonLiveBridge {
             resolveOptionalNotificationMethods();
             registerSyncReceiver(hostSettings);
             PhoneModeObserver observer = new PhoneModeObserver(app, worker);
-            observer.start();
             modeObserver = observer;
+            observer.start();
 
             Class<?> listenerCls = Class.forName(LISTENER_CLASS, false, loader);
             Method onPosted = listenerCls.getDeclaredMethod("onNotificationPosted", StatusBarNotification.class);
@@ -110,12 +113,15 @@ final class HealthDaemonLiveBridge {
                     captureListener(chain.getThisObject());
                     if (active) {
                         try { worker.execute(observer::refreshAll); } catch (RuntimeException ignored) {}
+                        HealthWechatTakeover.Capture capture = wechatCapture;
+                        if (capture != null) capture.hello();
                     }
                     return chain.proceed();
                 }));
             } catch (NoSuchMethodException ignored) {}
 
             handles.add(buildHook(onPosted, "health.daemon.live.posted").intercept(chain -> {
+                if (Boolean.TRUE.equals(resumingWechat.get())) return chain.proceed();
                 captureListener(chain.getThisObject());
                 if (active) {
                     Object arg = chain.getArg(0);
@@ -137,6 +143,18 @@ final class HealthDaemonLiveBridge {
                                 silentOnDnd, silentOnFocus, false, false,
                                 dndActive, focusActive, false, false,
                                 sbn.getPackageName(), category) != null;
+
+                        HealthWechatTakeover.Capture capture = wechatCapture;
+                        if (capture != null && HealthWechatTakeover.WECHAT.equals(sbn.getPackageName())) {
+                            String wechatQuiet = NotificationDndPolicy.evaluateSilentReason(
+                                    silentOnDnd, silentOnFocus, hostSettings.isNotifySilentGameEnabled(),
+                                    hostSettings.isNotifySilentPushEnabled(), dndActive, focusActive,
+                                    observer.isGameForeground(), isPhoneNotificationSilent(chain.getThisObject(), sbn),
+                                    sbn.getPackageName(), category);
+                            Object listener = chain.getThisObject();
+                            if (capture.post(sbn, wechatQuiet,
+                                    () -> resumeWechat(onPosted, listener, sbn))) return null;
+                        }
 
                         boolean regularEnabled = hostSettings.isLiveWindowEnabled();
                         boolean gameEnabled = hostSettings.isGameFlashbackEnabled();
@@ -207,6 +225,8 @@ final class HealthDaemonLiveBridge {
                     Object arg = chain.getArg(0);
                     if (arg instanceof StatusBarNotification sbn) {
                         closeIfTracked(sbn);
+                        HealthWechatTakeover.Capture capture = wechatCapture;
+                        if (capture != null) capture.remove(sbn);
                     }
                 }
                 return chain.proceed();
@@ -222,6 +242,9 @@ final class HealthDaemonLiveBridge {
                 }
             });
 
+            wechatCapture = new HealthWechatTakeover.Capture(app, hostSettings, worker);
+            try { wechatCapture.install(); }
+            catch (RuntimeException err) { ProbeLog.failure("WECHAT_CAPTURE_UNAVAILABLE", err); }
             active = true;
             ProbeLog.info("DAEMON_LIVE_READY source=DAEMON");
         } catch (Throwable err) {
@@ -230,9 +253,25 @@ final class HealthDaemonLiveBridge {
         }
     }
 
-    void close() {
+    /** Run on the notification listener's main thread; never retain or reuse an Xposed Chain. */
+    private void resumeWechat(Method posted, Object listener, StatusBarNotification original) {
+        try {
+            if (!(listener instanceof NotificationListenerService nls)) return;
+            StatusBarNotification[] current = nls.getActiveNotifications(new String[]{original.getKey()});
+            // A dismissal or newer update must not be resurrected by a delayed fallback.
+            if (current == null || current.length != 1 || current[0].getPostTime() != original.getPostTime()) return;
+            resumingWechat.set(true);
+            posted.invoke(listener, original);
+            ProbeLog.info("WECHAT_CAPTURE_NATIVE_RESUMED source=DAEMON");
+        } catch (Exception err) {
+            ProbeLog.failure("WECHAT_CAPTURE_NATIVE_RESUME_FAILED", err);
+        } finally { resumingWechat.remove(); }
+    }
+
+    synchronized void close() {
         if (!closed.compareAndSet(false, true)) return;
         active = false;
+        if (wechatCapture != null) { wechatCapture.close(); wechatCapture = null; }
         activeKeys.clear();
         activeGameKeys.clear();
         listenerRef = null;

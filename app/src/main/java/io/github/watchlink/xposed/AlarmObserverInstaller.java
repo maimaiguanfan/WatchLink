@@ -380,6 +380,8 @@ final class AlarmObserverInstaller {
         return builder;
     }
 
+    void deoptimize(Method method) { module.deoptimize(method); }
+
     void guard(String hookId, Method method, XposedInterface.Hooker hooker) {
         handles.add(hookBuilder(method, hookId)
                 .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)

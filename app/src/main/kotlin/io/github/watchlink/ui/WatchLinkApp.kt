@@ -111,6 +111,7 @@ internal data class WatchLinkUiState(
     val notifySilentPushSaving: Boolean = false,
     val notifySilentFocusSaving: Boolean = false,
     val notifySilentGameSaving: Boolean = false,
+    val wechatSilentTakeoverSaving: Boolean = false,
     val notifyDisconnectStageSaving: Boolean = false,
     val notifyBurstThrottleSaving: Boolean = false,
     val batteryPhoneFullWatchSaving: Boolean = false,
@@ -225,6 +226,14 @@ internal data class WatchLinkUiState(
 
     val canToggleNotifySilentFocus: Boolean
         get() = canWriteHealth
+
+    val effectiveWechatSilentTakeoverEnabled: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED]
+            ?: scope?.remoteWechatSilentTakeoverEnabled()
+            ?: false
+
+    val canToggleWechatSilentTakeover: Boolean
+        get() = scope?.remotePrefsSupported() == true && !wechatSilentTakeoverSaving
 
     val effectiveNotifySilentGameEnabled: Boolean
         get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED]
@@ -388,6 +397,7 @@ internal data class WatchLinkUiState(
             effectiveNotifySilentPushEnabled,
             effectiveNotifySilentFocusEnabled,
             effectiveNotifySilentGameEnabled,
+            effectiveWechatSilentTakeoverEnabled,
             effectiveNotifyDisconnectStageEnabled,
             effectiveNotifyBurstThrottleEnabled,
             effectiveBatteryPhoneFullWatchEnabled,
@@ -432,6 +442,7 @@ internal fun WatchLinkScreen(
     onNotifySilentPushEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
+    onWechatSilentTakeoverEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleSec: (Int) -> Unit,
@@ -554,6 +565,7 @@ internal fun WatchLinkScreen(
                                 onNotifySilentPushEnable = onNotifySilentPushEnable,
                                 onNotifySilentFocusEnable = onNotifySilentFocusEnable,
                                 onNotifySilentGameEnable = onNotifySilentGameEnable,
+                                onWechatSilentTakeoverEnable = onWechatSilentTakeoverEnable,
                                 onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
                                 onNotifyBurstThrottleEnable = onNotifyBurstThrottleEnable,
                                 onNotifyBurstThrottleSec = onNotifyBurstThrottleSec,
@@ -970,6 +982,7 @@ private fun LazyListScope.notificationsPage(
     onNotifySilentPushEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
+    onWechatSilentTakeoverEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleSec: (Int) -> Unit,
@@ -1076,6 +1089,18 @@ private fun LazyListScope.notificationsPage(
                 silentGameEnabled,
                 state.canToggleNotifySilentGame,
                 onNotifySilentGameEnable,
+            )
+            HorizontalDivider()
+            SwitchRow(
+                "接管微信静默通知",
+                when {
+                    state.wechatSilentTakeoverSaving -> "正在保存…"
+                    state.scope?.remotePrefsSupported() != true -> "请先连接 LSPosed 以保存设置"
+                    else -> "仅在需要静默时由 WatchLink 转发微信消息，其余使用原生推送；需在运动健康中开启微信通知"
+                },
+                state.effectiveWechatSilentTakeoverEnabled,
+                state.canToggleWechatSilentTakeover,
+                onWechatSilentTakeoverEnable,
             )
         }
     }
