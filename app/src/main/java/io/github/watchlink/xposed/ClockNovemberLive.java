@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.alarm.probe.NativeUuid;
@@ -37,6 +39,12 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
                 return t;
             });
     private ClockNovemberOccurrence bound;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ClockRingConfirmation confirmation = new ClockRingConfirmation(worker,
+            (job, delay) -> main.postDelayed(job, delay), System::currentTimeMillis, SystemClock::elapsedRealtime);
+    private ClockEarlyCapture early;
+    private volatile ClockRingInbox.Entry<Service, Object> earlyEntry;
+    private volatile boolean closed;
 
     record Acceptance(long dismiss, long snooze) {
         Acceptance after(String action) {
@@ -77,7 +85,7 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
     }
 
     void install(AlarmObserverInstaller i, Class<?> occurrence, Class<?> service,
-                 ClockSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
+                 ClockSymbolResolver.Symbols symbols, ClockEarlyCapture earlyCapture) throws ReflectiveOperationException {
         Class<?> provider = i.target(ClockSymbolResolver.PROVIDER);
         if (!android.content.ContentProvider.class.isAssignableFrom(provider))
             throw new NoSuchMethodException("Clock provider shape");
@@ -92,18 +100,14 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
                 void.class, Context.class, occurrence, Boolean.class);
         Method accepted = i.method(service, symbols.serviceAcceptMethod(), void.class, false, String.class);
         Method command = i.method(service, "onStartCommand", int.class, false, Intent.class, int.class, int.class);
-        i.observe("clock.klaxon.start", start, (chain, ignored) -> {
-            Context c = ((Context) chain.getArg(0)).getApplicationContext();
-            Object instance = chain.getArg(1);
-            ClockNovemberOccurrence ring = capture(instance);
-            if (actions != null) actions.started(ring, instance);
-            current.set(ring);
-            if (ring == null) return;
-            long started = System.currentTimeMillis();
-            long elapsed = SystemClock.elapsedRealtime();
-            try { worker.execute(() -> confirmStart(c, ring, started, elapsed)); }
-            catch (RejectedExecutionException full) { ProbeLog.failure("CLOCK_RING_QUEUE_FULL", full); }
-        });
+        if (earlyCapture != null && earlyCapture.matches(start)) early = earlyCapture;
+        else {
+            if (earlyCapture != null) earlyCapture.close();
+            // Compatibility fallback only; the supported contract uses the synchronous early hook.
+            i.observe("clock.klaxon.start", start, (chain, ignored) ->
+                    captured(((Context) chain.getArg(0)).getApplicationContext(), chain.getArg(1),
+                            System.currentTimeMillis(), SystemClock.elapsedRealtime(), null));
+        }
         i.observe("clock.service.accept", accepted,
                 (chain, ignored) -> accepts.set(accepts.get().after((String) chain.getArg(0))));
         i.observeAround("clock.service.command", command,
@@ -124,39 +128,60 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
                 });
     }
 
+    void attachEarly() {
+        if (early == null) return;
+        early.attach(entry -> {
+            if (actions != null) actions.service(entry.service());
+            captured(entry.service().getApplicationContext(), entry.instance(), entry.at(), entry.elapsed(), entry);
+        });
+    }
+
+    private void captured(Context context, Object instance, long at, long elapsed,
+                          ClockRingInbox.Entry<Service, Object> entry) {
+        if (closed) return;
+        confirmation.cancel();
+        try {
+            ClockNovemberOccurrence ring = capture(instance);
+            earlyEntry = entry;
+            current.set(ring);
+            if (actions != null) actions.started(ring, instance);
+            if (ring == null) return;
+            confirmation.start(at, elapsed, () -> isCurrent(ring),
+                    () -> confirmStart(context, ring, at, elapsed), failure -> {
+                        if (failure != null) ProbeLog.failure("CLOCK_RING_SNAPSHOT_FAILED", failure);
+                        ProbeLog.info("CLOCK_RING_SNAPSHOT_UNCONFIRMED");
+                    });
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            current.set(null);
+            ProbeLog.failure("CLOCK_EARLY_CAPTURE_FAILED", failure);
+        }
+    }
+
     boolean hasActiveRing() {
         return current.get() != null || (actions != null && actions.hasActiveRing());
     }
 
     void close() {
+        closed = true;
+        confirmation.cancel();
+        main.removeCallbacksAndMessages(null);
         if (actions != null) actions.close();
         worker.shutdownNow();
     }
 
-    private void confirmStart(Context c, ClockNovemberOccurrence ring, long started, long elapsed) {
-        bound = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            try {
-                if (attempt != 0) Thread.sleep(150L * attempt);
-                if (current.get() != ring || SystemClock.elapsedRealtime() - elapsed >= PhoneRingWire.MAX_AGE) return;
-                ClockInventory read = stable(c);
-                if (!sameParent(read, ring) || !ring.ringing(read.schedules.get(ring.schedule))) continue;
-                if (current.get() != ring) return;
-                bound = ring;
-                PhoneRingWire.Event start = new PhoneRingWire.Event(ring.key(), true, started, elapsed,
-                        read.rows.get(ring.parent).snooze);
-                if (actions != null) actions.bound(ring, start);
-                ProbeLog.info("CLOCK_RING_BOUND");
-                if (actions != null) actions.occurrence(start);
-                return;
-            } catch (InterruptedException stopped) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (Exception unavailable) {
-                if (attempt == 2) ProbeLog.failure("CLOCK_RING_SNAPSHOT_FAILED", unavailable);
-            }
-        }
-        ProbeLog.info("CLOCK_RING_SNAPSHOT_UNCONFIRMED");
+    private boolean confirmStart(Context c, ClockNovemberOccurrence ring, long started, long elapsed) throws Exception {
+        if (!isCurrent(ring) || actions == null || !actions.capturedInstanceCurrent(ring)) return false;
+        ClockInventory read = stable(c);
+        if (!sameParent(read, ring) || !ring.actionableRow(read.schedules.get(ring.schedule))) return false;
+        if (!isCurrent(ring) || !actions.capturedInstanceCurrent(ring)
+                || !PhoneRingWire.fresh(started, elapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime())) return false;
+        PhoneRingWire.Event start = new PhoneRingWire.Event(ring.key(), true, started, elapsed,
+                read.rows.get(ring.parent).snooze);
+        bound = ring;
+        actions.bound(ring, start);
+        ProbeLog.info("CLOCK_RING_BOUND");
+        actions.occurrence(start);
+        return true;
     }
 
     @Override public ClockNovemberOccurrence capture(Object occurrence) throws ReflectiveOperationException {
@@ -168,7 +193,7 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
     }
 
     @Override public boolean isCurrent(ClockNovemberOccurrence ring) {
-        return current.get() == ring;
+        return !closed && ring != null && current.get() == ring && (early == null || early.isCurrent(earlyEntry));
     }
 
     private record Stop(ClockNovemberOccurrence ring, boolean dismissed, boolean matches,
@@ -205,10 +230,10 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
     }
 
     @Override public boolean stillRinging(Context app, ClockNovemberOccurrence ring) throws Exception {
-        if (current.get() != ring || bound != ring) return false;
+        if (!isCurrent(ring) || bound != ring || actions == null || !actions.capturedInstanceCurrent(ring)) return false;
         ClockInventory read = stable(app);
         ClockInventory.Schedule row = read.schedules.get(ring.schedule);
-        return current.get() == ring && sameParent(read, ring) && ring.actionableRow(row);
+        return isCurrent(ring) && actions.capturedInstanceCurrent(ring) && sameParent(read, ring) && ring.actionableRow(row);
     }
 
     private ClockInventory stable(Context app) throws Exception {

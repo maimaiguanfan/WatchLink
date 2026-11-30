@@ -46,16 +46,19 @@ final class AlarmObserverInstaller {
     private UmsFluidBridge umsBridge;
     private MyDevicesBridge myDevicesBridge;
     private HostSettings hostSettings;
+    private ClockEarlyCapture earlyClock;
+    private HostStartupCapture earlyHost;
 
     AlarmObserverInstaller(XposedInterface module, TargetProfile profile, ClassLoader loader,
                            int ownerUid, SharedPreferences remotePrefs) {
-        this(module, profile, loader, ownerUid, remotePrefs, null, null);
+        this(module, profile, loader, ownerUid, remotePrefs, null, null, null, null);
     }
 
     AlarmObserverInstaller(XposedInterface module, TargetProfile profile, ClassLoader loader,
                            int ownerUid, SharedPreferences remotePrefs,
                            WirelessSettingsBridge preInstalledWireless,
-                           MyDevicesBridge preInstalledMyDevices) {
+                            MyDevicesBridge preInstalledMyDevices, ClockEarlyCapture preInstalledClock,
+                            HostStartupCapture preInstalledHost) {
         this.module = module;
         this.ownerUid = ownerUid;
         this.profile = profile;
@@ -63,6 +66,8 @@ final class AlarmObserverInstaller {
         this.remotePrefs = remotePrefs;
         this.wirelessBridge = preInstalledWireless;
         this.myDevicesBridge = preInstalledMyDevices;
+        this.earlyClock = preInstalledClock;
+        this.earlyHost = preInstalledHost;
     }
 
     @RequiresApi(34)
@@ -131,21 +136,22 @@ final class AlarmObserverInstaller {
                 }
                 ClockNovemberLive live = new ClockNovemberLive(this, occurrence, alarmModel, service, symbols);
                 clockLive = live;
-                live.install(this, occurrence, service, symbols);
+                live.install(this, occurrence, service, symbols, earlyClock);
                 active.set(true);
-                clockTimer = new ClockCountdownBridge(hostContext, settings);
-                try { clockTimer.install(this, sources); }
-                catch (Exception | LinkageError unavailable) {
-                    clockTimer.close();
-                    clockTimer = null;
-                    ProbeLog.failure("TIMER_CLOCK_UNAVAILABLE", unavailable);
-                }
                 if (live.actions != null) {
                     localControl = symbols.actionContractVerified() && live.actions.actionsResolved();
                     if (!localControl) {
                         ProbeLog.info("REMINDER_CLOCK_ACTIONS_UNAVAILABLE");
                     }
                     live.actions.registerVerified(hostContext, settings, localControl, symbols.source());
+                }
+                live.attachEarly();
+                clockTimer = new ClockCountdownBridge(hostContext, settings);
+                try { clockTimer.install(this, sources, earlyHost); }
+                catch (Exception | LinkageError unavailable) {
+                    clockTimer.close();
+                    clockTimer = null;
+                    ProbeLog.failure("TIMER_CLOCK_UNAVAILABLE", unavailable);
                 }
             } else if (profile == TargetProfile.CALENDAR) {
                 ApkSymbolCache symbolCache = new ApkSymbolCache(hostContext, "calendar");
@@ -162,7 +168,7 @@ final class AlarmObserverInstaller {
 
                 CalendarLiveBridge live = new CalendarLiveBridge(hostContext, this, symbols);
                 calendarLive = live;
-                live.install(this, settings);
+                live.install(this, settings, earlyHost);
                 localControl = live.actionsResolved();
             } else if (profile == TargetProfile.WIRELESS_SETTINGS) {
                 WirelessSettingsBridge bridge = wirelessBridge;
@@ -177,7 +183,7 @@ final class AlarmObserverInstaller {
             } else if (profile == TargetProfile.UMS) {
                 UmsFluidBridge bridge = new UmsFluidBridge(hostContext, settings, sources);
                 umsBridge = bridge;
-                bridge.install(this);
+                bridge.install(this, earlyHost);
             } else if (profile == TargetProfile.MY_DEVICES) {
                 MyDevicesBridge bridge = myDevicesBridge;
                 if (bridge == null) {
@@ -188,7 +194,7 @@ final class AlarmObserverInstaller {
             } else {
                 HealthAlarmBridge bridge = new HealthAlarmBridge(hostContext, ownerUid, settings, sources);
                 healthBridge = bridge;
-                bridge.install(this);
+                bridge.install(this, earlyHost);
             }
             if (closed.get()) {
                 close();
@@ -211,7 +217,8 @@ final class AlarmObserverInstaller {
     }
 
     synchronized boolean isBusy() {
-        return (clockTimer != null && clockTimer.busy()) || (clockLive != null && clockLive.hasActiveRing())
+        return (earlyHost != null && earlyHost.busy()) || (earlyClock != null && earlyClock.busy())
+                || (clockTimer != null && clockTimer.busy()) || (clockLive != null && clockLive.hasActiveRing())
                 || (calendarLive != null && calendarLive.hasActiveRing())
                 || (healthBridge != null && healthBridge.hasActiveSession());
     }
@@ -219,6 +226,11 @@ final class AlarmObserverInstaller {
     synchronized void close() {
         closed.set(true);
         active.set(false);
+        if (earlyHost != null) { earlyHost.close(); earlyHost = null; }
+        if (earlyClock != null) {
+            earlyClock.close();
+            earlyClock = null;
+        }
         Context ctx = hostContext;
         if (unlockReceiver != null && ctx != null) {
             try { ctx.unregisterReceiver(unlockReceiver); } catch (RuntimeException ignored) {}
@@ -340,6 +352,8 @@ final class AlarmObserverInstaller {
     }
 
     int ownerUid() { return ownerUid; }
+
+    void activate() { if (!closed.get()) active.set(true); }
 
     Class<?> target(String name) throws ClassNotFoundException {
         Class<?> type = Class.forName(name, false, loader);

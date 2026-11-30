@@ -48,6 +48,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         return thread;
     });
     private final DailyAlarmObservation daily = new DailyAlarmObservation();
+    private record PendingDaily(TargetProfile source, Intent intent) {}
+    private final StartupEventBuffer<String, PendingDaily> startupReminders = new StartupEventBuffer<>(32, PhoneRingWire.MAX_AGE);
     private final AtomicInteger testSequence = new AtomicInteger(TEST_ID_BASE);
 
     private HealthExternalSender sender;
@@ -64,7 +66,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
     private volatile String lastSentIconHash = "";
     private BroadcastReceiver myDevicesPullReceiver;
     private BroadcastReceiver controlReceiver;
-    private boolean registered;
+    private volatile boolean registered;
     private volatile boolean installed;
     private volatile boolean serviceWitnessReady;
     private volatile boolean sdkObserverReady;
@@ -117,12 +119,21 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         worker.setRemoveOnCancelPolicy(true);
     }
 
-    void install(AlarmObserverInstaller installer) throws ReflectiveOperationException {
+    void install(AlarmObserverInstaller installer, HostStartupCapture early) throws ReflectiveOperationException {
         if (ownerUid < 0) throw new IllegalStateException("HEALTH_BRIDGE_PLATFORM");
 
         // Mandatory unobfuscated hook on ExternalPhoneService.onStartCommand.
         serviceWitnessReady = installExternalServiceHook(installer);
         if (!serviceWitnessReady) throw new IllegalStateException("EXTERNAL_PHONE_SERVICE_UNAVAILABLE");
+
+        // Receive authenticated OPEN/END while optional DEX resolution is still running.
+        IntentFilter filter = new IntentFilter(DailyAlarmWire.OPEN);
+        filter.addAction(DailyAlarmWire.END);
+        registered = true;
+        app.registerReceiver(this, filter, Context.RECEIVER_EXPORTED);
+        HealthLiveWindowBridge live = new HealthLiveWindowBridge(app, settings, worker);
+        liveBridge = live;
+        live.receiveEarly();
 
         // Resolve optional obfuscated SDK symbols dynamically (cache -> fast path -> one-time DEX scan).
         HealthSymbolResolver.Symbols symbols = HealthSymbolResolver.resolve(
@@ -143,16 +154,14 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         wifi.install(installer, symbols);
         wifiBridge = wifi;
 
-        HealthLiveWindowBridge live = new HealthLiveWindowBridge(app, settings, worker, readiness);
-        live.install(installer, symbols);
-        liveBridge = live;
+        live.install(installer, symbols, readiness);
 
         HealthRawCommandBridge raw = new HealthRawCommandBridge(app, settings, worker, sender, readiness);
         raw.install(installer, symbols);
         rawCommandBridge = raw;
 
         HealthSleepDndBridge sleepDnd = new HealthSleepDndBridge(app, settings, worker, readiness);
-        sleepDnd.install(installer, symbols);
+        sleepDnd.install(installer, symbols, early);
         sleepDndBridge = sleepDnd;
 
         HealthDisconnectNotificationBridge disconnectNotify =
@@ -197,12 +206,17 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             if (!settings.isTimerEnabled() || !settings.isTimerLiveWindowEnabled()) live.closeGroupLocked(true);
         }));
 
-        IntentFilter filter = new IntentFilter(DailyAlarmWire.OPEN);
-        filter.addAction(DailyAlarmWire.END);
-        app.registerReceiver(this, filter, Context.RECEIVER_EXPORTED);
-        registered = true;
         controlReceiver = HealthHostControl.register(app, ownerUid, worker, this::handleControl);
         installed = true;
+        installer.activate();
+        live.startDispatch();
+        startupReminders.attach((key, pending) -> worker.execute(() -> {
+            try {
+                if (installed) handleDailyMessage(pending.source(), pending.intent());
+            } catch (RuntimeException | LinkageError error) {
+                ProbeLog.failure("DAILY_HEALTH_CONTROL_UNAVAILABLE", error);
+            }
+        }), System.currentTimeMillis(), SystemClock.elapsedRealtime());
 
         notifyAlertSourcesReady();
     }
@@ -361,6 +375,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
 
     void close() {
         installed = false;
+        startupReminders.close();
         settings.onDisabled(null);
         settings.onTimerChanged(null);
         settings.onCalendarDisabled(null);
@@ -411,11 +426,12 @@ final class HealthAlarmBridge extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
-        if (!installed || intent == null) return;
+        if (!registered || intent == null) return;
         String action = intent.getAction();
         if (!DailyAlarmWire.OPEN.equals(action) && !DailyAlarmWire.END.equals(action)) return;
         int uid = getSentFromUid();
         String pkg = getSentFromPackage();
+        long receivedAt = System.currentTimeMillis(), receivedElapsed = SystemClock.elapsedRealtime();
         TargetProfile senderProfile = TargetProfile.fromPackage(pkg);
         if (uid < 0 || senderProfile == null || !senderProfile.isAlertSource() || intent.getComponent() != null
                 || !TargetProfile.HEALTH.packageName.equals(intent.getPackage())
@@ -426,8 +442,16 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         try {
             worker.execute(() -> {
                 try {
-                    if (installed && SenderVerifier.verifyReminderSender(app, senderProfile, uid, pkg)) {
-                        handleDailyMessage(senderProfile, intent);
+                    if (registered && SenderVerifier.verifyReminderSender(app, senderProfile, uid, pkg)) {
+                        String run = intent.getStringExtra("run");
+                        long at = intent.getLongExtra("at", 0), elapsed = intent.getLongExtra("elapsed", -1);
+                        boolean terminal = DailyAlarmWire.END.equals(action);
+                        // Older Timer END messages intentionally have no timestamps. Sender and
+                        // run are authenticated; age the startup tombstone from receipt instead.
+                        if (terminal) { at = receivedAt; elapsed = receivedElapsed; }
+                        if (DailyAlarmWire.isRun(run) && DailyAlarmWire.inWindow(at, elapsed, PhoneRingWire.MAX_AGE))
+                            startupReminders.put(pkg + ":" + run, new PendingDaily(senderProfile, new Intent(intent)),
+                                    at, elapsed, terminal);
                     }
                 } catch (RuntimeException | LinkageError error) {
                     ProbeLog.failure("DAILY_HEALTH_CONTROL_UNAVAILABLE", error);
@@ -451,7 +475,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
         if (DailyAlarmWire.END.equals(intent.getAction())) {
             boolean closeWatch = intent.getBooleanExtra("closeWatch", true);
-            boolean shouldClose = closeWatch && daily.shouldClose(source, run, reminder, wall, elapsed);
+            boolean shouldClose = closeWatch && (daily.shouldClose(source, run, reminder, wall, elapsed)
+                    || daily.claimExpiredClose(source, run, reminder, elapsed));
             daily.end(source, run, reminder, wall, elapsed);
             cancelDailyTimeout(run);
             if (shouldClose && source == activeDailySource && run.equals(activeDailyRun) && reminder == activeDailyReminder) {
@@ -478,6 +503,21 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         int snoozeMinutes = intent.getIntExtra("snoozeMinutes", 0);
         if (snoozeMinutes != 0 && !PhoneRingWire.validSnooze(snoozeMinutes)) snoozeMinutes = 0;
         String identifier = intent.getStringExtra("openIdentifier");
+        boolean deliveryRetry = source == TargetProfile.CLOCK && !timer && intent.getBooleanExtra("deliveryRetry", false);
+        if (deliveryRetry) {
+            String status = daily.deliveryStatus(source, run, reminder, at, start, identifier, wall, elapsed);
+            if (status != null) {
+                dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, status, wall, elapsed), "");
+                return;
+            }
+            if (intent.getBooleanExtra("queryOnly", false)) {
+                // Health may have restarted after acknowledging the OPEN. Lost state is not
+                // evidence that the watch missed it; querying must never create another alert.
+                dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder,
+                        "DISPATCH_UNCONFIRMED", wall, elapsed), "");
+                return;
+            }
+        }
 
         String deviceMac = null;
         if (sdkObserverReady && readiness != null) {
@@ -508,6 +548,14 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 () -> daily.markDirectDispatched(run, reminder));
         lastDispatchMode = dispatch.mode();
         if (!dispatch.accepted()) {
+            if (deliveryRetry && !daily.releaseUndispatched(run, reminder)) {
+                // Direct send was entered: an exception does not prove that nothing reached the watch.
+                daily.dispatched(run, reminder, "DISPATCH_UNCONFIRMED");
+                scheduleDailyTimeout(source, run, reminder, deviceMac);
+                dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder,
+                        "DISPATCH_UNCONFIRMED", System.currentTimeMillis(), SystemClock.elapsedRealtime()), dispatch.mode());
+                return;
+            }
             daily.abort(run, reminder);
             clearActiveDailyMeta();
             dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, dispatch.error(), wall, elapsed), "");
@@ -516,17 +564,17 @@ final class HealthAlarmBridge extends BroadcastReceiver {
 
         scheduleDailyTimeout(source, run, reminder, deviceMac);
         String sentKind = dispatch.isDirect() ? "SENT_DIRECT" : "SENT";
-        dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, sentKind, wall, elapsed), dispatch.mode());
+        daily.dispatched(run, reminder, sentKind);
+        dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, sentKind,
+                System.currentTimeMillis(), SystemClock.elapsedRealtime()), dispatch.mode());
     }
 
     private void scheduleDailyTimeout(TargetProfile source, String run, int reminder, String deviceMac) {
         if (dailySafetyClose != null) dailySafetyClose.cancel(false);
         dailySafetyClose = worker.schedule(() -> {
-            long nowWall = System.currentTimeMillis(), nowElapsed = SystemClock.elapsedRealtime();
-            if (source == activeDailySource && run.equals(activeDailyRun)
-                    && daily.shouldClose(source, run, reminder, nowWall, nowElapsed)) {
-                daily.end(source, run, reminder, nowWall, nowElapsed);
-                sender.close(run, reminder, deviceMac);
+            long nowElapsed = SystemClock.elapsedRealtime();
+            if (source == activeDailySource && run.equals(activeDailyRun) && reminder == activeDailyReminder) {
+                if (daily.claimExpiredClose(source, run, reminder, nowElapsed)) sender.close(run, reminder, deviceMac);
                 clearActiveDailyMeta();
             }
         }, DailyAlarmWire.MAX_WINDOW, TimeUnit.MILLISECONDS);
@@ -546,7 +594,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         String deviceMac = activeDailyDevice;
         if (run == null || reminder <= 0) return;
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
-        boolean shouldClose = daily.shouldClose(source, run, reminder, wall, elapsed);
+        boolean shouldClose = daily.shouldClose(source, run, reminder, wall, elapsed)
+                || daily.claimExpiredClose(source, run, reminder, elapsed);
         daily.end(source, run, reminder, wall, elapsed);
         cancelDailyTimeout(run);
         if (shouldClose) sender.close(run, reminder, deviceMac);

@@ -127,6 +127,11 @@ public record LiveWindowPayload(
         String key = notificationKey();
         boolean hasProgress = progress >= 0;
         int liveType = hasProgress ? 3 : 1;
+        // Health renders both members of each pair. Parser fallbacks can legitimately populate
+        // both with the same status; suppress the duplicate only at the presentation boundary.
+        // Keep the normalized payload intact for game state, fingerprints and host IPC rebuilds.
+        String displayText = title.equals(text) ? "" : text;
+        String displayCapsuleTitle = capsuleTitle.equals(capsuleContent) ? "" : capsuleTitle;
 
         StringBuilder sb = new StringBuilder(384);
         sb.append('{');
@@ -134,13 +139,13 @@ public record LiveWindowPayload(
         fieldInt(sb, "notificationId", nativeId); sb.append(',');
         field(sb, "notificationKey", key); sb.append(',');
         field(sb, "title", title); sb.append(',');
-        field(sb, "text", text); sb.append(',');
+        field(sb, "text", displayText); sb.append(',');
         fieldInt(sb, "notification.live.operation", operation); sb.append(',');
         fieldLong(sb, "notification.live.keepTime", 0L); sb.append(',');
         fieldInt(sb, "notification.live.type", liveType); sb.append(',');
         field(sb, "notification.live.event", eventType); sb.append(',');
         field(sb, "notification.live.titleOverlay", title); sb.append(',');
-        field(sb, "notification.live.contentOverlay", text); sb.append(',');
+        field(sb, "notification.live.contentOverlay", displayText); sb.append(',');
         fieldBool(sb, "notification.live.externalEnable", false); sb.append(',');
         field(sb, "notification.live.externalTitle", ""); sb.append(',');
         field(sb, "notification.live.externalBody", ""); sb.append(',');
@@ -154,7 +159,7 @@ public record LiveWindowPayload(
             fieldInt(sb, "notification.live.feature.progressColor", PROGRESS_COLOR); sb.append(',');
             fieldInt(sb, "notification.live.feature.progressBgColor", PROGRESS_BG_COLOR);
         } else {
-            field(sb, "notification.live.feature.titleText", capsuleTitle); sb.append(',');
+            field(sb, "notification.live.feature.titleText", displayCapsuleTitle); sb.append(',');
             field(sb, "notification.live.feature.contentText", capsuleContent);
         }
         sb.append("},");
@@ -163,7 +168,7 @@ public record LiveWindowPayload(
         sb.append(":{");
         fieldInt(sb, "notification.live.capsuleStatus", operation == OP_CLOSE ? 0 : 1); sb.append(',');
         fieldInt(sb, "notification.live.capsuleType", 1); sb.append(',');
-        field(sb, "notification.live.capsuleTitle", capsuleTitle); sb.append(',');
+        field(sb, "notification.live.capsuleTitle", displayCapsuleTitle); sb.append(',');
         field(sb, "notification.live.capsuleContent", capsuleContent); sb.append(',');
         fieldBool(sb, "notification.live.capsuleRemind", operation != OP_CLOSE && capsuleRemind);
         sb.append("}}");

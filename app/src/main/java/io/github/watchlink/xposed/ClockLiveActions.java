@@ -173,6 +173,20 @@ final class ClockLiveActions {
         return sameService(ring) && event.equals(ring.verifiedStart) && reader.stillRinging(ring.service, ring.occurrence);
     }
 
+    /** In-memory gate for pending delivery; database validation remains mandatory before sending. */
+    boolean boundCurrent(PhoneRingWire.Event event) {
+        Ring ring = current;
+        return sameService(ring) && event.equals(ring.verifiedStart);
+    }
+
+    boolean capturedInstanceCurrent(ClockNovemberOccurrence occurrence) throws ReflectiveOperationException {
+        Ring ring = current;
+        return ring != null && ring.occurrence == occurrence && sameService(ring)
+                && currentInstance.get(ring.service) == ring.instance
+                && occurrence.sameFiring(reader.capture(ring.instance))
+                && (state == null || (Integer) state.invoke(ring.instance) == 2);
+    }
+
     /** Reads only the bound parent title on the Clock worker. Never logs or persists raw alarm labels. */
     String displayTitle(PhoneRingWire.Event event) {
         Ring ring = current;

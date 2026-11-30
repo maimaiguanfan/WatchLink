@@ -115,12 +115,19 @@ final class HealthSleepDndBridge {
         this.lastWakeUpAt = Math.max(0L, statePrefs.getLong(KEY_LAST_WAKE_UP_AT, 0L));
     }
 
-    void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
+    void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols, HostStartupCapture early) {
         restorePendingScreenTimeoutIfAny();
         modeObserver.start();
-        hookReady = installSleepActionHook(installer, symbols);
+        hookReady = installSleepActionHook(installer, symbols, early);
         silentPushHookReady = installSilentReminderHook(installer, symbols);
         installed = true;
+        if (startup != null) startup.attach((key, event) -> {
+            if (event != null) worker.execute(() -> {
+                if (installed && io.github.watchlink.validation.PhoneRingWire.fresh(event.at(), event.elapsed(),
+                        System.currentTimeMillis(), SystemClock.elapsedRealtime())) handleSleepActionLocked((Integer) event.args()[0]);
+            });
+        });
+        else if (early != null) early.close();
         ProbeLog.info((hookReady ? "HEALTH_SLEEP_DND_READY" : "HEALTH_SLEEP_DND_DEGRADED")
                 + " source=HEALTH");
         ProbeLog.info((silentPushHookReady ? "HEALTH_NOTIFY_SILENT_READY" : "HEALTH_NOTIFY_SILENT_DEGRADED")
@@ -141,7 +148,9 @@ final class HealthSleepDndBridge {
                 lastFallAsleepAt, lastWakeUpAt, hasWriteSettingsAccess());
     }
 
-    private boolean installSleepActionHook(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
+    private HostStartupCapture startup;
+
+    private boolean installSleepActionHook(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols, HostStartupCapture early) {
         String className = symbols != null ? symbols.sleepStatusMgrClass() : "";
         if (installer == null || className == null || className.isEmpty()) return false;
         try {
@@ -150,6 +159,7 @@ final class HealthSleepDndBridge {
             if (!hasFieldOfType(sleepMgr, cb)) return false;
             Method dealAction = uniqueSleepActionMethod(sleepMgr);
             if (dealAction == null) return false;
+            if (early != null && early.matches(dealAction, null)) { startup = early; return true; }
             installer.observeAround("health.sleep.action", dealAction, chain -> {
                 Object rawAction = chain.getArg(1);
                 if (installed && rawAction instanceof Integer action

@@ -33,7 +33,6 @@ final class ClockDailyAlarms extends BroadcastReceiver {
     static final int MIN_NOTICE = 0x50000000;
     static final int MAX_NOTICE = MIN_NOTICE + 0x0fffffff;
     private static final int HISTORY = 32;
-    private static final long ACK_TIMEOUT_MS = 10_000L;
 
     private final Context app;
     private final HostSettings settings;
@@ -52,7 +51,9 @@ final class ClockDailyAlarms extends BroadcastReceiver {
         final String run = UUID.randomUUID().toString();
         final long at, elapsed;
         final int minutes, id;
-        boolean acked, serviceReceived, outbound, closeOutbound;
+        final AlarmDeliveryRetry retry;
+        Runnable retryTask;
+        boolean acked, serviceReceived, outbound, closeOutbound, deliveryExpired;
         volatile boolean answered;
 
         Active(PhoneRingWire.Event ring, String title, int id) {
@@ -62,6 +63,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
             this.at = ring.at();
             this.elapsed = ring.elapsed();
             this.minutes = ring.snoozeMinutes();
+            this.retry = new AlarmDeliveryRetry(at, elapsed);
         }
 
         String openIdentifier() {
@@ -145,7 +147,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
                 status(intent);
             } else if (DailyAlarmWire.HEALTH_READY.equals(intent.getAction())) {
                 Active current = active;
-                if (current != null && !current.acked && valid(current)) sendOpen(current);
+                if (current != null && !current.outbound) advanceDelivery(current);
             }
         });
     }
@@ -191,8 +193,10 @@ final class ClockDailyAlarms extends BroadcastReceiver {
             if (current != null && current.ring.key().equals(event.key())) finish(current, true);
             return;
         }
+        // The capture adapter has bound this event. A transient DB failure here must not
+        // discard it before the bounded delivery loop can verify the same live instance.
         if (!settings.isEnabled() || !event.fresh(System.currentTimeMillis(), SystemClock.elapsedRealtime())
-                || !liveRing(event)) return;
+                || !clock.boundCurrent(event)) return;
         if (Arrays.asList(ledger.getString("rings", "").split(",")).contains(event.key())) return;
         if (current != null) finish(current, true);
         begin(event);
@@ -218,19 +222,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
         if (!saved) return;
         active = next;
         try {
-            if (!valid(next)) {
-                delivery("ENDED_BEFORE_OPEN");
-                finish(next, false);
-                return;
-            }
-            sendOpen(next);
-            main.postDelayed(() -> enqueue(() -> {
-                if (active == next && !next.acked) {
-                    delivery("HEALTH_UNANSWERED");
-                    ProbeLog.info("DAILY_CLOCK_HEALTH_UNANSWERED");
-                    finish(next, false);
-                }
-            }), ACK_TIMEOUT_MS);
+            advanceDelivery(next);
             main.postDelayed(() -> enqueue(() -> {
                 if (active == next) finish(next, true);
             }), DailyAlarmWire.MAX_WINDOW);
@@ -241,12 +233,39 @@ final class ClockDailyAlarms extends BroadcastReceiver {
         }
     }
 
+    private void advanceDelivery(Active session) {
+        if (active != session) return;
+        if (session.retryTask != null) main.removeCallbacks(session.retryTask);
+        if (!settings.isEnabled()) { finish(session, true); return; }
+        AlarmDeliveryRetry.Step step = session.retry.poll(System.currentTimeMillis(), SystemClock.elapsedRealtime());
+        if (step == AlarmDeliveryRetry.Step.COMPLETE || session.answered) return;
+        if (step == AlarmDeliveryRetry.Step.EXPIRED) {
+            session.deliveryExpired = true;
+            String kind = session.acked ? "DELIVERY_UNCONFIRMED" : "HEALTH_UNANSWERED";
+            delivery(kind);
+            ProbeLog.info("DAILY_CLOCK_STATUS result=" + kind);
+            // A service may have accepted the request without emitting an observable frame.
+            // Keep its identity for STOP/SNOOZE/END; never blindly dispatch a second watch alert.
+            if (!session.acked) finish(session, true);
+            return;
+        }
+        if (step == AlarmDeliveryRetry.Step.SEND && liveRing(session.ring)) {
+            try { sendOpen(session); }
+            catch (RuntimeException failure) { ProbeLog.failure("DAILY_CLOCK_OPEN_FAILED", failure); }
+        }
+        session.retryTask = () -> enqueue(() -> advanceDelivery(session));
+        long remaining = session.elapsed + PhoneRingWire.MAX_AGE - SystemClock.elapsedRealtime();
+        main.postDelayed(session.retryTask, Math.max(1, Math.min(AlarmDeliveryRetry.INTERVAL, remaining)));
+    }
+
     private void sendOpen(Active session) {
         DailyAlarmWire.send(app, DailyAlarmWire.route(DailyAlarmWire.OPEN, TargetProfile.HEALTH.packageName)
                 .putExtra("run", session.run)
                 .putExtra("reminder", session.id)
                 .putExtra("at", session.at)
                 .putExtra("elapsed", session.elapsed)
+                .putExtra("deliveryRetry", true)
+                .putExtra("queryOnly", session.acked)
                 .putExtra("title", session.title)
                 .putExtra("snoozeMinutes", session.minutes)
                 .putExtra("openIdentifier", session.openIdentifier()));
@@ -278,11 +297,6 @@ final class ClockDailyAlarms extends BroadcastReceiver {
         }
     }
 
-    private boolean valid(Active session) {
-        return DailyAlarmWire.inWindow(session.at, session.elapsed, PhoneRingWire.MAX_AGE)
-                && settings.isEnabled() && liveRing(session.ring);
-    }
-
     private void delivery(String kind) {
         ledger.edit().putString("delivery", kind).apply();
     }
@@ -311,21 +325,23 @@ final class ClockDailyAlarms extends BroadcastReceiver {
         if (current == null || !current.run.equals(run) || current.id != id || elapsed < current.elapsed) return;
 
         switch (kind) {
-            case "SENT", "SENT_DIRECT" -> {
+            case "SENT", "SENT_DIRECT", "DISPATCH_UNCONFIRMED" -> {
                 current.acked = true;
                 SharedPreferences.Editor edit = ledger.edit();
-                if (!current.outbound && !current.serviceReceived) edit.putString("delivery", kind);
+                if (!current.outbound && !current.serviceReceived && !current.deliveryExpired) edit.putString("delivery", kind);
                 if (dispatchMode != null && !dispatchMode.isEmpty()) edit.putString("dispatchMode", dispatchMode);
                 edit.apply();
             }
             case "SERVICE_RECEIVED" -> {
                 current.acked = true;
                 current.serviceReceived = true;
-                if (!current.outbound) delivery(kind);
+                if (!current.outbound && !current.deliveryExpired) delivery(kind);
             }
             case "OUTBOUND" -> {
                 current.acked = true;
                 current.outbound = true;
+                current.retry.confirmed();
+                if (current.retryTask != null) main.removeCallbacks(current.retryTask);
                 delivery(kind);
                 ProbeLog.info("DAILY_CLOCK_HEALTH_OUTBOUND");
             }
@@ -342,7 +358,15 @@ final class ClockDailyAlarms extends BroadcastReceiver {
                 current.closeOutbound = true;
                 finish(current, false);
             }
-            case "WATCH_UNAVAILABLE", "DISABLED", "BACKGROUND_RESTRICTED", "DENIED", "BUSY", "FAILED", "UNAVAILABLE" -> {
+            case "WATCH_UNAVAILABLE", "BACKGROUND_RESTRICTED", "FAILED" -> {
+                // Preserve this occurrence and its original identity for bounded retries.
+                // A stale failure must not demote an already observed outbound command.
+                if (!current.outbound && !current.serviceReceived && !current.deliveryExpired) {
+                    delivery(kind);
+                    ProbeLog.info("DAILY_CLOCK_STATUS result=" + kind);
+                }
+            }
+            case "DISABLED", "DENIED", "BUSY", "UNAVAILABLE", "ENDED" -> {
                 current.acked = true;
                 delivery(kind);
                 ProbeLog.info("DAILY_CLOCK_STATUS result=" + kind);
@@ -372,9 +396,11 @@ final class ClockDailyAlarms extends BroadcastReceiver {
     private void finish(Active current, boolean closeWatch) {
         if (active != current) return;
         active = null;
-        boolean shouldClose = closeWatch && current.acked && !current.closeOutbound;
+        if (current.retryTask != null) main.removeCallbacks(current.retryTask);
+        boolean shouldClose = closeWatch && !current.closeOutbound;
         if ("SENDING".equals(ledger.getString("delivery", ""))) delivery("ENDED_BEFORE_OPEN");
-        if (current.acked || shouldClose) endHealth(current.run, current.id, shouldClose);
+        // END also tombstones an unacknowledged request that is still queued in Health.
+        endHealth(current.run, current.id, shouldClose);
         ledger.edit().remove("activeId").apply();
     }
 }

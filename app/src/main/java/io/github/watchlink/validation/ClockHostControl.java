@@ -35,7 +35,8 @@ public final class ClockHostControl {
     private static final Set<String> DELIVERIES = Set.of(
             "SENDING", "SENT", "SENT_DIRECT", "SERVICE_RECEIVED", "OUTBOUND", "ENDED_BEFORE_OPEN",
             "DISABLED", "WATCH_UNAVAILABLE", "HEALTH_UNANSWERED", "HEALTH_STOPPED",
-            "BACKGROUND_RESTRICTED", "DENIED", "BUSY", "FAILED", "UNAVAILABLE");
+            "BACKGROUND_RESTRICTED", "DENIED", "BUSY", "FAILED", "UNAVAILABLE",
+            "DISPATCH_UNCONFIRMED", "DELIVERY_UNCONFIRMED", "ENDED");
     private static final Set<String> DISPATCH_MODES = Set.of("START_SERVICE", "DIRECT_SDK");
     private static final Set<String> ACTIONS = Set.of("SNOOZE", "DISMISS");
     private static final Set<String> ACTION_SOURCES = Set.of("SDK_AND_INTENT", "SDK_ONLY", "INTENT_ONLY");

@@ -29,6 +29,8 @@ public final class WatchLinkModule extends XposedModule {
     private volatile XposedInterface.HookHandle bootstrapHandle;
     private volatile WirelessSettingsBridge earlyWirelessBridge;
     private volatile MyDevicesBridge earlyMyDevicesBridge;
+    private volatile ClockEarlyCapture earlyClockCapture;
+    private volatile HostStartupCapture earlyHostCapture;
     private volatile MyDevicesCardsUiBridge myDevicesCardsUiBridge;
     private volatile AlarmObserverInstaller currentInstaller;
     private volatile HealthDaemonLiveBridge daemonLiveBridge;
@@ -62,6 +64,10 @@ public final class WatchLinkModule extends XposedModule {
         hostLoader = loader;
         hostSources = sources;
         int ownerUid = owner.uid;
+        if (!isDaemon && !isMyDevicesCards && (profile == TargetProfile.CLOCK || profile == TargetProfile.CALENDAR
+                || profile == TargetProfile.UMS || profile == TargetProfile.HEALTH)) {
+            earlyHostCapture = HostStartupCapture.install(this, loader, profile);
+        }
 
         if (isDaemon) {
             Consumer<Application> startDaemon = app -> {
@@ -98,7 +104,9 @@ public final class WatchLinkModule extends XposedModule {
         }
 
         // Arm unobfuscated early hooks synchronously so cold-start initialization never races.
-        if (profile == TargetProfile.WIRELESS_SETTINGS) {
+        if (profile == TargetProfile.CLOCK) {
+            earlyClockCapture = ClockEarlyCapture.install(this, loader);
+        } else if (profile == TargetProfile.WIRELESS_SETTINGS) {
             earlyWirelessBridge = WirelessSettingsBridge.installEarlyHook(this, loader, openRemotePreferences());
         } else if (profile == TargetProfile.MY_DEVICES) {
             earlyMyDevicesBridge = MyDevicesBridge.installEarlyHook(this, loader, openRemotePreferences());
@@ -121,7 +129,8 @@ public final class WatchLinkModule extends XposedModule {
     @Override public boolean onHotReloading(HotReloadingParam param) {
         if (Build.VERSION.SDK_INT < 34) return false;
         AlarmObserverInstaller installer = currentInstaller;
-        if (installer != null && installer.isBusy()) {
+        if ((earlyHostCapture != null && earlyHostCapture.busy())
+                || (earlyClockCapture != null && earlyClockCapture.busy()) || (installer != null && installer.isBusy())) {
             ProbeLog.info("MODULE_HOT_RELOAD_DEFERRED" + (activeProfile != null ? " source=" + activeProfile : ""));
             return false;
         }
@@ -131,6 +140,12 @@ public final class WatchLinkModule extends XposedModule {
         if (boot != null) {
             try { boot.unhook(); } catch (RuntimeException ignored) {}
         }
+        ClockEarlyCapture earlyClock = earlyClockCapture;
+        earlyClockCapture = null;
+        if (earlyClock != null) earlyClock.close();
+        HostStartupCapture earlyHost = earlyHostCapture;
+        earlyHostCapture = null;
+        if (earlyHost != null) earlyHost.close();
         WirelessSettingsBridge earlyWireless = earlyWirelessBridge;
         earlyWirelessBridge = null;
         if (earlyWireless != null) {
@@ -225,6 +240,10 @@ public final class WatchLinkModule extends XposedModule {
             }
             return;
         }
+        if (profile == TargetProfile.CLOCK) earlyClockCapture = ClockEarlyCapture.install(this, savedLoader);
+        if (profile == TargetProfile.CLOCK || profile == TargetProfile.CALENDAR
+                || profile == TargetProfile.UMS || profile == TargetProfile.HEALTH)
+            earlyHostCapture = HostStartupCapture.install(this, savedLoader, profile);
         launchInstall(profile, savedLoader, savedSources, owner.uid, hostContext, "WatchLink-hot-reload-install");
     }
 
@@ -236,8 +255,12 @@ public final class WatchLinkModule extends XposedModule {
         earlyWirelessBridge = null;
         MyDevicesBridge preInstalledMyDevices = earlyMyDevicesBridge;
         earlyMyDevicesBridge = null;
+        ClockEarlyCapture preInstalledClock = earlyClockCapture;
+        earlyClockCapture = null;
+        HostStartupCapture preInstalledHost = earlyHostCapture;
+        earlyHostCapture = null;
         AlarmObserverInstaller installer = new AlarmObserverInstaller(
-                this, profile, loader, ownerUid, remote, preInstalledWireless, preInstalledMyDevices);
+                this, profile, loader, ownerUid, remote, preInstalledWireless, preInstalledMyDevices, preInstalledClock, preInstalledHost);
         currentInstaller = installer;
         Thread worker = new Thread(() -> {
             try {

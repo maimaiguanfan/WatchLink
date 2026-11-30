@@ -61,6 +61,7 @@ final class UmsFluidBridge {
     private Method parseClientProto;
     private Method parseUiProto;
     private volatile boolean installed;
+    private HostStartupCapture startup;
 
     UmsFluidBridge(Context app, HostSettings settings, String[] sources) {
         this.app = app;
@@ -69,7 +70,8 @@ final class UmsFluidBridge {
         worker.setRemoveOnCancelPolicy(true);
     }
 
-    void install(AlarmObserverInstaller installer) {
+    void install(AlarmObserverInstaller installer, HostStartupCapture early) {
+        startup = early;
         resolveProtoParsers(installer);
 
         ApkSymbolCache cache = new ApkSymbolCache(app, "ums");
@@ -78,6 +80,7 @@ final class UmsFluidBridge {
         ProbeLog.info("UMS_SYMBOLS_RESOLVED source=UMS resolver=" + resolverSource);
 
         boolean strategyHooked = symbols != null && symbols.complete() && installStrategyHooks(installer, symbols);
+        if (!strategyHooked && startup != null) { startup.close(); startup = null; }
         installPolicyUnobserveHook(installer);
         registerDecisionObserver();
 
@@ -103,6 +106,12 @@ final class UmsFluidBridge {
         });
 
         installed = true;
+        if (startup != null) startup.attach((key, event) -> worker.execute(() -> {
+            if (event == null) handleRemoveOnWorker(Integer.parseInt(key));
+            else if (io.github.watchlink.validation.PhoneRingWire.fresh(event.at(), event.elapsed(),
+                    System.currentTimeMillis(), SystemClock.elapsedRealtime()))
+                handlePushOnWorker((Integer) event.args()[0], (String) event.args()[1], (byte[]) event.args()[2]);
+        }));
         ProbeLog.info("UMS_LIVE_READY source=UMS resolver=" + (strategyHooked ? resolverSource : "DEGRADED"));
         if (anyLiveFeatureEnabled()) {
             scheduleDecisionSync(1_000L);
@@ -163,6 +172,8 @@ final class UmsFluidBridge {
                 }
             }
             if (pushMethod == null || removeMethod == null) return false;
+            if (startup != null && startup.matches(pushMethod, removeMethod)) return true;
+            if (startup != null) { startup.close(); startup = null; }
 
             installer.observe("ums.fluid.push", pushMethod, (chain, result) -> {
                 if (!installed || !anyLiveFeatureEnabled()) return;

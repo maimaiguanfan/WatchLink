@@ -27,8 +27,8 @@ public final class LiveWindowWire {
     private static final String EXTRA_EVENT = "eventType";
     private static final String EXTRA_PROGRESS = "progress";
     private static final String EXTRA_OP = "operation";
-    private static final String EXTRA_AT = "at";
-    private static final String EXTRA_ELAPSED = "elapsed";
+    public static final String EXTRA_AT = "at";
+    public static final String EXTRA_ELAPSED = "elapsed";
 
     private LiveWindowWire() {}
 

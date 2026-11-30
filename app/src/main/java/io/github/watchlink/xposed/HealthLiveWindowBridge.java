@@ -64,7 +64,11 @@ final class HealthLiveWindowBridge {
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
-    private final HealthCooperativeReadiness readiness;
+    private HealthCooperativeReadiness readiness;
+    private record PendingLive(Intent intent, String source) {}
+    private final StartupEventBuffer<String, PendingLive> startupEvents =
+            new StartupEventBuffer<>(64, LiveWindowWire.MAX_AGE_MS);
+    private volatile boolean receiving;
     // Only opaque occurrence keys survive a Health restart. A missed CLOSE can then be replayed.
     private final SharedPreferences timerLedger;
     private static final String PUBLISHED = "publishedKeys";
@@ -88,22 +92,17 @@ final class HealthLiveWindowBridge {
     private volatile String lastDispatchMode = "NONE";
     private volatile String testState = "IDLE";
 
-    HealthLiveWindowBridge(Context app, HostSettings settings, ScheduledExecutorService worker,
-                           HealthCooperativeReadiness readiness) {
+    HealthLiveWindowBridge(Context app, HostSettings settings, ScheduledExecutorService worker) {
         this.app = app;
         this.settings = settings;
         this.timerLedger = app.getSharedPreferences(BuildConfig.APPLICATION_ID + ".timer_cards", Context.MODE_PRIVATE);
         this.worker = worker;
-        this.readiness = readiness;
     }
 
-    void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
-        handleIntentReady = checkHandleIntentService();
-        resolveDirectFallback(installer, symbols);
-
+    void receiveEarly() {
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                if (!installed || intent == null || !LiveWindowWire.ACTION.equals(intent.getAction())) return;
+                if (!receiving || intent == null || !LiveWindowWire.ACTION.equals(intent.getAction())) return;
                 int uid = getSentFromUid();
                 String pkg = getSentFromPackage();
                 TargetProfile senderProfile = TargetProfile.fromPackage(pkg);
@@ -117,12 +116,15 @@ final class HealthLiveWindowBridge {
                 try {
                     worker.execute(() -> {
                         try {
-                            if (!installed || !SenderVerifier.verifyReminderSender(app, senderProfile, uid, pkg)) return;
+                            if (!receiving || !SenderVerifier.verifyReminderSender(app, senderProfile, uid, pkg)) return;
                             String expectedSource = senderProfile == TargetProfile.CLOCK ? LiveWindowPayload.SOURCE_CLOCK_TIMER
                                     : senderProfile == TargetProfile.UMS
                                     ? LiveWindowPayload.SOURCE_UMS : LiveWindowPayload.SOURCE_DAEMON;
                             LiveWindowPayload payload = LiveWindowWire.fromIntent(intent, expectedSource);
-                            if (payload != null) handleIncomingLocked(payload);
+                            if (payload != null) startupEvents.put(payload.source() + ":" + payload.stableKey(),
+                                    new PendingLive(new Intent(intent), expectedSource),
+                                    intent.getLongExtra(LiveWindowWire.EXTRA_AT, 0L),
+                                    intent.getLongExtra(LiveWindowWire.EXTRA_ELAPSED, -1L));
                         } catch (RuntimeException | LinkageError err) {
                             ProbeLog.failure("HEALTH_LIVE_DISPATCH", err);
                         } finally {
@@ -134,8 +136,16 @@ final class HealthLiveWindowBridge {
                 }
             }
         };
-        app.registerReceiver(r, new IntentFilter(LiveWindowWire.ACTION), Context.RECEIVER_EXPORTED);
         wireReceiver = r;
+        receiving = true;
+        app.registerReceiver(r, new IntentFilter(LiveWindowWire.ACTION), Context.RECEIVER_EXPORTED);
+    }
+
+    void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols,
+                 HealthCooperativeReadiness readiness) {
+        this.readiness = readiness;
+        handleIntentReady = checkHandleIntentService();
+        resolveDirectFallback(installer, symbols);
 
         settings.onLiveWindowChanged(enabled -> worker.execute(() -> {
             syncDaemonFromSettings(Boolean.TRUE.equals(enabled), settings.isGameFlashbackEnabled(),
@@ -189,8 +199,22 @@ final class HealthLiveWindowBridge {
         ProbeLog.info("HEALTH_LIVE_READY source=HEALTH");
     }
 
+    void startDispatch() {
+        startupEvents.attach((key, pending) -> worker.execute(() -> {
+            try {
+                if (!installed) return;
+                // Recheck the original wire time after resolution; never renew freshness.
+                LiveWindowPayload payload = LiveWindowWire.fromIntent(pending.intent(), pending.source());
+                if (payload != null) handleIncomingLocked(payload);
+            } catch (RuntimeException | LinkageError error) {
+                ProbeLog.failure("HEALTH_LIVE_DISPATCH", error);
+            }
+        }), System.currentTimeMillis(), SystemClock.elapsedRealtime());
+    }
+
     boolean isBusy() {
-        return activeTestPayload != null;
+        return activeTestPayload != null
+                || startupEvents.pending(System.currentTimeMillis(), SystemClock.elapsedRealtime());
     }
 
     void onSettingsFallbackChanged(boolean enabled) {
@@ -250,6 +274,8 @@ final class HealthLiveWindowBridge {
 
     void close() {
         installed = false;
+        receiving = false;
+        startupEvents.close();
         settings.onLiveWindowChanged(null);
         settings.onGameFlashbackChanged(null);
         settings.onGameFlashbackLeadSecChanged(null);

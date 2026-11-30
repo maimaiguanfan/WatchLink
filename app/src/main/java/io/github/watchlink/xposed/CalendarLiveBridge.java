@@ -154,7 +154,7 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
         return symbols.actionContractVerified() && actionsResolved;
     }
 
-    void install(AlarmObserverInstaller installer, HostSettings settings) throws ReflectiveOperationException {
+    void install(AlarmObserverInstaller installer, HostSettings settings, HostStartupCapture early) throws ReflectiveOperationException {
         Class<?> controller = installer.target(symbols.controllerClass());
         Class<?> dataBean = installer.target(symbols.dataBeanClass());
         Class<?> fluidCheck = installer.target(symbols.fluidCheckInterface());
@@ -171,47 +171,25 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
         if (!localControl) ProbeLog.info("REMINDER_CALENDAR_ACTIONS_UNAVAILABLE");
         daily = new CalendarDailyAlarms(app, ownerUid, settings, localControl, symbols.source(), worker, this);
 
+        if (early != null && early.matches(showUi, stopRing)) {
+            early.attach((key, event) -> {
+                if (closed.get()) return;
+                if ("ring".equals(key)) {
+                    if (event == null) stopped();
+                    else shown(event.args()[1], event.args()[3], event.at(), event.elapsed());
+                } else if ("lock".equals(key)) {
+                    activeLockScreen = new WeakReference<>(event != null && event.owner() instanceof Activity a ? a : null);
+                }
+            });
+            return;
+        }
+        if (early != null) early.close();
         installer.observe("calendar.force.show", showUi, (chain, result) -> {
-            if (!Boolean.TRUE.equals(result)) return;
-            Object bean = chain.getArg(1);
-            Object listenerObj = chain.getArg(3);
-            if (bean == null) return;
-            String title = null;
-            long targetId = 0L;
-            try { title = (String) titleGetter.invoke(bean); } catch (Exception ignored) {}
-            try {
-                Object rawId = targetIdGetter.invoke(bean);
-                if (rawId instanceof Long l) targetId = l;
-            } catch (Exception ignored) {}
-            boolean isTodo = isTaskNotificationListener(listenerObj);
-            if (isTodo && (title == null || title.trim().isEmpty())) {
-                title = TODO_FALLBACK_TITLE;
-            }
-            long wall = System.currentTimeMillis();
-            long elapsed = SystemClock.elapsedRealtime();
-            activeListener = new WeakReference<>(listenerObj);
-            alertActive = true;
-            String kind = isTodo ? "TODO" : "EVENT";
-            String key = kind + ":" + targetId + "@" + (wall / 5_000L);
-            ProbeLog.info("CALENDAR_FORCE_SHOW kind=" + kind);
-            CalendarDailyAlarms d = daily;
-            if (d != null) d.onRingStart(key, title, wall, elapsed);
+            if (Boolean.TRUE.equals(result)) shown(chain.getArg(1), chain.getArg(3),
+                    System.currentTimeMillis(), SystemClock.elapsedRealtime());
         });
-
         installer.observe("calendar.force.stop", stopRing, (chain, result) -> {
-            if (!Boolean.FALSE.equals(chain.getArg(0))) return;
-            alertActive = false;
-            String run = pendingRun;
-            String action = pendingAction;
-            if (run != null && action != null) {
-                pendingRun = null;
-                pendingAction = null;
-                ProbeLog.info("CALENDAR_ACTION_TERMINAL operation=" + action + " result=VERIFIED");
-                CalendarDailyAlarms d = daily;
-                if (d != null) d.actionResult(run, action, "VERIFIED");
-            }
-            CalendarDailyAlarms d = daily;
-            if (d != null) d.onRingEnd();
+            if (Boolean.FALSE.equals(chain.getArg(0))) stopped();
         });
 
         installer.observe("calendar.lock.create", lockOnCreate, (chain, result) -> {
@@ -225,6 +203,43 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
                 activeLockScreen = new WeakReference<>(null);
             }
         });
+    }
+
+    private void shown(Object bean, Object listenerObj, long wall, long elapsed) {
+        if (bean == null) return;
+        String title = null;
+        long targetId = 0L;
+        try { title = (String) titleGetter.invoke(bean); } catch (Exception ignored) {}
+        try {
+            Object rawId = targetIdGetter.invoke(bean);
+            if (rawId instanceof Long l) targetId = l;
+        } catch (Exception ignored) {}
+        boolean isTodo = isTaskNotificationListener(listenerObj);
+        if (isTodo && (title == null || title.trim().isEmpty())) {
+            title = TODO_FALLBACK_TITLE;
+        }
+        activeListener = new WeakReference<>(listenerObj);
+        alertActive = true;
+        String kind = isTodo ? "TODO" : "EVENT";
+        String key = kind + ":" + targetId + "@" + (wall / 5_000L);
+        ProbeLog.info("CALENDAR_FORCE_SHOW kind=" + kind);
+        CalendarDailyAlarms d = daily;
+        if (d != null) d.onRingStart(key, title, wall, elapsed);
+    }
+
+    private void stopped() {
+        alertActive = false;
+        String run = pendingRun;
+        String action = pendingAction;
+        if (run != null && action != null) {
+            pendingRun = null;
+            pendingAction = null;
+            ProbeLog.info("CALENDAR_ACTION_TERMINAL operation=" + action + " result=VERIFIED");
+            CalendarDailyAlarms d = daily;
+            if (d != null) d.actionResult(run, action, "VERIFIED");
+        }
+        CalendarDailyAlarms d = daily;
+        if (d != null) d.onRingEnd();
     }
 
     boolean hasActiveRing() {

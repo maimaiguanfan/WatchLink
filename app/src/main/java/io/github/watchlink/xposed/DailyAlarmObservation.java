@@ -26,11 +26,18 @@ final class DailyAlarmObservation {
         @Override public String toString() { return kind; }
     }
 
-    private record Seen(int reminder, long expires) {}
+    private static final class Seen {
+        final int reminder;
+        final long expires;
+        Session retry;
+        Seen(int reminder, long expires) { this.reminder = reminder; this.expires = expires; }
+    }
 
     private final Map<String, Seen> recent = new HashMap<>();
     private long lastArm = -1;
     private Session current;
+    // Separate from active(): expiration must not erase the safety-close obligation.
+    private Session safetyClose;
 
     private static final class Session {
         final TargetProfile source;
@@ -43,7 +50,8 @@ final class DailyAlarmObservation {
         long end;
         boolean ending, closed, serviceReceived, directDispatched, outbound;
         String answeredAction;
-        boolean sdkAnswered, intentAnswered;
+        boolean sdkAnswered, intentAnswered, accepted;
+        String dispatchStatus = "SENT";
 
         Session(TargetProfile source, String run, int reminder, String device, String openIdentifier,
                 long wall, long elapsed, boolean sdkAvailable) {
@@ -91,17 +99,67 @@ final class DailyAlarmObservation {
         }
         active(wall, elapsed);
         recent.values().removeIf(item -> item.expires <= elapsed);
-        if (recent.containsKey(run)) return null;
-        if (recent.size() >= MAX_RECENT || start <= lastArm) return "UNAVAILABLE";
-        boolean usedId = recent.values().stream().anyMatch(item -> item.reminder == reminder);
+        Seen seen = recent.get(run);
+        boolean retry = seen != null && seen.retry != null
+                && sameOpen(seen.retry, source, run, reminder, at, start, identifier);
+        if (seen != null && !retry) return null;
+        if (!retry && (recent.size() >= MAX_RECENT || start <= lastArm)) return "UNAVAILABLE";
+        boolean usedId = recent.values().stream().anyMatch(item -> item != seen && item.reminder == reminder);
         recent.put(run, new Seen(reminder, elapsed + WINDOW));
-        lastArm = start;
+        lastArm = Math.max(lastArm, start);
         if (usedId || (sdkAvailable && (device == null || device.isEmpty()))
                 || (current != null && !current.ending && !current.closed)) {
             return "UNAVAILABLE";
         }
         current = new Session(source, run, reminder, device, identifier, at, start, sdkAvailable);
+        safetyClose = current;
         return "READY";
+    }
+
+    private static boolean sameOpen(Session session, TargetProfile source, String run, int reminder,
+                                    long at, long start, String identifier) {
+        return session.matches(source, run, reminder) && session.wall == at && session.elapsed == start
+                && session.openIdentifier.equals(identifier);
+    }
+
+    synchronized String deliveryStatus(TargetProfile source, String run, int reminder, long at, long start,
+                                       String identifier, long wall, long elapsed) {
+        if (!active(wall, elapsed) || !sameOpen(current, source, run, reminder, at, start, identifier)) return null;
+        if (current.closed || current.ending) return "ENDED";
+        if (current.outbound) return "OUTBOUND";
+        if (current.serviceReceived) return "SERVICE_RECEIVED";
+        return current.dispatchStatus;
+    }
+
+    synchronized void dispatched(String run, int reminder, String status) {
+        if (current != null && current.matches(current.source, run, reminder)) {
+            current.accepted = true;
+            current.dispatchStatus = status;
+        }
+    }
+
+    /** Only a request which never entered either delivery path may be sent again. */
+    synchronized boolean releaseUndispatched(String run, int reminder) {
+        if (current == null || current.reminder != reminder || !current.run.equals(run)
+                || current.accepted || current.dispatched() || current.outbound) return false;
+        Seen seen = recent.get(run);
+        if (seen == null) return false;
+        seen.retry = current;
+        if (safetyClose == current) safetyClose = null;
+        current = null;
+        return true;
+    }
+
+    /** Called only by the deadline/END path; remains usable even after active() expires the session. */
+    synchronized boolean claimExpiredClose(TargetProfile source, String run, int reminder, long elapsed) {
+        Session pending = safetyClose;
+        if (pending == null || !pending.matches(source, run, reminder)
+                || elapsed - pending.elapsed < WINDOW) return false;
+        safetyClose = null;
+        boolean close = !pending.closed && !pending.ending;
+        pending.ending = true;
+        if (current == pending) current = null;
+        return close;
     }
 
     private static boolean validOpenIdentifier(String run, int reminder, String identifier) {
@@ -121,6 +179,7 @@ final class DailyAlarmObservation {
 
     synchronized void abort(String run, int reminder) {
         if (current != null && current.reminder == reminder && current.run.equals(run)) {
+            if (safetyClose == current) safetyClose = null;
             current = null;
         }
     }
@@ -144,6 +203,8 @@ final class DailyAlarmObservation {
         if (!recent.containsKey(run) && recent.size() < MAX_RECENT) {
             recent.put(run, new Seen(reminder, elapsed + WINDOW));
         }
+        Seen seen = recent.get(run);
+        if (seen != null && seen.retry != null && seen.retry.matches(source, run, reminder)) seen.retry = null;
         if (!active(wall, elapsed) || !current.matches(source, run, reminder)) return;
         current.ending = true;
         current.end = Math.min(current.end, elapsed + CLOSE_WAIT);
@@ -214,5 +275,5 @@ final class DailyAlarmObservation {
         return null;
     }
 
-    synchronized void stop() { current = null; }
+    synchronized void stop() { current = null; safetyClose = null; }
 }

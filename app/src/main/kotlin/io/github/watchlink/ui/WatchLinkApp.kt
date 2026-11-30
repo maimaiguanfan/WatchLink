@@ -1096,7 +1096,9 @@ private fun LazyListScope.notificationsPage(
                 when {
                     state.wechatSilentTakeoverSaving -> "正在保存…"
                     state.scope?.remotePrefsSupported() != true -> "请先连接 LSPosed 以保存设置"
-                    else -> "仅在需要静默时由 WatchLink 转发微信消息，其余使用原生推送；需在运动健康中开启微信通知"
+                    else -> "用于解决手表登录微信后，即使处于勿扰状态或收到静默通知仍会振动的问题。开启后，WatchLink 通过更换静默微信通知的发送通道，避免振动提醒。\n\n" +
+                        "普通微信通知不受影响；静默微信通知的图标与原生不同，且没有“回复”按钮。\n\n" +
+                        "手表未登录微信时无需开启。使用时需在华为运动健康中开启微信通知。"
                 },
                 state.effectiveWechatSilentTakeoverEnabled,
                 state.canToggleWechatSilentTakeover,
@@ -2733,8 +2735,10 @@ private fun testStateSummary(state: String, mode: String, actionSource: String):
 
 private fun deliverySummarySimple(status: String, subject: String): String = when (status) {
     "SENDING" -> "正在推送${subject}到手表…"
-    "SENT", "SENT_DIRECT", "SERVICE_RECEIVED" -> "已发往运动健康推送至手表。"
-    "OUTBOUND" -> "已推送原生提醒到手表。"
+    "SENT", "SENT_DIRECT", "SERVICE_RECEIVED" -> "运动健康已受理，等待确认发出。"
+    "DISPATCH_UNCONFIRMED", "DELIVERY_UNCONFIRMED" -> "尚未确认闹钟指令发出，请检查手表连接及诊断日志。"
+    "ENDED" -> "本次闹钟同步已结束。"
+    "OUTBOUND" -> "已确认${subject}指令发出。"
     "ENDED_BEFORE_OPEN" -> "送达手表前，${subject}已结束。"
     "DISABLED" -> "当时同步开关关闭，未推送。"
     "WATCH_UNAVAILABLE" -> "响铃时手表未连接或不支持协同。"

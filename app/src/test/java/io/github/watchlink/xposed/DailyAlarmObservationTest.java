@@ -118,4 +118,75 @@ public class DailyAlarmObservationTest {
         session.end(TargetProfile.CALENDAR, "cal-run", 7, 1006, 506);
         assertNull(session.serviceAction(7, 1, 1007, 507));
     }
+
+    @Test public void failedBeforeDispatchCanRetryOnlyTheExactFreshOccurrence() {
+        armSdk();
+        assertTrue(windows.releaseUndispatched("first", 7));
+        assertNull(windows.arm("first", 7, 1001, 501, "watch", id("first", 7), 1005, 505, true));
+        assertNull(windows.arm(TargetProfile.CALENDAR, "first", 7, 1000, 500,
+                "watch", id("first", 7), 1005, 505, true));
+        assertNull(windows.arm("first", 8, 1000, 500, "watch", id("first", 8), 1005, 505, true));
+        assertEquals("READY", windows.arm("first", 7, 1000, 500, "watch", id("first", 7), 13000, 12500, true));
+        assertTrue(windows.releaseUndispatched("first", 7));
+        assertEquals("UNAVAILABLE", windows.arm("first", 7, 1000, 500, "watch", id("first", 7), 16000, 15500, true));
+    }
+
+    @Test public void endCancelsRetryEvenIfOpenHasNotBeenDelivered() {
+        armSdk();
+        assertTrue(windows.releaseUndispatched("first", 7));
+        windows.end(TargetProfile.CLOCK, "first", 7, 1005, 505);
+        assertNull(windows.arm("first", 7, 1000, 500, "watch", id("first", 7), 1006, 506, true));
+        windows.end(TargetProfile.CLOCK, "late", 8, 1007, 507);
+        assertNull(windows.arm("late", 8, 1006, 506, "watch", id("late", 8), 1008, 508, true));
+    }
+
+    @Test public void uncertainDirectSendCannotBeReleasedForAnotherAlert() {
+        armSdk();
+        windows.markDirectDispatched("first", 7);
+        assertFalse(windows.releaseUndispatched("first", 7));
+        windows.dispatched("first", 7, "DISPATCH_UNCONFIRMED");
+        assertEquals("DISPATCH_UNCONFIRMED", windows.deliveryStatus(TargetProfile.CLOCK, "first", 7,
+                1000, 500, id("first", 7), 1005, 505));
+        assertNull(windows.arm("first", 7, 1000, 500, "watch", id("first", 7), 1005, 505, true));
+        assertEquals("OUTBOUND", windows.observe(false, "watch", OPEN, 1006, 506).kind());
+        assertEquals("OUTBOUND", windows.deliveryStatus(TargetProfile.CLOCK, "first", 7,
+                1000, 500, id("first", 7), 1007, 507));
+    }
+
+    @Test public void busyRejectionPolicyRemainsUnchanged() {
+        armSdk();
+        assertEquals("UNAVAILABLE", windows.arm("busy", 8, 1005, 505, "watch", id("busy", 8), 1005, 505, true));
+        windows.abort("first", 7);
+        assertNull(windows.arm("busy", 8, 1005, 505, "watch", id("busy", 8), 1006, 506, true));
+    }
+
+    @Test public void safetyCloseSurvivesExpiryAndCanBeClaimedOnlyOnceByItsOwner() {
+        armSdk();
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600499));
+        assertFalse(windows.active(601000, 600500));
+        assertFalse(windows.shouldClose("first", 7, 601000, 600500));
+        assertFalse(windows.claimExpiredClose(TargetProfile.CALENDAR, "first", 7, 600500));
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "other", 7, 600500));
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 8, 600500));
+        assertTrue(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600500));
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600501));
+    }
+
+    @Test public void oldTimeoutCannotCloseReplacementOrNormallyEndedSession() {
+        armSdk();
+        windows.end("first", 7, 1005, 505);
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600500));
+        assertEquals("READY", windows.arm("new", 8, 1010, 510, "watch", id("new", 8), 1010, 510, true));
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600600));
+        assertTrue(windows.claimExpiredClose(TargetProfile.CLOCK, "new", 8, 600600));
+    }
+
+    @Test public void delayedSafetyCloseDoesNotRepeatObservedClose() {
+        armSdk();
+        windows.markDirectDispatched("first", 7);
+        windows.observe(false, "watch", OPEN, 1002, 502);
+        assertEquals("CLOSE_OUTBOUND", windows.observe(false, "watch", SNOOZE, 1003, 503).kind());
+        assertFalse(windows.active(601000, 600500));
+        assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600500));
+    }
 }

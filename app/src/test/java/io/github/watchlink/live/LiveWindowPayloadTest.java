@@ -5,6 +5,64 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LiveWindowPayloadTest {
+    @Test public void repeatedStatusIsEncodedOnceInEachWatchSurface() {
+        for (String source : new String[]{LiveWindowPayload.SOURCE_UMS, LiveWindowPayload.SOURCE_DAEMON}) {
+            for (String event : new String[]{LiveWindowPayload.EVENT_PICK_UP, LiveWindowPayload.EVENT_DELIVERY,
+                    LiveWindowPayload.EVENT_TAXI, LiveWindowPayload.EVENT_QUEUE}) {
+                for (int progress : new int[]{-1, 100}) {
+                    LiveWindowPayload p = new LiveWindowPayload(source, "status", "example.app",
+                            " 已完成 ", "已完成\n", "已完成", "已完成", event, progress, LiveWindowPayload.OP_CREATE);
+                    assertSingleCompletedStatus(p);
+                    assertSingleCompletedStatus(p.withOperation(LiveWindowPayload.OP_UPDATE));
+                    assertSingleCompletedStatus(p.withOperation(LiveWindowPayload.OP_CLOSE));
+                    // Host IPC reconstruction must not reintroduce a duplicate.
+                    assertSingleCompletedStatus(new LiveWindowPayload(p.source(), p.stableKey(), p.packageName(),
+                            p.title(), p.text(), p.capsuleTitle(), p.capsuleContent(), p.eventType(), p.progress(), p.operation()));
+                }
+            }
+        }
+    }
+
+    @Test public void titleOnlyFallbackDoesNotDuplicateCapsuleText() {
+        for (String event : new String[]{LiveWindowPayload.EVENT_PICK_UP, LiveWindowPayload.EVENT_DELIVERY}) {
+            assertSingleCompletedStatus(new LiveWindowPayload(LiveWindowPayload.SOURCE_UMS,
+                    "title-only", "example.app", "已完成", "", "", "", event, -1, LiveWindowPayload.OP_CREATE));
+        }
+        var pair = WatchLiveTextFormatter.compactPickupCapsule("已完成", "已完成");
+        assertEquals("", pair.title());
+        assertEquals("已完成", pair.content());
+    }
+
+    @Test public void relatedButDifferentFieldsAndOriginalMessageRepetitionsArePreserved() {
+        LiveWindowPayload p = new LiveWindowPayload(LiveWindowPayload.SOURCE_UMS, "details", "example.app",
+                "已完成", "已完成 3 单", "A633", "633", LiveWindowPayload.EVENT_DELIVERY, -1, LiveWindowPayload.OP_CREATE);
+        var root = SimpleJson.parseObject(p.toSmartEdgeJson());
+        assertEquals("已完成", root.get("notification.live.titleOverlay"));
+        assertEquals("已完成 3 单", root.get("notification.live.contentOverlay"));
+        Map<?, ?> cap = (Map<?, ?>) root.get("notification.live.capsule");
+        assertEquals("A633", cap.get("notification.live.capsuleTitle"));
+        assertEquals("633", cap.get("notification.live.capsuleContent"));
+        var original = new LiveWindowPayload(LiveWindowPayload.SOURCE_DAEMON, "original", "example.app",
+                "订单状态", "已完成 已完成", "订单", "已完成 已完成", LiveWindowPayload.EVENT_DELIVERY, -1, LiveWindowPayload.OP_CREATE);
+        assertEquals("已完成 已完成", SimpleJson.parseObject(original.toSmartEdgeJson()).get("text"));
+    }
+
+    private static void assertSingleCompletedStatus(LiveWindowPayload p) {
+        var root = SimpleJson.parseObject(p.toSmartEdgeJson());
+        assertEquals("已完成", root.get("title"));
+        assertEquals("", root.get("text"));
+        assertEquals("已完成", root.get("notification.live.titleOverlay"));
+        assertEquals("", root.get("notification.live.contentOverlay"));
+        Map<?, ?> cap = (Map<?, ?>) root.get("notification.live.capsule");
+        assertEquals("", cap.get("notification.live.capsuleTitle"));
+        assertEquals("已完成", cap.get("notification.live.capsuleContent"));
+        if (p.progress() < 0) {
+            Map<?, ?> feature = (Map<?, ?>) root.get("notification.live.feature");
+            assertEquals("", feature.get("notification.live.feature.titleText"));
+            assertEquals("已完成", feature.get("notification.live.feature.contentText"));
+        }
+    }
+
     @Test public void encodesDeliveryProgressPayloadAsType3SmartEdgeJson() {
         LiveWindowPayload p = new LiveWindowPayload(
                 LiveWindowPayload.SOURCE_UMS,

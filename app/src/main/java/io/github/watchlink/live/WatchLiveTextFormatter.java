@@ -161,7 +161,7 @@ public final class WatchLiveTextFormatter {
         }
         if (content.isEmpty() || content.equals(cleanedTitle)) {
             String fitted = fitWithEllipsis(cleanedTitle, maxHalfCells);
-            return new Pair(fitted, fitted);
+            return new Pair("", fitted);
         }
         if (halfCells(cleanedTitle) + SPACE_HALF_CELLS + halfCells(content) <= maxHalfCells) {
             return new Pair(cleanedTitle, content);

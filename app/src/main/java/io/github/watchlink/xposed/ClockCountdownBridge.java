@@ -69,12 +69,12 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         this.settings = settings;
     }
 
-    void install(AlarmObserverInstaller installer, String[] sources) {
+    void install(AlarmObserverInstaller installer, String[] sources, HostStartupCapture early) {
         thread.start();
         worker = new Handler(thread.getLooper());
         var symbols = ClockTimerSymbolResolver.resolve(new ApkSymbolCache(app, "clock-timer"), sources);
         if (symbols != null && !symbols.show().isEmpty()) {
-            try { installRinging(installer, symbols); }
+            try { installRinging(installer, symbols, early); }
             catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                 ProbeLog.failure("TIMER_CLOCK_UNAVAILABLE", unavailable);
             }
@@ -84,11 +84,29 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         app.registerReceiver(this, filter, null, worker, Context.RECEIVER_EXPORTED);
         registered = true;
         settings.onTimerChanged(() -> worker.post(this::configure));
-        worker.post(this::configure);
+        worker.post(() -> {
+            configure();
+            if (startup != null) startup.attach((key, event) -> {
+                if (closed) return;
+                if ("ring".equals(key)) {
+                    if (event == null) {
+                        if (current != null && current == klaxonRing && current.actionTaken)
+                            ProbeLog.info("TIMER_CLOCK_PLAYBACK_ENDED");
+                        ended(current);
+                    } else shown(event.owner(), (Intent) event.args()[0], event.at(), event.elapsed());
+                } else if ("sound".equals(key)) {
+                    klaxon = new WeakReference<>(event == null ? null : event.owner());
+                    klaxonRing = event == null ? null : current;
+                }
+            });
+            else if (early != null) early.close();
+        });
         ProbeLog.info("TIMER_CLOCK_READY");
     }
 
-    private void installRinging(AlarmObserverInstaller installer, ClockTimerSymbolResolver.Symbols symbols)
+    private HostStartupCapture startup;
+
+    private void installRinging(AlarmObserverInstaller installer, ClockTimerSymbolResolver.Symbols symbols, HostStartupCapture early)
             throws ReflectiveOperationException {
         Class<?> view = installer.target(ClockTimerSymbolResolver.VIEW);
         Class<?> sound = installer.target(ClockTimerSymbolResolver.KLAXON);
@@ -106,6 +124,8 @@ final class ClockCountdownBridge extends BroadcastReceiver {
             if (ring != null) ring.stopping = true;
         });
         restartVerified = nativeStop != null && symbols.restart();
+        if (early != null && early.matches(show, null)) { startup = early; return; }
+        if (early != null) early.close();
         installer.observe("timer.clock.ringing", show, (chain, result) ->
                 shown(chain.getThisObject(), (Intent) chain.getArg(1)));
         installer.observe("timer.clock.stop", viewCommand, (chain, result) -> {
@@ -130,7 +150,12 @@ final class ClockCountdownBridge extends BroadcastReceiver {
     }
 
     private void shown(Object service, Intent intent) {
+        shown(service, intent, System.currentTimeMillis(), SystemClock.elapsedRealtime());
+    }
+
+    private void shown(Object service, Intent intent, long at, long elapsed) {
         if (closed || !enabled || intent == null || !"start_timer_action".equals(intent.getAction())) return;
+        if (!io.github.watchlink.validation.PhoneRingWire.fresh(at, elapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime())) return;
         long id;
         try { id = Long.parseLong(intent.getStringExtra("timer_index")); }
         catch (NumberFormatException invalid) { return; }
@@ -139,7 +164,7 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         Ring previous = current;
         if (previous != null && previous.event.id() == id && previous.event.firstStart() == first
                 && previous.service.get() == service) return;
-        Ring ring = new Ring(TimerRing.start(id, first, System.currentTimeMillis(), SystemClock.elapsedRealtime()), service);
+        Ring ring = new Ring(TimerRing.start(id, first, at, elapsed), service);
         current = ring;
         if (klaxon.get() != null) klaxonRing = ring;
         worker.post(() -> {

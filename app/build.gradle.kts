@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.maimaiguanfan.watchlink"
         minSdk = 26
         targetSdk = 37
-        versionCode = 130
-        versionName = "0.71.6"
+        versionCode = 136
+        versionName = "0.72.0"
     }
 
     compileOptions {
