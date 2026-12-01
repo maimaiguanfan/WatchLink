@@ -17,7 +17,31 @@ public final class PantanalFluidParser {
     private static final int FLAG_ONGOING_EVENT = 0x00000002;
     private static final int FLAG_GROUP_SUMMARY = 0x00000200;
 
+    public static final String SOFTWARE_STORE = "com.heytap.market";
+
+    public static boolean isExcludedPackage(String pkg) {
+        return pkg != null && SOFTWARE_STORE.equals(pkg.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /** Retain known identity even when an explicitly excluded source must close an existing card. */
+    public record Capture(String stableKey, LiveWindowPayload payload, boolean excluded) {}
+
+    private static final Set<String> SOURCE_PACKAGE_FIELDS = Set.of(
+            "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
+
+    private static final class Fields extends LinkedHashMap<String, Object> {
+        boolean excludedSource;
+        @Override public Object putIfAbsent(String key, Object value) {
+            // Record every source occurrence before flattening discards duplicate field names.
+            if (SOURCE_PACKAGE_FIELDS.contains(key) && value instanceof String pkg && isExcludedPackage(pkg)) {
+                excludedSource = true;
+            }
+            return super.putIfAbsent(key, value);
+        }
+    }
+
     private static final Set<String> EXCLUDED_PACKAGES = Set.of(
+            SOFTWARE_STORE,
             "com.coloros.alarmclock",
             "com.android.deskclock",
             "com.oneplus.deskclock",
@@ -62,6 +86,8 @@ public final class PantanalFluidParser {
     private static final Pattern TAXI_SCENE = scenePattern("taxi|ride_hailing|ridehailing");
     private static final Pattern DELIVERY_SCENE = scenePattern("takeout|takeaway|delivery|express|parcel|logistics");
     private static final Pattern QUEUE_SCENE = scenePattern("queue|queuing");
+    private static final Pattern LOCAL_PROGRESS_SCENE = scenePattern(
+            "download|downloading|install|installing|app_update|software_update");
     private static final Pattern FLIGHT_SCENE = scenePattern("flight|aviation|airport|boarding|baggage");
     private static final Pattern TRAIN_SCENE = scenePattern("train|railway|highspeed|high_speed_rail");
     private static final Pattern MOVIE_SCENE = scenePattern("movie|cinema|film");
@@ -86,7 +112,13 @@ public final class PantanalFluidParser {
     private PantanalFluidParser() {}
 
     /** Parses a row from content://com.oplus.pantanal.ums.decision/systemui/services. */
-    public static LiveWindowPayload parseDecisionRow(
+    public static LiveWindowPayload parseDecisionRow(long serviceId, String serviceInstanceId,
+            String hostPackage, String domain, String subDomain, String businessDataJson, String paramJson) {
+        return captureDecisionRow(serviceId, serviceInstanceId, hostPackage, domain, subDomain,
+                businessDataJson, paramJson).payload();
+    }
+
+    public static Capture captureDecisionRow(
             long serviceId,
             String serviceInstanceId,
             String hostPackage,
@@ -94,26 +126,29 @@ public final class PantanalFluidParser {
             String subDomain,
             String businessDataJson,
             String paramJson) {
-        Map<String, Object> flat = new LinkedHashMap<>();
+        Fields flat = new Fields();
         flattenJson(paramJson, flat, 0);
         flattenJson(businessDataJson, flat, 0);
 
         String launchPkg = firstNonEmpty(flat, "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
-        if (isExcludedSource(serviceId, hostPackage, launchPkg, subDomain, domain, "", flat)) {
-            return null;
-        }
         String resolvedPkg = pickDisplayPackage(launchPkg, hostPackage);
         String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
-        return extractFromFields(
-                LiveWindowPayload.SOURCE_UMS,
-                stableKey,
-                resolvedPkg,
-                safe(domain) + " " + safe(subDomain),
-                flat);
+        String scene = safe(domain) + " " + safe(subDomain);
+        boolean excluded = flat.excludedSource
+                || isExcludedSource(serviceId, hostPackage, launchPkg, subDomain, domain, "", flat)
+                || isLocalProgress(scene, displayEvidence(flat));
+        return new Capture(stableKey, excluded ? null : extractFromFields(
+                LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg, scene, flat), excluded);
     }
 
     /** Parses a decoded UIDataClientProto / UIDataProto JSON payload from UMS strategy push. */
-    public static LiveWindowPayload parsePushData(
+    public static LiveWindowPayload parsePushData(int cardType, int cardId, String widgetCode,
+            String layoutName, String cardName, String uiDataJson, String fallbackPackage, String fallbackStableKey) {
+        return capturePushData(cardType, cardId, widgetCode, layoutName, cardName, uiDataJson,
+                fallbackPackage, fallbackStableKey).payload();
+    }
+
+    public static Capture capturePushData(
             int cardType,
             int cardId,
             String widgetCode,
@@ -122,7 +157,7 @@ public final class PantanalFluidParser {
             String uiDataJson,
             String fallbackPackage,
             String fallbackStableKey) {
-        Map<String, Object> flat = new LinkedHashMap<>();
+        Fields flat = new Fields();
         flattenJson(uiDataJson, flat, 0);
 
         long serviceId = parseLongField(flat, "serviceId", "service_id");
@@ -132,9 +167,6 @@ public final class PantanalFluidParser {
         String subDomain = firstNonEmpty(flat, "subDomain", "sub_domain");
         String hints = safe(widgetCode) + " " + safe(layoutName) + " " + safe(cardName);
 
-        if (isExcludedSource(serviceId, nonEmpty(hostPkg) ? hostPkg : fallbackPackage, launchPkg, subDomain, domain, hints, flat)) {
-            return null;
-        }
         String resolvedPkg = pickDisplayPackage(launchPkg, nonEmpty(hostPkg) ? hostPkg : fallbackPackage);
         String stableKey;
         if (nonEmpty(fallbackStableKey)) {
@@ -149,14 +181,14 @@ public final class PantanalFluidParser {
         } else if (nonEmpty(widgetCode)) {
             stableKey = "ums-widget:" + widgetCode.trim();
         } else {
-            return null;
+            return new Capture("", null, false);
         }
-        return extractFromFields(
-                LiveWindowPayload.SOURCE_UMS,
-                stableKey,
-                resolvedPkg,
-                domain + " " + subDomain + " " + safe(layoutName) + " " + safe(cardName),
-                flat);
+        boolean excluded = flat.excludedSource || isExcludedPackage(fallbackPackage)
+                || isExcludedSource(serviceId, hostPkg, launchPkg, subDomain, domain, hints, flat)
+                || isLocalProgress(domain + " " + subDomain + " " + hints, displayEvidence(flat));
+        return new Capture(stableKey, excluded ? null : extractFromFields(
+                LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg,
+                domain + " " + subDomain + " " + safe(layoutName) + " " + safe(cardName), flat), excluded);
     }
 
     /** Parses an Android 16/17 promoted live notification captured in Health :DaemonService (Channel A). */
@@ -294,11 +326,7 @@ public final class PantanalFluidParser {
             String scene,
             Map<String, Object> flat) {
         if (flat.isEmpty()) return null;
-        StringBuilder evidence = new StringBuilder();
-        for (String key : DISPLAY_FIELDS) {
-            if (flat.get(key) instanceof String value) evidence.append(value).append(' ');
-        }
-        SceneKind kind = classifyScene(scene, packageName, evidence.toString(), flat);
+        SceneKind kind = classifyScene(scene, packageName, displayEvidence(flat), flat);
         if (kind == null) return null;
         String event = toSmartEdgeEvent(kind);
 
@@ -354,7 +382,9 @@ public final class PantanalFluidParser {
             String capsuleContent = cleanCode;
             LiveWindowPayload p = new LiveWindowPayload(
                     source, stableKey, packageName, title, text,
-                    capsuleTitle, capsuleContent, LiveWindowPayload.EVENT_PICK_UP, -1, LiveWindowPayload.OP_CREATE);
+                    capsuleTitle, capsuleContent, LiveWindowPayload.EVENT_PICK_UP, -1, LiveWindowPayload.OP_CREATE)
+                    .withPickupIdentity(PickupIdentity.structured(packageName, cleanCode,
+                            firstNonEmptyStr(firstNonEmpty(flat, "merchantName", "shopName"), appName)));
             return p.isValidForOpenOrUpdate() ? p : null;
         }
 
@@ -454,8 +484,25 @@ public final class PantanalFluidParser {
             "extra_title", "extra_content", "flightNo", "flightNumber", "trainNo", "trainNumber",
             "gate", "boardingGate", "checkPort", "ticketGate", "baggageBelt", "movieName", "filmName");
 
+    private static String displayEvidence(Map<String, Object> flat) {
+        StringBuilder evidence = new StringBuilder();
+        for (String key : DISPLAY_FIELDS) {
+            if (flat.get(key) instanceof String value) evidence.append(value).append(' ');
+        }
+        return evidence.toString();
+    }
+
+    private static boolean isLocalProgress(String scene, String text) {
+        // Match explicit task state, not a bare word in an itinerary such as “下载登机牌”.
+        return LOCAL_PROGRESS_SCENE.matcher(scene).find() || containsAny(text.toLowerCase(Locale.ROOT),
+                "等待下载", "正在下载", "排队下载", "下载中", "下载进度", "下载完成", "下载失败", "暂停下载",
+                "等待安装", "正在安装", "安装中", "安装进度", "安装完成", "安装失败", "应用更新", "软件更新",
+                "download queued", "waiting to download", "downloading", "download complete", "installing");
+    }
+
     /** Returns null for an unrecognized scene, before the SmartEdge encoder normalizes its event. */
     private static SceneKind classifyScene(String scene, String packageName, String text, Map<String, Object> flat) {
+        if (isExcludedPackage(packageName) || isLocalProgress(scene, text)) return null;
         String context = (scene + " " + text).toLowerCase(Locale.ROOT);
         if (LOCAL_SCENE.matcher(scene).find() || containsAny(context,
                 "响铃模式", "振动模式", "震动模式", "静音模式", "免打扰", "勿扰模式",
@@ -511,9 +558,14 @@ public final class PantanalFluidParser {
                         && containsAny(context, "司机", "接驾", "上车", "网约车"))) {
             return SceneKind.TAXI;
         }
-        if (QUEUE_SCENE.matcher(scene).find() || !identifier(flat, "queueNo", "waitNo", "queueNumber").isEmpty()
-                || containsAny(context, "排队中", "排队进度", "排队号", "排号", "等位", "等待叫号",
-                        "queue number", "in the queue")) {
+        boolean queueNumber = !identifier(flat, "queueNo", "waitNo", "queueNumber").isEmpty();
+        boolean merchant = !firstNonEmpty(flat, "merchantName", "shopName").isEmpty();
+        boolean waiting = containsAny(context, "等位", "候位", "等待叫号", "前方还有", "前方等待", "桌", "叫号", "排队中");
+        boolean queueState = QUEUE_SCENE.matcher(scene).find() || waiting
+                || containsAny(context, "排队号", "排号", "queue number");
+        if ((queueNumber && (merchant || waiting || QUEUE_SCENE.matcher(scene).find()))
+                || (merchant && queueState)
+                || (containsAny(context, "餐厅", "餐饮", "火锅", "门店") && waiting)) {
             return SceneKind.QUEUE;
         }
         if (DELIVERY_SCENE.matcher(scene).find()

@@ -184,6 +184,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         HealthWatchStatusCollector watchStatus = new HealthWatchStatusCollector(app, worker, readiness, sender);
         watchStatus.setChangeListener(snap -> {
             pushWatchStatusToMyDevices(snap, false);
+            if (liveBridge != null && snap != null) liveBridge.onWatchConnectionObserved(snap.connected());
             HealthDisconnectNotificationBridge stage = disconnectNotifyBridge;
             if (stage != null && snap != null) {
                 stage.onWatchConnectionObserved(snap.connected());

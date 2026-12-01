@@ -19,7 +19,13 @@ public record LiveWindowPayload(
         String capsuleContent,
         String eventType,
         int progress,
-        int operation) {
+        int operation,
+        String pickupIdentity) {
+
+    public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
+            String capsuleTitle, String capsuleContent, String eventType, int progress, int operation) {
+        this(source, stableKey, packageName, title, text, capsuleTitle, capsuleContent, eventType, progress, operation, "");
+    }
 
     public static final int OP_CREATE = 0;
     public static final int OP_UPDATE = 1;
@@ -49,6 +55,10 @@ public record LiveWindowPayload(
     private static final int MAX_KEY_LEN = 160;
 
     public LiveWindowPayload {
+        if (!PickupIdentity.valid(pickupIdentity)) {
+            pickupIdentity = EVENT_PICK_UP.equals(eventType) && operation != OP_CLOSE
+                    ? PickupIdentity.fromText(packageName, title, text, capsuleTitle, capsuleContent) : "";
+        }
         source = normalizeSource(source);
         stableKey = sanitizeKey(stableKey);
         packageName = normalizePackage(packageName);
@@ -87,13 +97,18 @@ public record LiveWindowPayload(
     public LiveWindowPayload withOperation(int newOp) {
         return new LiveWindowPayload(
                 source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, newOp);
+                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity);
     }
 
     public LiveWindowPayload withStableKey(String newKey) {
         return new LiveWindowPayload(
                 source, newKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation);
+                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity);
+    }
+
+    public LiveWindowPayload withPickupIdentity(String identity) {
+        return new LiveWindowPayload(source, stableKey, packageName, title, text,
+                capsuleTitle, capsuleContent, eventType, progress, operation, identity);
     }
 
     public int notificationId() {

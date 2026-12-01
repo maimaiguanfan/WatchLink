@@ -35,7 +35,11 @@ public final class LiveWindowWire {
     @RequiresApi(34)
     public static void sendToHealth(Context sender, LiveWindowPayload payload) {
         if (sender == null || payload == null || payload.stableKey().isEmpty()) return;
-        Intent intent = DailyAlarmWire.route(ACTION, TargetProfile.HEALTH.packageName)
+        DailyAlarmWire.send(sender, toIntent(payload));
+    }
+
+    public static Intent toIntent(LiveWindowPayload payload) {
+        return DailyAlarmWire.route(ACTION, TargetProfile.HEALTH.packageName)
                 .putExtra(EXTRA_SOURCE, payload.source())
                 .putExtra(EXTRA_KEY, payload.stableKey())
                 .putExtra(EXTRA_PKG, payload.packageName())
@@ -46,9 +50,9 @@ public final class LiveWindowWire {
                 .putExtra(EXTRA_EVENT, payload.eventType())
                 .putExtra(EXTRA_PROGRESS, payload.progress())
                 .putExtra(EXTRA_OP, payload.operation())
+                .putExtra("pickupIdentity", payload.pickupIdentity())
                 .putExtra(EXTRA_AT, System.currentTimeMillis())
                 .putExtra(EXTRA_ELAPSED, SystemClock.elapsedRealtime());
-        DailyAlarmWire.send(sender, intent);
     }
 
     public static LiveWindowPayload fromIntent(Intent intent, String expectedSource) {
@@ -74,7 +78,8 @@ public final class LiveWindowWire {
         if (LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(src) != key.startsWith(LiveWindowPayload.CLOCK_TIMER_KEY_PREFIX)) return null;
         if (LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(src) && !TargetProfile.CLOCK.packageName.equals(pkg)) return null;
         LiveWindowPayload payload = new LiveWindowPayload(
-                src, key, pkg, title, text, capTitle, capContent, event, progress, op);
+                src, key, pkg, title, text, capTitle, capContent, event, progress, op,
+                intent.getStringExtra("pickupIdentity"));
         if (op != LiveWindowPayload.OP_CLOSE && !payload.isValidForOpenOrUpdate()) return null;
         return payload;
     }

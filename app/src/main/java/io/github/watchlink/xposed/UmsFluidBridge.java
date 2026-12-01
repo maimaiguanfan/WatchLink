@@ -11,7 +11,9 @@ import androidx.annotation.RequiresApi;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.LiveWindowTracker;
+import io.github.watchlink.live.LiveWindowFlush;
 import io.github.watchlink.live.LiveWindowWire;
+import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.PantanalFluidParser;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -19,6 +21,7 @@ import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -56,12 +59,19 @@ final class UmsFluidBridge {
         return t;
     });
 
+    private final LiveWindowFlush pendingUpdates = new LiveWindowFlush(
+            tracker, worker, SystemClock::elapsedRealtime, payload -> {
+                if (this.installed && isPayloadEnabled(payload)) sendToHealth(payload, false);
+            });
+    private int incompleteSnapshotRetries;
+    private static final int MAX_SNAPSHOT_RETRIES = 3;
     private ContentObserver decisionObserver;
     private ScheduledFuture<?> pendingDecisionSync;
     private Method parseClientProto;
     private Method parseUiProto;
     private volatile boolean installed;
     private HostStartupCapture startup;
+    private LiveRefreshEndpoint refreshEndpoint;
 
     UmsFluidBridge(Context app, HostSettings settings, String[] sources) {
         this.app = app;
@@ -106,6 +116,8 @@ final class UmsFluidBridge {
         });
 
         installed = true;
+        refreshEndpoint = new LiveRefreshEndpoint(app, worker, this::syncDecisionSnapshotOnWorker);
+        LiveRefreshWire.ready(app);
         if (startup != null) startup.attach((key, event) -> worker.execute(() -> {
             if (event == null) handleRemoveOnWorker(Integer.parseInt(key));
             else if (io.github.watchlink.validation.PhoneRingWire.fresh(event.at(), event.elapsed(),
@@ -129,6 +141,7 @@ final class UmsFluidBridge {
 
     void close() {
         installed = false;
+        if (refreshEndpoint != null) { refreshEndpoint.close(); refreshEndpoint = null; }
         settings.onLiveWindowChanged(null);
         settings.onGameFlashbackChanged(null);
         if (pendingDecisionSync != null) {
@@ -140,6 +153,7 @@ final class UmsFluidBridge {
             catch (RuntimeException ignored) {}
             decisionObserver = null;
         }
+        pendingUpdates.close();
         tracker.closeAll();
         cardTypeToStableKey.clear();
         worker.shutdownNow();
@@ -230,21 +244,49 @@ final class UmsFluidBridge {
     }
 
     private void scheduleDecisionSync(long delayMs) {
+        scheduleDecisionSync(delayMs, true);
+    }
+
+    private void scheduleDecisionSync(long delayMs, boolean newObservation) {
         if (!installed) return;
         try {
             synchronized (this) {
+                if (newObservation) incompleteSnapshotRetries = 0;
                 if (pendingDecisionSync != null) pendingDecisionSync.cancel(false);
-                pendingDecisionSync = worker.schedule(this::syncDecisionSnapshotOnWorker, delayMs, TimeUnit.MILLISECONDS);
+                pendingDecisionSync = worker.schedule(() -> syncDecisionSnapshotOnWorker(), delayMs, TimeUnit.MILLISECONDS);
             }
         } catch (RuntimeException ignored) {}
     }
 
+    private synchronized void retryIncompleteSnapshot() {
+        if (incompleteSnapshotRetries >= MAX_SNAPSHOT_RETRIES || !installed || !anyLiveFeatureEnabled()) return;
+        long delay = 1_000L << incompleteSnapshotRetries++;
+        scheduleDecisionSync(delay, false);
+    }
+
+    private void closeCapturedKey(String key) {
+        if (key == null || key.isEmpty()) return;
+        LiveWindowPayload close = tracker.onRemove(key);
+        if (close != null) sendToHealth(close, true);
+        if (!key.startsWith(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX)) {
+            close = tracker.onRemove(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX + key);
+            if (close != null) sendToHealth(close, true);
+        }
+        pendingUpdates.schedule();
+    }
+
     private void syncDecisionSnapshotOnWorker() {
+        syncDecisionSnapshotOnWorker(null);
+    }
+
+    private void syncDecisionSnapshotOnWorker(String requestToken) {
         if (!installed || !anyLiveFeatureEnabled()) return;
         Set<String> presentKeys = new HashSet<>();
+        List<LiveWindowPayload> snapshot = new ArrayList<>();
         long nowElapsed = SystemClock.elapsedRealtime();
+        boolean complete = false;
         try (Cursor c = app.getContentResolver().query(DECISION_SYSUI_URI, null, null, null, null)) {
-            if (c == null) return;
+            if (c == null) { retryIncompleteSnapshot(); return; }
             int idxServiceId = colIndex(c, "serviceId", "service_id");
             int idxInstanceId = colIndex(c, "serviceInstanceId", "service_instance_id");
             int idxHostPkg = colIndex(c, "hostPackage", "host_package");
@@ -254,8 +296,11 @@ final class UmsFluidBridge {
             int idxParam = colIndex(c, "param");
             int idxAvailable = colIndex(c, "available");
 
-            int rowLimit = 24;
-            while (c.moveToNext() && rowLimit-- > 0) {
+            if (idxServiceId < 0 || idxInstanceId < 0) { retryIncompleteSnapshot(); return; }
+            int rows = 0;
+            while (true) {
+                if (!c.moveToNext()) { complete = true; break; }
+                if (rows++ >= 24) break;
                 if (idxAvailable >= 0 && c.getType(idxAvailable) == Cursor.FIELD_TYPE_INTEGER && c.getInt(idxAvailable) == 0) {
                     continue;
                 }
@@ -267,25 +312,50 @@ final class UmsFluidBridge {
                 String bizData = readString(c, idxBizData);
                 String param = readString(c, idxParam);
 
-                LiveWindowPayload parsed = PantanalFluidParser.parseDecisionRow(
+                PantanalFluidParser.Capture capture = PantanalFluidParser.captureDecisionRow(
                         serviceId, instanceId, hostPkg, domain, subDomain, bizData, param);
+                if (capture.excluded()) {
+                    closeCapturedKey(capture.stableKey());
+                    continue;
+                }
+                LiveWindowPayload parsed = capture.payload();
+                if (parsed == null) {
+                    // An existing but temporarily unparseable row is not a confirmed removal.
+                    presentKeys.add(capture.stableKey());
+                    presentKeys.add(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX + capture.stableKey());
+                    continue;
+                }
                 if (!isPayloadEnabled(parsed)) continue;
+                if (requestToken != null && parsed.isGameFlashback()) continue;
                 presentKeys.add(parsed.stableKey());
+                if (!parsed.isGameFlashback()) snapshot.add(parsed);
                 LiveWindowPayload outbound = tracker.onUpsert(parsed, nowElapsed);
-                if (outbound != null) {
+                if (outbound != null && requestToken == null) {
                     sendToHealth(outbound, false);
                 }
             }
         } catch (Throwable err) {
             ProbeLog.failure("UMS_LIVE_FORWARD", err);
+            retryIncompleteSnapshot();
             return;
+        } finally {
+            pendingUpdates.schedule();
+            if (requestToken != null) {
+                Set<String> retained = new HashSet<>(presentKeys);
+                retained.removeIf(k -> !k.startsWith(DECISION_KEY_PREFIX));
+                LiveRefreshWire.reply(app, requestToken, snapshot, retained,
+                        complete && settings.isLiveWindowEnabled());
+            }
         }
 
-        List<LiveWindowPayload> removed = tracker.reconcilePrefix(DECISION_KEY_PREFIX, presentKeys);
+        if (!complete) retryIncompleteSnapshot();
+        else synchronized (this) { incompleteSnapshotRetries = 0; }
+        List<LiveWindowPayload> removed = tracker.reconcilePrefix(DECISION_KEY_PREFIX, presentKeys, complete);
         for (LiveWindowPayload close : removed) {
             sendToHealth(close, true);
         }
-        List<LiveWindowPayload> removedGames = tracker.reconcilePrefix(GAME_DECISION_KEY_PREFIX, presentKeys);
+        List<LiveWindowPayload> removedGames = tracker.reconcilePrefix(GAME_DECISION_KEY_PREFIX, presentKeys,
+                complete && requestToken == null);
         for (LiveWindowPayload close : removedGames) {
             sendToHealth(close, true);
         }
@@ -297,9 +367,15 @@ final class UmsFluidBridge {
         if (decoded == null || decoded.json == null || decoded.json.isEmpty()) return;
 
         String existingKey = cardType > 0 ? cardTypeToStableKey.get(cardType) : null;
-        LiveWindowPayload parsed = PantanalFluidParser.parsePushData(
+        PantanalFluidParser.Capture capture = PantanalFluidParser.capturePushData(
                 cardType, decoded.cardId, widgetCode, decoded.layoutName, decoded.cardName,
                 decoded.json, "", existingKey);
+        if (capture.excluded()) {
+            closeCapturedKey(capture.stableKey());
+            if (cardType > 0) cardTypeToStableKey.remove(cardType);
+            return;
+        }
+        LiveWindowPayload parsed = capture.payload();
         if (!isPayloadEnabled(parsed)) return;
         if (cardType > 0) {
             cardTypeToStableKey.put(cardType, parsed.stableKey());
@@ -308,6 +384,7 @@ final class UmsFluidBridge {
         if (outbound != null) {
             sendToHealth(outbound, false);
         }
+        pendingUpdates.schedule();
     }
 
     private void handleRemoveOnWorker(int cardType) {
@@ -321,6 +398,7 @@ final class UmsFluidBridge {
                 }
             }
         }
+        pendingUpdates.schedule();
         // Also reconcile decision rows quickly (captures milestone cards like pickup codes removed on tap).
         scheduleDecisionSync(DEBOUNCE_SYNC_MS);
     }

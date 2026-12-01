@@ -152,7 +152,7 @@ public class PantanalFluidParserTest {
         assertEquals(LiveWindowPayload.EVENT_TAXI, taxi.eventType());
 
         LiveWindowPayload queue = PantanalFluidParser.parseDecisionRow(1, "q", "", "", "",
-                "{\"queueNo\":7,\"waitTime\":\"约 10 分钟\"}", "");
+                "{\"shopName\":\"餐厅\",\"queueNo\":7,\"waitTime\":\"约 10 分钟\"}", "");
         assertNotNull(queue);
         assertEquals(LiveWindowPayload.EVENT_QUEUE, queue.eventType());
 

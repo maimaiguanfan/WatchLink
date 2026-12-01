@@ -22,11 +22,14 @@ public final class LiveWindowTracker {
         LiveWindowPayload payload;
         String fingerprint;
         long lastSentElapsedMs;
+        long lastSeenElapsedMs;
+        LiveWindowPayload pendingLatest;
 
         Entry(LiveWindowPayload payload, String fingerprint, long lastSentElapsedMs) {
             this.payload = payload;
             this.fingerprint = fingerprint;
             this.lastSentElapsedMs = lastSentElapsedMs;
+            this.lastSeenElapsedMs = lastSentElapsedMs;
         }
     }
 
@@ -40,12 +43,20 @@ public final class LiveWindowTracker {
         return stableKey != null && active.containsKey(stableKey);
     }
 
+    /** Presence confirmation is not a display update and must not renew throttling. */
+    public synchronized void touch(String key, long now) {
+        Entry e = active.get(key);
+        if (e != null) e.lastSeenElapsedMs = Math.max(e.lastSeenElapsedMs, now);
+    }
+
     /**
      * Evaluates an incoming payload and returns the outbound CREATE/UPDATE payload to emit,
      * or {@code null} if suppressed by deduplication, throttling, or concurrency cap.
      */
     public synchronized LiveWindowPayload onUpsert(LiveWindowPayload incoming, long nowElapsedMs) {
-        if (incoming == null || !incoming.isValidForOpenOrUpdate()) return null;
+        if (incoming == null) return null;
+        if (incoming.operation() == LiveWindowPayload.OP_CLOSE) return onRemove(incoming.stableKey());
+        if (!incoming.isValidForOpenOrUpdate()) return null;
         String key = incoming.stableKey();
         String fp = incoming.contentFingerprint();
         Entry existing = active.get(key);
@@ -55,9 +66,10 @@ public final class LiveWindowTracker {
             active.put(key, new Entry(created, fp, nowElapsedMs));
             return created;
         }
+        existing.lastSeenElapsedMs = Math.max(existing.lastSeenElapsedMs, nowElapsedMs);
         if (fp.equals(existing.fingerprint)) {
-            // Identical content: refresh liveness timestamp without re-sending over Bluetooth.
-            existing.lastSentElapsedMs = Math.max(existing.lastSentElapsedMs, nowElapsedMs);
+            // The source reverted to the displayed state: cancel an obsolete pending update.
+            existing.pendingLatest = null;
             return null;
         }
         boolean gameFlashback = incoming.isGameFlashback();
@@ -68,13 +80,50 @@ public final class LiveWindowTracker {
                 || (incoming.progress() == 100 && existing.payload.progress() != 100);
         long minInterval = gameFlashback ? GAME_UPDATE_INTERVAL_MS : MIN_UPDATE_INTERVAL_MS;
         if (!majorChange && nowElapsedMs - existing.lastSentElapsedMs < minInterval) {
+            existing.pendingLatest = incoming;
             return null;
         }
-        LiveWindowPayload updated = incoming.withOperation(LiveWindowPayload.OP_UPDATE);
-        existing.payload = updated;
-        existing.fingerprint = fp;
-        existing.lastSentElapsedMs = nowElapsedMs;
-        return updated;
+        return update(existing, incoming, nowElapsedMs);
+    }
+
+    private static LiveWindowPayload update(Entry entry, LiveWindowPayload incoming, long now) {
+        entry.payload = incoming.withOperation(LiveWindowPayload.OP_UPDATE);
+        entry.fingerprint = incoming.contentFingerprint();
+        entry.lastSentElapsedMs = now;
+        entry.pendingLatest = null;
+        return entry.payload;
+    }
+
+    /** Next one-shot flush delay, or -1 when no work remains. Duplicate capture never postpones it. */
+    public synchronized long nextPendingDelay(long now) {
+        long delay = Long.MAX_VALUE;
+        for (Entry entry : active.values()) {
+            if (entry.pendingLatest == null) continue;
+            long interval = entry.pendingLatest.isGameFlashback() ? GAME_UPDATE_INTERVAL_MS : MIN_UPDATE_INTERVAL_MS;
+            delay = Math.min(delay, Math.max(0L, entry.lastSentElapsedMs + interval - now));
+        }
+        return delay == Long.MAX_VALUE ? -1L : delay;
+    }
+
+    public synchronized List<LiveWindowPayload> drainPending(long now) {
+        List<LiveWindowPayload> updates = new ArrayList<>();
+        for (Entry entry : active.values()) {
+            LiveWindowPayload pending = entry.pendingLatest;
+            if (pending == null) continue;
+            long interval = pending.isGameFlashback() ? GAME_UPDATE_INTERVAL_MS : MIN_UPDATE_INTERVAL_MS;
+            if (now - entry.lastSentElapsedMs >= interval) updates.add(update(entry, pending, now));
+        }
+        return updates;
+    }
+
+    public synchronized List<LiveWindowPayload> closePackage(String packageName) {
+        List<LiveWindowPayload> closures = new ArrayList<>();
+        active.values().removeIf(entry -> {
+            if (!entry.payload.packageName().equals(packageName)) return false;
+            closures.add(entry.payload.withOperation(LiveWindowPayload.OP_CLOSE));
+            return true;
+        });
+        return closures;
     }
 
     /** Removes a key if active and returns its OP_CLOSE payload (or null if not active). */
@@ -86,7 +135,13 @@ public final class LiveWindowTracker {
 
     /** Closes any active entries matching {@code keyPrefix} that are no longer in {@code presentKeys}. */
     public synchronized List<LiveWindowPayload> reconcilePrefix(String keyPrefix, Set<String> presentKeys) {
+        return reconcilePrefix(keyPrefix, presentKeys, true);
+    }
+
+    /** A failed/truncated scan is not evidence of removal. Explicit source removals remain valid. */
+    public synchronized List<LiveWindowPayload> reconcilePrefix(String keyPrefix, Set<String> presentKeys, boolean complete) {
         List<LiveWindowPayload> closures = new ArrayList<>();
+        if (!complete) return closures;
         Iterator<Map.Entry<String, Entry>> it = active.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, Entry> entry = it.next();
@@ -105,7 +160,7 @@ public final class LiveWindowTracker {
         Iterator<Map.Entry<String, Entry>> it = active.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, Entry> entry = it.next();
-            if (nowElapsedMs - entry.getValue().lastSentElapsedMs >= maxAgeMs) {
+            if (nowElapsedMs - entry.getValue().lastSeenElapsedMs >= maxAgeMs) {
                 closures.add(entry.getValue().payload.withOperation(LiveWindowPayload.OP_CLOSE));
                 it.remove();
             }

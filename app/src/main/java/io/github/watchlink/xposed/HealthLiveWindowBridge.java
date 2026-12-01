@@ -17,7 +17,14 @@ import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.live.GameReviveCoordinator;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.LiveWindowTracker;
+import io.github.watchlink.live.LiveWindowFlush;
+import io.github.watchlink.live.PantanalFluidParser;
 import io.github.watchlink.live.LiveWindowWire;
+import io.github.watchlink.live.LiveWindowDelivery;
+import io.github.watchlink.live.LiveRefreshSession;
+import io.github.watchlink.live.LiveRefreshWire;
+import io.github.watchlink.live.LivePickupSources;
+import java.util.UUID;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import io.github.watchlink.timer.TimerCards;
@@ -73,6 +80,16 @@ final class HealthLiveWindowBridge {
     private final SharedPreferences timerLedger;
     private static final String PUBLISHED = "publishedKeys";
     private final LiveWindowTracker tracker = new LiveWindowTracker();
+    private final LiveWindowFlush pendingUpdates;
+    private final LiveWindowDelivery delivery = new LiveWindowDelivery();
+    private final LivePickupSources pickupSources = new LivePickupSources();
+    private final Map<String, LiveRefreshSession> refreshSessions = new HashMap<>();
+    private final Set<String> refreshWaiting = new HashSet<>();
+    private ScheduledFuture<?> deliveryFuture;
+    private ScheduledFuture<?> refreshFuture;
+    private int refreshRound;
+    private Boolean watchConnected;
+    private long lastReadyRefresh;
     private final GameReviveCoordinator gameRevive = new GameReviveCoordinator();
     private final Map<String, ScheduledFuture<?>> reviveTimers = new HashMap<>();
     private final Map<String, ScheduledFuture<?>> doneCloseTimers = new HashMap<>();
@@ -97,17 +114,23 @@ final class HealthLiveWindowBridge {
         this.settings = settings;
         this.timerLedger = app.getSharedPreferences(BuildConfig.APPLICATION_ID + ".timer_cards", Context.MODE_PRIVATE);
         this.worker = worker;
+        this.pendingUpdates = new LiveWindowFlush(tracker, worker, SystemClock::elapsedRealtime, payload -> {
+            if (installed) dispatchTracked(payload);
+        });
     }
 
     void receiveEarly() {
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                if (!receiving || intent == null || !LiveWindowWire.ACTION.equals(intent.getAction())) return;
+                if (!receiving || intent == null) return;
+                boolean event = LiveWindowWire.ACTION.equals(intent.getAction());
+                if (!event && !LiveRefreshWire.SNAPSHOT.equals(intent.getAction())
+                        && !LiveRefreshWire.READY.equals(intent.getAction())) return;
                 int uid = getSentFromUid();
                 String pkg = getSentFromPackage();
                 TargetProfile senderProfile = TargetProfile.fromPackage(pkg);
                 if (uid < 0 || (senderProfile != TargetProfile.UMS && senderProfile != TargetProfile.HEALTH && senderProfile != TargetProfile.CLOCK)
-                        || intent.getComponent() != null
+                        || (!event && senderProfile == TargetProfile.CLOCK) || intent.getComponent() != null
                         || !TargetProfile.HEALTH.packageName.equals(intent.getPackage())
                         || (intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0) {
                     return;
@@ -120,11 +143,16 @@ final class HealthLiveWindowBridge {
                             String expectedSource = senderProfile == TargetProfile.CLOCK ? LiveWindowPayload.SOURCE_CLOCK_TIMER
                                     : senderProfile == TargetProfile.UMS
                                     ? LiveWindowPayload.SOURCE_UMS : LiveWindowPayload.SOURCE_DAEMON;
+                            if (!event) { handleRefreshMessage(intent, expectedSource); return; }
                             LiveWindowPayload payload = LiveWindowWire.fromIntent(intent, expectedSource);
-                            if (payload != null) startupEvents.put(payload.source() + ":" + payload.stableKey(),
+                            if (payload != null) {
+                                LiveRefreshSession session = refreshSessions.get(expectedSource);
+                                if (session != null) session.changed(payload.stableKey());
+                                startupEvents.put(payload.source() + ":" + payload.stableKey(),
                                     new PendingLive(new Intent(intent), expectedSource),
                                     intent.getLongExtra(LiveWindowWire.EXTRA_AT, 0L),
                                     intent.getLongExtra(LiveWindowWire.EXTRA_ELAPSED, -1L));
+                            }
                         } catch (RuntimeException | LinkageError err) {
                             ProbeLog.failure("HEALTH_LIVE_DISPATCH", err);
                         } finally {
@@ -138,7 +166,10 @@ final class HealthLiveWindowBridge {
         };
         wireReceiver = r;
         receiving = true;
-        app.registerReceiver(r, new IntentFilter(LiveWindowWire.ACTION), Context.RECEIVER_EXPORTED);
+        IntentFilter filter = new IntentFilter(LiveWindowWire.ACTION);
+        filter.addAction(LiveRefreshWire.SNAPSHOT);
+        filter.addAction(LiveRefreshWire.READY);
+        app.registerReceiver(r, filter, Context.RECEIVER_EXPORTED);
     }
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols,
@@ -210,11 +241,125 @@ final class HealthLiveWindowBridge {
                 ProbeLog.failure("HEALTH_LIVE_DISPATCH", error);
             }
         }), System.currentTimeMillis(), SystemClock.elapsedRealtime());
+        requestSourceRefresh();
     }
 
     boolean isBusy() {
         return activeTestPayload != null
                 || startupEvents.pending(System.currentTimeMillis(), SystemClock.elapsedRealtime());
+    }
+
+    void onWatchConnectionObserved(boolean connected) {
+        if (!installed) return;
+        boolean changed = watchConnected == null || watchConnected != connected;
+        watchConnected = connected;
+        delivery.connection(connected, SystemClock.elapsedRealtime());
+        if (!connected) {
+            pickupSources.disconnected();
+            refreshSessions.clear(); refreshWaiting.clear();
+            if (refreshFuture != null) { refreshFuture.cancel(false); refreshFuture = null; }
+        } else if (changed) {
+            // Only CLOSE may resume from memory. Opens require a fresh source event/snapshot.
+            pumpDelivery();
+            requestSourceRefresh();
+        }
+        scheduleDelivery();
+    }
+
+    private void requestSourceRefresh() {
+        if (!installed || !settings.isLiveWindowEnabled() || Boolean.FALSE.equals(watchConnected)) return;
+        if (refreshFuture != null && !refreshFuture.isDone()) return;
+        refreshRound = 0;
+        refreshWaiting.add(LiveWindowPayload.SOURCE_DAEMON);
+        refreshWaiting.add(LiveWindowPayload.SOURCE_UMS);
+        refreshFuture = worker.schedule(this::refreshSources, 500L, TimeUnit.MILLISECONDS);
+    }
+
+    private void refreshSources() {
+        refreshFuture = null;
+        if (!installed || !settings.isLiveWindowEnabled() || Boolean.FALSE.equals(watchConnected)) return;
+        for (String source : Set.copyOf(refreshWaiting)) {
+            String token = UUID.randomUUID().toString();
+            refreshSessions.put(source, new LiveRefreshSession(token, SystemClock.elapsedRealtime()));
+            try {
+                LiveRefreshWire.request(app, LiveWindowPayload.SOURCE_UMS.equals(source)
+                        ? TargetProfile.UMS.packageName : TargetProfile.HEALTH.packageName, token);
+            } catch (RuntimeException err) { ProbeLog.failure("HEALTH_LIVE_REFRESH", err); }
+        }
+        if (!refreshWaiting.isEmpty() && refreshRound < 3) {
+            refreshFuture = worker.schedule(this::refreshSources, 1_000L << refreshRound++, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void handleRefreshMessage(Intent intent, String source) {
+        if (!installed || !LiveRefreshWire.fresh(intent)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (LiveRefreshWire.READY.equals(intent.getAction())) {
+            if (now - lastReadyRefresh >= 2_000L) { lastReadyRefresh = now; requestSourceRefresh(); }
+            return;
+        }
+        LiveRefreshSession session = refreshSessions.get(source);
+        if (session == null || !session.accepts(intent.getStringExtra("token"), now)
+                || !settings.isLiveWindowEnabled() || Boolean.FALSE.equals(watchConnected)) return;
+        LiveRefreshWire.Snapshot snapshot = LiveRefreshWire.decode(intent, source);
+        if (snapshot == null) return;
+        // Consume the token before processing; repeated replies cannot replay a snapshot.
+        refreshSessions.remove(source);
+        if (snapshot.complete()) refreshWaiting.remove(source);
+        Set<String> present = new HashSet<>(snapshot.retained());
+        present.addAll(session.changedKeys());
+        for (LiveWindowPayload payload : snapshot.payloads()) present.add(payload.stableKey());
+        String prefix = LiveWindowPayload.SOURCE_UMS.equals(source) ? "ums:" : "daemon:";
+        for (LiveWindowPayload close : tracker.reconcilePrefix(prefix, present, snapshot.complete())) dispatchCard(close);
+        for (String key : snapshot.retained()) if (session.untouched(key)) tracker.touch(pickupSources.touch(key, now), now);
+        for (LiveWindowPayload payload : snapshot.payloads()) {
+            if (session.untouched(payload.stableKey())) handleIncomingLocked(payload);
+        }
+        // Attach replacement aliases before removing missing ones, preserving a task across key changes.
+        for (LiveWindowPayload change : pickupSources.reconcile(prefix, present, snapshot.complete()))
+            handleCanonicalIncomingLocked(change);
+        pendingUpdates.schedule();
+        ProbeLog.info("HEALTH_LIVE_SNAPSHOT source=" + source + " complete=" + snapshot.complete()
+                + " count=" + snapshot.payloads().size());
+    }
+
+    private static boolean reliableCard(LiveWindowPayload p) {
+        return !p.isGameFlashback() && (LiveWindowPayload.SOURCE_UMS.equals(p.source())
+                || LiveWindowPayload.SOURCE_DAEMON.equals(p.source()));
+    }
+
+    private void scheduleDelivery() {
+        if (deliveryFuture != null) { deliveryFuture.cancel(false); deliveryFuture = null; }
+        if (!installed) return;
+        long delay = delivery.nextDelay(SystemClock.elapsedRealtime());
+        if (delay >= 0) deliveryFuture = worker.schedule(this::pumpDelivery, delay, TimeUnit.MILLISECONDS);
+    }
+
+    private void pumpDelivery() {
+        if (!installed) return;
+        long now = SystemClock.elapsedRealtime();
+        String support = readWatchSupport();
+        if ("WATCH_DISCONNECTED".equals(support)) {
+            onWatchConnectionObserved(false);
+            return;
+        }
+        for (LiveWindowDelivery.Attempt attempt : delivery.due(now)) {
+            if (attempt.payload().operation() != LiveWindowPayload.OP_CLOSE && !settings.isLiveWindowEnabled()) {
+                tracker.onRemove(attempt.key());
+                delivery.offer(attempt.payload().withOperation(LiveWindowPayload.OP_CLOSE), now);
+                continue;
+            }
+            String mode = "UNSUPPORTED".equals(support) ? "FAILED" : dispatchJson(attempt.payload().toSmartEdgeJson());
+            boolean submitted = isDispatchSuccess(mode);
+            delivery.complete(attempt, submitted, SystemClock.elapsedRealtime());
+            lastDispatchMode = mode;
+            lastSource = attempt.payload().source();
+            lastResult = submitted ? "SUBMITTED" : "PENDING_RETRY";
+            ProbeLog.info("HEALTH_LIVE_SUBMISSION source=" + lastSource
+                    + " live_op=" + LiveWindowPayload.opName(attempt.payload().operation())
+                    + " result=" + lastResult + " mode=" + mode);
+        }
+        scheduleDelivery();
     }
 
     void onSettingsFallbackChanged(boolean enabled) {
@@ -276,6 +421,10 @@ final class HealthLiveWindowBridge {
         installed = false;
         receiving = false;
         startupEvents.close();
+        pendingUpdates.close();
+        if (deliveryFuture != null) deliveryFuture.cancel(false);
+        if (refreshFuture != null) refreshFuture.cancel(false);
+        delivery.clear(); pickupSources.clear(); refreshSessions.clear(); refreshWaiting.clear();
         settings.onLiveWindowChanged(null);
         settings.onGameFlashbackChanged(null);
         settings.onGameFlashbackLeadSecChanged(null);
@@ -403,11 +552,44 @@ final class HealthLiveWindowBridge {
     }
 
     private void handleIncomingLocked(LiveWindowPayload incoming) {
+        if (incoming.operation() == LiveWindowPayload.OP_CLOSE && pickupSources.contains(incoming.stableKey())) {
+            for (LiveWindowPayload change : pickupSources.remove(incoming.stableKey())) handleCanonicalIncomingLocked(change);
+            return;
+        }
+        if (incoming.operation() != LiveWindowPayload.OP_CLOSE && settings.isLiveWindowEnabled()
+                && !PantanalFluidParser.isExcludedPackage(incoming.packageName())
+                && (LivePickupSources.eligible(incoming) || pickupSources.contains(incoming.stableKey()))) {
+            // Retire the exact legacy source-key ID, including cards left by a previous host process.
+            // Only IDs reconstructed from a current authenticated source are addressed.
+            if (!pickupSources.contains(incoming.stableKey()) && LivePickupSources.eligible(incoming)
+                    && !incoming.stableKey().equals("pickup:" + incoming.pickupIdentity())) {
+                LiveWindowPayload previous = tracker.onRemove(incoming.stableKey());
+                dispatchCard(previous != null ? previous : incoming.withOperation(LiveWindowPayload.OP_CLOSE));
+            }
+            int before = pickupSources.groupCount();
+            for (LiveWindowPayload change : pickupSources.upsert(incoming, SystemClock.elapsedRealtime()))
+                handleCanonicalIncomingLocked(change);
+            ProbeLog.info("HEALTH_LIVE_PICKUP source=" + incoming.source()
+                    + " result=" + (pickupSources.groupCount() > before ? "TRACKED" : "CORRELATED"));
+            return;
+        }
+        handleCanonicalIncomingLocked(incoming);
+    }
+
+    private void handleCanonicalIncomingLocked(LiveWindowPayload incoming) {
         boolean timer = LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(incoming.source());
         boolean gameFlashback = incoming.isGameFlashback();
         boolean featureEnabled = timer
                 ? (settings.isTimerEnabled() && settings.isTimerLiveWindowEnabled())
                 : (gameFlashback ? settings.isGameFlashbackEnabled() : settings.isLiveWindowEnabled());
+        if (incoming.operation() != LiveWindowPayload.OP_CLOSE
+                && PantanalFluidParser.isExcludedPackage(incoming.packageName())) {
+            for (LiveWindowPayload close : tracker.closePackage(incoming.packageName())) dispatchCard(close);
+            pendingUpdates.schedule();
+            lastResult = "EXCLUDED_SOURCE";
+            lastSource = incoming.source();
+            return;
+        }
         if (incoming.operation() != LiveWindowPayload.OP_CLOSE && !featureEnabled) {
             lastResult = "DISABLED";
             lastSource = incoming.source();
@@ -415,6 +597,7 @@ final class HealthLiveWindowBridge {
         }
         if (incoming.operation() == LiveWindowPayload.OP_CLOSE) {
             LiveWindowPayload closed = tracker.onRemove(incoming.stableKey());
+            pendingUpdates.schedule();
             if (gameFlashback) {
                 cancelReviveTimerLocked(incoming.stableKey());
                 GameReviveCoordinator.AlertAction edgeAlert = gameRevive.onRemove(
@@ -432,13 +615,18 @@ final class HealthLiveWindowBridge {
                 return;
             }
             if (closed == null) {
+                if (reliableCard(incoming) && delivery.pending(incoming.stableKey())) {
+                    dispatchCard(incoming);
+                    return;
+                }
                 if (!timer || !publishedTimerKeys().contains(incoming.stableKey())) return;
                 closed = TimerCards.close(incoming.stableKey());
             }
             String mode = dispatchCard(closed);
             lastDispatchMode = mode;
             lastSource = closed.source();
-            lastResult = isDispatchSuccess(mode) ? "CLOSED" : ("BG_RESTRICTED".equals(mode) ? "BG_RESTRICTED" : "FAILED");
+            lastResult = reliableCard(closed) ? mode
+                    : isDispatchSuccess(mode) ? "CLOSED" : ("BG_RESTRICTED".equals(mode) ? "BG_RESTRICTED" : "FAILED");
             ProbeLog.info("HEALTH_LIVE_DISPATCH source=" + closed.source() + " live_op=CLOSE mode=" + mode);
             return;
         }
@@ -452,6 +640,7 @@ final class HealthLiveWindowBridge {
                     settings.isNotifySilentGameEnabled());
         }
         if ("WATCH_DISCONNECTED".equals(support)) {
+            onWatchConnectionObserved(false);
             lastResult = "WATCH_DISCONNECTED";
             lastSource = incoming.source();
             return;
@@ -464,32 +653,21 @@ final class HealthLiveWindowBridge {
 
         // Prevent duplicate watch cards when both Channel A (DaemonService) and Channel B (UMS) observe the same app.
         if (LiveWindowPayload.SOURCE_UMS.equals(incoming.source())
+                && !LiveWindowPayload.EVENT_PICK_UP.equals(incoming.eventType())
                 && !tracker.isActive(incoming.stableKey())
                 && tracker.hasOtherSourceForPackage(incoming.packageName(), incoming.eventType(), incoming.source())) {
             return;
         }
 
         long nowElapsed = SystemClock.elapsedRealtime();
-        LiveWindowPayload toSend = tracker.onUpsert(incoming, nowElapsed);
-        if (toSend != null) {
-            String mode = dispatchCard(toSend);
-            lastDispatchMode = mode;
-            lastSource = toSend.source();
-            if (isDispatchSuccess(mode)) {
-                lastResult = toSend.operation() == LiveWindowPayload.OP_CREATE ? "OPENED" : "UPDATED";
-                ProbeLog.info("HEALTH_LIVE_DISPATCH source=" + toSend.source()
-                        + " live_op=" + LiveWindowPayload.opName(toSend.operation())
-                        + " live_event=" + toSend.eventType()
-                        + " mode=" + mode);
-            } else {
-                if (toSend.operation() == LiveWindowPayload.OP_CREATE) {
-                    tracker.onRemove(toSend.stableKey());
-                }
-                lastResult = "BG_RESTRICTED".equals(mode) ? "BG_RESTRICTED" : "FAILED";
-                ProbeLog.info("HEALTH_LIVE_DISPATCH source=" + toSend.source() + " result=" + lastResult);
-                return;
-            }
+        if (reliableCard(incoming)) {
+            if (Boolean.FALSE.equals(watchConnected)) onWatchConnectionObserved(true);
+            delivery.confirm(incoming, nowElapsed);
         }
+        LiveWindowPayload toSend = tracker.onUpsert(incoming, nowElapsed);
+        pendingUpdates.schedule();
+        if (toSend != null && !dispatchTracked(toSend)) return;
+        if (toSend == null && reliableCard(incoming)) pumpDelivery();
         if (gameFlashback) {
             GameReviveCoordinator.UpsertPlan plan = gameRevive.onUpsert(
                     incoming, nowElapsed, settings.gameFlashbackLeadSec());
@@ -497,7 +675,34 @@ final class HealthLiveWindowBridge {
         }
     }
 
+    private boolean dispatchTracked(LiveWindowPayload toSend) {
+        String mode = dispatchCard(toSend);
+        if (reliableCard(toSend)) {
+            lastResult = "SUBMITTED".equals(mode) ? "SUBMITTED" : mode;
+            lastSource = toSend.source();
+            return true;
+        }
+        lastDispatchMode = mode;
+        lastSource = toSend.source();
+        if (isDispatchSuccess(mode)) {
+            lastResult = toSend.operation() == LiveWindowPayload.OP_CREATE ? "OPENED" : "UPDATED";
+            ProbeLog.info("HEALTH_LIVE_DISPATCH source=" + toSend.source()
+                    + " live_op=" + LiveWindowPayload.opName(toSend.operation())
+                    + " live_event=" + toSend.eventType()
+                    + " mode=" + mode);
+        } else {
+            if (toSend.operation() == LiveWindowPayload.OP_CREATE) {
+                tracker.onRemove(toSend.stableKey());
+            }
+            lastResult = "BG_RESTRICTED".equals(mode) ? "BG_RESTRICTED" : "FAILED";
+            ProbeLog.info("HEALTH_LIVE_DISPATCH source=" + toSend.source() + " result=" + lastResult);
+            return false;
+        }
+        return true;
+    }
+
     void closeGroupLocked(boolean timers) {
+        if (!timers) pickupSources.clear();
         List<LiveWindowPayload> closures = tracker.closeSourceGroup(timers);
         for (LiveWindowPayload close : closures) {
             String mode = dispatchCard(close);
@@ -602,6 +807,10 @@ final class HealthLiveWindowBridge {
 
     private void expireOrphansLocked() {
         if (!installed) return;
+        delivery.prune(SystemClock.elapsedRealtime());
+        requestSourceRefresh();
+        for (LiveWindowPayload change : pickupSources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))
+            handleCanonicalIncomingLocked(change);
         List<LiveWindowPayload> stale = tracker.expireStale(
                 SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS);
         for (LiveWindowPayload close : stale) {
@@ -626,6 +835,15 @@ final class HealthLiveWindowBridge {
     }
 
     private String dispatchCard(LiveWindowPayload card) {
+        if (reliableCard(card)) {
+            if (!delivery.offer(card, SystemClock.elapsedRealtime())) {
+                ProbeLog.info("HEALTH_LIVE_SUBMISSION source=" + card.source() + " result=CAPACITY");
+                if (card.operation() == LiveWindowPayload.OP_CREATE) tracker.onRemove(card.stableKey());
+                return "FAILED";
+            }
+            pumpDelivery();
+            return delivery.pending(card.stableKey()) ? "PENDING_RETRY" : "SUBMITTED";
+        }
         if (!LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(card.source())) return dispatchJson(card.toSmartEdgeJson());
         boolean closing = card.operation() == LiveWindowPayload.OP_CLOSE;
         if (closing && "WATCH_DISCONNECTED".equals(readWatchSupport())) return "FAILED";
@@ -678,7 +896,7 @@ final class HealthLiveWindowBridge {
     }
 
     private static boolean isDispatchSuccess(String mode) {
-        return "START_SERVICE".equals(mode) || "DIRECT_SDK".equals(mode);
+        return "START_SERVICE".equals(mode) || "DIRECT_SDK".equals(mode) || "SUBMITTED".equals(mode);
     }
 
     private boolean checkHandleIntentService() {
@@ -749,6 +967,7 @@ final class HealthLiveWindowBridge {
         notifyDaemonState(enabled, gameFlashbackEnabled, isWatchCapableOrUnknown(),
                 notifyMuteDndEnabled, notifySilentPushEnabled,
                 notifySilentFocusEnabled, notifySilentGameEnabled);
+        if (enabled) requestSourceRefresh();
     }
 
     /** Same-package non-exported notification to Health :DaemonService for local fallback sync. */

@@ -2389,6 +2389,8 @@ private fun liveResultSimple(result: String?, source: String?): String {
     }
     val msg = when (result) {
         "OPENED" -> "已弹出实况窗"
+        "SUBMITTED" -> "已提交实况窗状态（未确认手表展示）"
+        "PENDING_RETRY" -> "实况窗状态待重试或重连恢复"
         "UPDATED" -> "已静默更新"
         "CLOSED" -> "已自动关闭"
         "WATCH_DISCONNECTED" -> "未连接手表"
@@ -2683,6 +2685,8 @@ private fun remotePrefsDetail(state: WatchLinkUiState): String {
 private fun dispatchModeText(mode: String?): String = when (mode) {
     "START_SERVICE" -> "原生服务自启"
     "DIRECT_SDK" -> "SDK 直发回退"
+    "SUBMITTED" -> "已提交原生入口"
+    "PENDING_RETRY" -> "等待重试或重连"
     "BG_RESTRICTED" -> "后台受限且直发不可用"
     "DENIED" -> "系统拒绝"
     "FAILED" -> "发送失败"

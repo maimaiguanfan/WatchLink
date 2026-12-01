@@ -23,6 +23,7 @@ import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.LiveWindowWire;
+import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.PantanalFluidParser;
 import io.github.watchlink.notify.NotificationDndPolicy;
 import java.lang.ref.WeakReference;
@@ -33,6 +34,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -69,6 +71,7 @@ final class HealthDaemonLiveBridge {
     private HostSettings settings;
     private volatile HealthWechatTakeover.Capture wechatCapture;
     private BroadcastReceiver syncReceiver;
+    private LiveRefreshEndpoint refreshEndpoint;
     private PhoneModeObserver modeObserver;
     private Method isPromotedMethod;
     private Method shortCriticalMethod;
@@ -112,7 +115,10 @@ final class HealthDaemonLiveBridge {
                 handles.add(buildHook(onConnected, "health.daemon.live.connected").intercept(chain -> {
                     captureListener(chain.getThisObject());
                     if (active) {
-                        try { worker.execute(observer::refreshAll); } catch (RuntimeException ignored) {}
+                        try { worker.execute(() -> {
+                            observer.refreshAll();
+                            LiveRefreshWire.ready(app);
+                        }); } catch (RuntimeException ignored) {}
                         HealthWechatTakeover.Capture capture = wechatCapture;
                         if (capture != null) capture.hello();
                     }
@@ -133,6 +139,10 @@ final class HealthDaemonLiveBridge {
                                         HealthBatteryAlertBridge.EXTRA_WATCHLINK_PHONE_LOCAL_BATTERY_ALERT, false)) {
                             // Never echo WatchLink's local watch-battery phone notification back to the watch.
                             return null;
+                        }
+                        if (PantanalFluidParser.isExcludedPackage(sbn.getPackageName())) {
+                            closeIfTracked(sbn);
+                            return chain.proceed();
                         }
                         String category = n == null ? null : n.category;
                         boolean silentOnDnd = hostSettings.isNotifyMuteDndEnabled();
@@ -271,6 +281,7 @@ final class HealthDaemonLiveBridge {
     synchronized void close() {
         if (!closed.compareAndSet(false, true)) return;
         active = false;
+        if (refreshEndpoint != null) { refreshEndpoint.close(); refreshEndpoint = null; }
         if (wechatCapture != null) { wechatCapture.close(); wechatCapture = null; }
         activeKeys.clear();
         activeGameKeys.clear();
@@ -295,6 +306,7 @@ final class HealthDaemonLiveBridge {
     }
 
     private void registerSyncReceiver(HostSettings hostSettings) {
+        refreshEndpoint = new LiveRefreshEndpoint(app, worker, this::captureLiveSnapshot);
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 if (intent == null) return;
@@ -369,6 +381,47 @@ final class HealthDaemonLiveBridge {
         WeakReference<NotificationListenerService> existing = listenerRef;
         if (existing == null || existing.get() != nls) {
             listenerRef = new WeakReference<>(nls);
+            try { worker.execute(() -> { if (active) LiveRefreshWire.ready(app); }); }
+            catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void captureLiveSnapshot(String token) {
+        if (!active) return;
+        List<LiveWindowPayload> payloads = new ArrayList<>();
+        Set<String> retained = new HashSet<>();
+        boolean complete = false;
+        try {
+            NotificationListenerService listener = listenerRef == null ? null : listenerRef.get();
+            if (listener == null || settings == null || !settings.isLiveWindowEnabled()) return;
+            StatusBarNotification[] current = listener.getActiveNotifications();
+            if (current == null) return;
+            complete = current.length <= 512;
+            PhoneModeObserver observer = modeObserver;
+            boolean dnd = isListenerDndActive(listener) || (observer != null && observer.isDndActive());
+            boolean focus = observer != null && observer.isFocusActive();
+            for (int i = 0; i < Math.min(current.length, 512); i++) {
+                StatusBarNotification sbn = current[i];
+                if (sbn == null) { complete = false; continue; }
+                LiveWindowPayload p = extractLivePayload(sbn);
+                if (p == null || p.isGameFlashback()) continue;
+                String quiet = NotificationDndPolicy.evaluateSilentReason(
+                        settings.isNotifyMuteDndEnabled(), settings.isNotifySilentFocusEnabled(), false, false,
+                        dnd, focus, false, false, sbn.getPackageName(), sbn.getNotification().category);
+                if (quiet != null) {
+                    // Quiet hold is not evidence that the source card disappeared.
+                    retained.add(p.stableKey());
+                    continue;
+                }
+                if (payloads.size() >= LiveRefreshWire.MAX_ITEMS) { complete = false; break; }
+                payloads.add(p);
+                if (activeKeys.size() < MAX_TRACKED_KEYS) activeKeys.add(sbn.getKey());
+            }
+        } catch (RuntimeException err) {
+            complete = false;
+            ProbeLog.failure("DAEMON_LIVE_SNAPSHOT", err);
+        } finally {
+            LiveRefreshWire.reply(app, token, payloads, retained, complete);
         }
     }
 
