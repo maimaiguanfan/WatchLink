@@ -12,6 +12,7 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.LiveWindowTracker;
 import io.github.watchlink.live.LiveWindowFlush;
+import io.github.watchlink.live.LiveRefreshScheduler;
 import io.github.watchlink.live.LiveWindowWire;
 import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.PantanalFluidParser;
@@ -26,9 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -66,7 +65,8 @@ final class UmsFluidBridge {
     private int incompleteSnapshotRetries;
     private static final int MAX_SNAPSHOT_RETRIES = 3;
     private ContentObserver decisionObserver;
-    private ScheduledFuture<?> pendingDecisionSync;
+    private final LiveRefreshScheduler decisionSync = new LiveRefreshScheduler(worker,
+            this::syncDecisionSnapshotOnWorker);
     private Method parseClientProto;
     private Method parseUiProto;
     private volatile boolean installed;
@@ -144,10 +144,7 @@ final class UmsFluidBridge {
         if (refreshEndpoint != null) { refreshEndpoint.close(); refreshEndpoint = null; }
         settings.onLiveWindowChanged(null);
         settings.onGameFlashbackChanged(null);
-        if (pendingDecisionSync != null) {
-            pendingDecisionSync.cancel(false);
-            pendingDecisionSync = null;
-        }
+        decisionSync.close();
         if (decisionObserver != null) {
             try { app.getContentResolver().unregisterContentObserver(decisionObserver); }
             catch (RuntimeException ignored) {}
@@ -252,8 +249,7 @@ final class UmsFluidBridge {
         try {
             synchronized (this) {
                 if (newObservation) incompleteSnapshotRetries = 0;
-                if (pendingDecisionSync != null) pendingDecisionSync.cancel(false);
-                pendingDecisionSync = worker.schedule(() -> syncDecisionSnapshotOnWorker(), delayMs, TimeUnit.MILLISECONDS);
+                decisionSync.request(delayMs);
             }
         } catch (RuntimeException ignored) {}
     }

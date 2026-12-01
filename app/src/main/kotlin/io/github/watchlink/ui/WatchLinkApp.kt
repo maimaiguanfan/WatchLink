@@ -879,7 +879,7 @@ private fun LazyListScope.livePage(
     val liveSummary = when {
         !state.canToggleLiveWindow -> "请先启用模块或打开运动健康"
         needsUmsScope -> "需授权「智慧服务」以读取流体云"
-        else -> "静默同步取餐、外卖、打车、出行、快递与排号进度（无震动无响铃）"
+        else -> "静默同步取餐、外卖、打车、导航、出行、快递与排号进度（无震动无响铃）"
     }
     val gameSummary = when {
         !state.canToggleGameFlashback -> "请先启用模块或打开运动健康"
@@ -2079,7 +2079,7 @@ private fun LazyListScope.guidePage(
             HorizontalDivider()
             BasicComponent(
                 title = "实况窗与游戏闪回（建议勾选智慧服务）",
-                summary = "可将取餐码、外卖配送、打车行程、航班/高铁出行、快递物流（含驿站取件码）、电影票与排号进度同步至支持实况窗的手表，自动适配 10 格弦月窗宽度，进度更新时保持静默。\n" +
+                summary = "可将取餐码、外卖配送、打车行程、地图导航、航班/高铁出行、快递物流（含驿站取件码）、电影票与排号进度同步至支持实况窗的手表，自动适配 10 格弦月窗宽度，进度更新时保持静默。\n" +
                     "「同步游戏闪回」可同步游戏复活与起飞倒计时，支持自定义提前 0–300 秒震动提醒（若大于剩余复活时间则立即提醒一次），并在游戏前台静默期间自动放行。\n" +
                     "Android 实况通知依赖运动健康已有的通知监听；ColorOS 流体云需额外勾选「智慧服务（com.oplus.pantanal.ums）」。"
             )

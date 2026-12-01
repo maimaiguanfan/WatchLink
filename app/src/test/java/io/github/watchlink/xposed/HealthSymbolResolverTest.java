@@ -9,14 +9,14 @@ public class HealthSymbolResolverTest {
         HealthSymbolResolver.Symbols scanned = new HealthSymbolResolver.Symbols(
                 "eqd", "zcj",
                 "com.huawei.devicesdk.service.DevicesManagementService$8",
-                "nfz", "oai", "oca", "eqe", "nhp", "ocp", "j", "ncd", "DEX_SCAN");
+                "nfz", "oai", "oca", "eqe", "nhp", "ocp", "j", "ncd", "occ", "g", "b", "DEX_SCAN");
         assertTrue(scanned.completeSdk());
 
         ApkSymbolCache cache = new ApkSymbolCache(new ClockSymbolResolverTest.MemoryPrefs());
-        cache.write("health-v7|/health.apk:900:1000", scanned.toMap());
+        cache.write("health-v8|/health.apk:900:1000", scanned.toMap());
 
         HealthSymbolResolver.Symbols cached = HealthSymbolResolver.Symbols.fromCache(
-                cache.read("health-v7|/health.apk:900:1000"));
+                cache.read("health-v8|/health.apk:900:1000"));
         assertNotNull(cached);
         assertEquals("CACHE", cached.source());
         assertEquals("eqd", cached.deviceCatalogClass());
@@ -30,9 +30,12 @@ public class HealthSymbolResolverTest {
         assertEquals("ocp", cached.notifySendDataClass());
         assertEquals("j", cached.notifyReminderMethod());
         assertEquals("ncd", cached.batteryInfoClass());
+        assertEquals("occ", cached.iconPushMgrClass());
+        assertEquals("g", cached.iconCloudListMethod());
+        assertEquals("b", cached.iconSendSingleMethod());
         assertTrue(cached.completeSdk());
 
-        assertNull(HealthSymbolResolver.Symbols.fromCache(cache.read("health-v7|/health.apk:901:1000")));
+        assertNull(HealthSymbolResolver.Symbols.fromCache(cache.read("health-v8|/health.apk:901:1000")));
     }
 
     @Test public void scansRealPulledHealthApkWhenAvailableLocally() {
@@ -59,6 +62,9 @@ public class HealthSymbolResolverTest {
         assertEquals("ocp", scanned.notifySendDataClass());
         assertEquals("j", scanned.notifyReminderMethod());
         assertEquals("ncd", scanned.batteryInfoClass());
+        assertEquals("occ", scanned.iconPushMgrClass());
+        assertEquals("g", scanned.iconCloudListMethod());
+        assertEquals("b", scanned.iconSendSingleMethod());
 
         // Second call returns cached symbols with zero DEX parsing.
         HealthSymbolResolver.Symbols cached = HealthSymbolResolver.resolve(null, cache, healthApk.getAbsolutePath());

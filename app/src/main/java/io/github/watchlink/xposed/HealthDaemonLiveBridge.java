@@ -514,7 +514,8 @@ final class HealthDaemonLiveBridge {
             boolean indet = extras != null && extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false);
             return PantanalFluidParser.parsePromotedNotification(
                     sbn.getKey(), pkg, label, n.flags, promoted, template, oplusConfig,
-                    title, text, bigText, subText, shortCrit, progress, progressMax, indet);
+                    title, text, bigText, subText, shortCrit, progress, progressMax, indet,
+                    charSeq(extras, Notification.EXTRA_TITLE_BIG));
         } catch (Throwable ignored) {
             return null;
         }

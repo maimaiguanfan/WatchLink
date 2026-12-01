@@ -16,6 +16,7 @@ import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.live.GameReviveCoordinator;
 import io.github.watchlink.live.LiveWindowPayload;
+import io.github.watchlink.live.LiveDeliveryRefresh;
 import io.github.watchlink.live.LiveWindowTracker;
 import io.github.watchlink.live.LiveWindowFlush;
 import io.github.watchlink.live.PantanalFluidParser;
@@ -72,6 +73,7 @@ final class HealthLiveWindowBridge {
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
     private HealthCooperativeReadiness readiness;
+    private HealthLiveIconSync iconSync;
     private record PendingLive(Intent intent, String source) {}
     private final StartupEventBuffer<String, PendingLive> startupEvents =
             new StartupEventBuffer<>(64, LiveWindowWire.MAX_AGE_MS);
@@ -81,6 +83,7 @@ final class HealthLiveWindowBridge {
     private static final String PUBLISHED = "publishedKeys";
     private final LiveWindowTracker tracker = new LiveWindowTracker();
     private final LiveWindowFlush pendingUpdates;
+    private final LiveDeliveryRefresh activeDeliveryRefresh;
     private final LiveWindowDelivery delivery = new LiveWindowDelivery();
     private final LivePickupSources pickupSources = new LivePickupSources();
     private final Map<String, LiveRefreshSession> refreshSessions = new HashMap<>();
@@ -117,6 +120,10 @@ final class HealthLiveWindowBridge {
         this.pendingUpdates = new LiveWindowFlush(tracker, worker, SystemClock::elapsedRealtime, payload -> {
             if (installed) dispatchTracked(payload);
         });
+        this.activeDeliveryRefresh = new LiveDeliveryRefresh(worker,
+                () -> installed && settings.isLiveWindowEnabled()
+                        && !Boolean.FALSE.equals(watchConnected) && tracker.hasActiveDelivery(),
+                this::requestSourceRefresh);
     }
 
     void receiveEarly() {
@@ -177,8 +184,11 @@ final class HealthLiveWindowBridge {
         this.readiness = readiness;
         handleIntentReady = checkHandleIntentService();
         resolveDirectFallback(installer, symbols);
+        iconSync = new HealthLiveIconSync(app, worker, installer, symbols);
+        iconSync.enabled(settings.isLiveWindowEnabled());
 
         settings.onLiveWindowChanged(enabled -> worker.execute(() -> {
+            if (iconSync != null) iconSync.enabled(Boolean.TRUE.equals(enabled));
             syncDaemonFromSettings(Boolean.TRUE.equals(enabled), settings.isGameFlashbackEnabled(),
                     settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
                     settings.isNotifySilentFocusEnabled(),
@@ -253,6 +263,7 @@ final class HealthLiveWindowBridge {
         if (!installed) return;
         boolean changed = watchConnected == null || watchConnected != connected;
         watchConnected = connected;
+        if (changed && iconSync != null) iconSync.reset();
         delivery.connection(connected, SystemClock.elapsedRealtime());
         if (!connected) {
             pickupSources.disconnected();
@@ -264,6 +275,7 @@ final class HealthLiveWindowBridge {
             requestSourceRefresh();
         }
         scheduleDelivery();
+        activeDeliveryRefresh.update();
     }
 
     private void requestSourceRefresh() {
@@ -319,6 +331,7 @@ final class HealthLiveWindowBridge {
         for (LiveWindowPayload change : pickupSources.reconcile(prefix, present, snapshot.complete()))
             handleCanonicalIncomingLocked(change);
         pendingUpdates.schedule();
+        activeDeliveryRefresh.update();
         ProbeLog.info("HEALTH_LIVE_SNAPSHOT source=" + source + " complete=" + snapshot.complete()
                 + " count=" + snapshot.payloads().size());
     }
@@ -351,6 +364,7 @@ final class HealthLiveWindowBridge {
             }
             String mode = "UNSUPPORTED".equals(support) ? "FAILED" : dispatchJson(attempt.payload().toSmartEdgeJson());
             boolean submitted = isDispatchSuccess(mode);
+            if (submitted && iconSync != null) iconSync.submitted(attempt.payload());
             delivery.complete(attempt, submitted, SystemClock.elapsedRealtime());
             lastDispatchMode = mode;
             lastSource = attempt.payload().source();
@@ -363,6 +377,7 @@ final class HealthLiveWindowBridge {
     }
 
     void onSettingsFallbackChanged(boolean enabled) {
+        if (iconSync != null) iconSync.enabled(enabled);
         syncDaemonFromSettings(enabled, settings.isGameFlashbackEnabled(),
                 settings.isNotifyMuteDndEnabled(), settings.isNotifySilentPushEnabled(),
                 settings.isNotifySilentFocusEnabled(),
@@ -419,9 +434,11 @@ final class HealthLiveWindowBridge {
 
     void close() {
         installed = false;
+        if (iconSync != null) iconSync.close();
         receiving = false;
         startupEvents.close();
         pendingUpdates.close();
+        activeDeliveryRefresh.close();
         if (deliveryFuture != null) deliveryFuture.cancel(false);
         if (refreshFuture != null) refreshFuture.cancel(false);
         delivery.clear(); pickupSources.clear(); refreshSessions.clear(); refreshWaiting.clear();
@@ -552,6 +569,14 @@ final class HealthLiveWindowBridge {
     }
 
     private void handleIncomingLocked(LiveWindowPayload incoming) {
+        try {
+            handleSourceIncomingLocked(incoming);
+        } finally {
+            activeDeliveryRefresh.update();
+        }
+    }
+
+    private void handleSourceIncomingLocked(LiveWindowPayload incoming) {
         if (incoming.operation() == LiveWindowPayload.OP_CLOSE && pickupSources.contains(incoming.stableKey())) {
             for (LiveWindowPayload change : pickupSources.remove(incoming.stableKey())) handleCanonicalIncomingLocked(change);
             return;
@@ -651,12 +676,14 @@ final class HealthLiveWindowBridge {
             return;
         }
 
-        // Prevent duplicate watch cards when both Channel A (DaemonService) and Channel B (UMS) observe the same app.
-        if (LiveWindowPayload.SOURCE_UMS.equals(incoming.source())
-                && !LiveWindowPayload.EVENT_PICK_UP.equals(incoming.eventType())
-                && !tracker.isActive(incoming.stableKey())
-                && tracker.hasOtherSourceForPackage(incoming.packageName(), incoming.eventType(), incoming.source())) {
+        // Delivery notifications and Fluid Cloud can have different update cadences and orders.
+        // An old notification must not veto the entire app's current Fluid Cloud stream.
+        if (tracker.suppressOtherSource(incoming)) {
             return;
+        }
+        for (LiveWindowPayload fallback : tracker.retireDeliveryFallback(incoming)) {
+            dispatchCard(fallback);
+            ProbeLog.info("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED");
         }
 
         long nowElapsed = SystemClock.elapsedRealtime();
@@ -704,6 +731,7 @@ final class HealthLiveWindowBridge {
     void closeGroupLocked(boolean timers) {
         if (!timers) pickupSources.clear();
         List<LiveWindowPayload> closures = tracker.closeSourceGroup(timers);
+        activeDeliveryRefresh.update();
         for (LiveWindowPayload close : closures) {
             String mode = dispatchCard(close);
             lastDispatchMode = mode;
@@ -821,6 +849,7 @@ final class HealthLiveWindowBridge {
             dispatchCard(close);
         }
         closeForgottenTimers();
+        activeDeliveryRefresh.update();
     }
 
     private Set<String> publishedTimerKeys() {
@@ -844,7 +873,11 @@ final class HealthLiveWindowBridge {
             pumpDelivery();
             return delivery.pending(card.stableKey()) ? "PENDING_RETRY" : "SUBMITTED";
         }
-        if (!LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(card.source())) return dispatchJson(card.toSmartEdgeJson());
+        if (!LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(card.source())) {
+            String mode = dispatchJson(card.toSmartEdgeJson());
+            if (isDispatchSuccess(mode) && iconSync != null) iconSync.submitted(card);
+            return mode;
+        }
         boolean closing = card.operation() == LiveWindowPayload.OP_CLOSE;
         if (closing && "WATCH_DISCONNECTED".equals(readWatchSupport())) return "FAILED";
         String mode = dispatchJson(card.toSmartEdgeJson());

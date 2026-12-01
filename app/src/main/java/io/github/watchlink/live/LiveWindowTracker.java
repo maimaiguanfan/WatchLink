@@ -39,6 +39,47 @@ public final class LiveWindowTracker {
         return active.size();
     }
 
+    public synchronized boolean hasActiveDelivery() {
+        return active.values().stream().anyMatch(e -> "DELIVERY".equals(e.payload.businessKind())
+                && (LiveWindowPayload.SOURCE_UMS.equals(e.payload.source())
+                    || LiveWindowPayload.SOURCE_DAEMON.equals(e.payload.source())));
+    }
+
+    /** UMS is the preferred delivery presentation; notification capture is an app-level fallback.
+     * This selects a source, never merges different order keys or copies one order's data to another.
+     */
+    public synchronized boolean suppressOtherSource(LiveWindowPayload incoming) {
+        if ("DELIVERY".equals(incoming.businessKind())) {
+            return deliverySource(incoming, LiveWindowPayload.SOURCE_DAEMON)
+                    && active.values().stream().anyMatch(e -> deliverySource(e.payload, LiveWindowPayload.SOURCE_UMS)
+                        && e.payload.packageName().equals(incoming.packageName()));
+        }
+        return LiveWindowPayload.SOURCE_UMS.equals(incoming.source())
+                && !LiveWindowPayload.EVENT_PICK_UP.equals(incoming.eventType())
+                && !isActive(incoming.stableKey())
+                && hasOtherSourceForPackage(incoming.packageName(), incoming.eventType(), incoming.source());
+    }
+
+    /** Retire notification fallback IDs before publishing current Fluid Cloud orders. */
+    public synchronized List<LiveWindowPayload> retireDeliveryFallback(LiveWindowPayload incoming) {
+        if (!deliverySource(incoming, LiveWindowPayload.SOURCE_UMS)
+                || !incoming.isValidForOpenOrUpdate() || incoming.operation() == LiveWindowPayload.OP_CLOSE) return List.of();
+        List<LiveWindowPayload> closures = new ArrayList<>();
+        active.values().removeIf(e -> {
+            if (!deliverySource(e.payload, LiveWindowPayload.SOURCE_DAEMON)
+                    || !e.payload.packageName().equals(incoming.packageName())) return false;
+            closures.add(e.payload.withOperation(LiveWindowPayload.OP_CLOSE));
+            return true;
+        });
+        return closures;
+    }
+
+    private static boolean deliverySource(LiveWindowPayload p, String source) {
+        return "DELIVERY".equals(p.businessKind()) && source.equals(p.source())
+                && !LiveWindowPayload.DEFAULT_PACKAGE.equals(p.packageName())
+                && !"com.tencent.mm".equals(p.packageName());
+    }
+
     public synchronized boolean isActive(String stableKey) {
         return stableKey != null && active.containsKey(stableKey);
     }
@@ -73,11 +114,7 @@ public final class LiveWindowTracker {
             return null;
         }
         boolean gameFlashback = incoming.isGameFlashback();
-        boolean majorChange = LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(incoming.source())
-                || !incoming.eventType().equals(existing.payload.eventType())
-                || !incoming.title().equals(existing.payload.title())
-                || Math.abs(incoming.progress() - existing.payload.progress()) >= 5
-                || (incoming.progress() == 100 && existing.payload.progress() != 100);
+        boolean majorChange = LiveSemanticThrottle.immediate(existing.payload, incoming);
         long minInterval = gameFlashback ? GAME_UPDATE_INTERVAL_MS : MIN_UPDATE_INTERVAL_MS;
         if (!majorChange && nowElapsedMs - existing.lastSentElapsedMs < minInterval) {
             existing.pendingLatest = incoming;

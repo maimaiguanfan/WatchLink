@@ -51,6 +51,7 @@ public final class LiveWindowWire {
                 .putExtra(EXTRA_PROGRESS, payload.progress())
                 .putExtra(EXTRA_OP, payload.operation())
                 .putExtra("pickupIdentity", payload.pickupIdentity())
+                .putExtra("businessKind", payload.businessKind())
                 .putExtra(EXTRA_AT, System.currentTimeMillis())
                 .putExtra(EXTRA_ELAPSED, SystemClock.elapsedRealtime());
     }
@@ -79,7 +80,7 @@ public final class LiveWindowWire {
         if (LiveWindowPayload.SOURCE_CLOCK_TIMER.equals(src) && !TargetProfile.CLOCK.packageName.equals(pkg)) return null;
         LiveWindowPayload payload = new LiveWindowPayload(
                 src, key, pkg, title, text, capTitle, capContent, event, progress, op,
-                intent.getStringExtra("pickupIdentity"));
+                intent.getStringExtra("pickupIdentity"), intent.getStringExtra("businessKind"));
         if (op != LiveWindowPayload.OP_CLOSE && !payload.isValidForOpenOrUpdate()) return null;
         return payload;
     }

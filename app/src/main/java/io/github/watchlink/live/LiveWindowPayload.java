@@ -20,11 +20,24 @@ public record LiveWindowPayload(
         String eventType,
         int progress,
         int operation,
-        String pickupIdentity) {
+        String pickupIdentity,
+        String businessKind) {
 
     public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
             String capsuleTitle, String capsuleContent, String eventType, int progress, int operation) {
         this(source, stableKey, packageName, title, text, capsuleTitle, capsuleContent, eventType, progress, operation, "");
+    }
+
+    public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
+            String capsuleTitle, String capsuleContent, String eventType, int progress, int operation,
+            String pickupIdentity) {
+        this(source, stableKey, packageName, title, text, capsuleTitle, capsuleContent,
+                eventType, progress, operation, pickupIdentity, "");
+    }
+
+    public LiveWindowPayload withBusinessKind(String kind) {
+        return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
+                capsuleContent, eventType, progress, operation, pickupIdentity, kind);
     }
 
     public static final int OP_CREATE = 0;
@@ -72,6 +85,7 @@ public record LiveWindowPayload(
         capsuleContent = sanitizeText(capsuleContent, MAX_CAPSULE_CONTENT_LEN);
         if (capsuleContent.isEmpty()) capsuleContent = truncate(text.isEmpty() ? title : text, MAX_CAPSULE_CONTENT_LEN);
         eventType = normalizeEvent(eventType);
+        businessKind = normalizeBusiness(businessKind, source, stableKey, eventType);
         progress = progress < 0 ? -1 : Math.min(100, progress);
         operation = (operation == OP_CREATE || operation == OP_UPDATE || operation == OP_CLOSE)
                 ? operation : OP_UPDATE;
@@ -97,18 +111,18 @@ public record LiveWindowPayload(
     public LiveWindowPayload withOperation(int newOp) {
         return new LiveWindowPayload(
                 source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity);
+                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind);
     }
 
     public LiveWindowPayload withStableKey(String newKey) {
         return new LiveWindowPayload(
                 source, newKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity);
+                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind);
     }
 
     public LiveWindowPayload withPickupIdentity(String identity) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, identity);
+                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind);
     }
 
     public int notificationId() {
@@ -121,7 +135,7 @@ public record LiveWindowPayload(
 
     /** Returns an opaque content fingerprint for deduplication (never contains raw text). */
     public String contentFingerprint() {
-        String raw = packageName + "\n" + eventType + "\n" + title + "\n" + text + "\n"
+        String raw = businessKind + "\n" + packageName + "\n" + eventType + "\n" + title + "\n" + text + "\n"
                 + capsuleTitle + "\n" + capsuleContent + "\n" + progress;
         return sha256Hex(raw).substring(0, 24);
     }
@@ -193,9 +207,19 @@ public record LiveWindowPayload(
     /** Never emits raw text or titles in toString() to prevent accidental log leaks. */
     @Override public String toString() {
         return "LiveWindowPayload(source=" + source
-                + ", event=" + eventType
+                + ", business=" + businessKind + ", event=" + eventType
                 + ", op=" + operation
                 + ", progress=" + progress + ")";
+    }
+
+    private static String normalizeBusiness(String raw, String source, String key, String event) {
+        if (SOURCE_CLOCK_TIMER.equals(source)) return "TIMER";
+        if (key.startsWith(GAME_FLASHBACK_KEY_PREFIX)) return "GAME_FLASHBACK";
+        if (raw == null) return event;
+        return switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "NAVIGATION", "FLIGHT", "TRAIN", "MOVIE", "DELIVERY", "TAXI", "PICK_UP", "QUEUE" -> raw.trim().toUpperCase(Locale.ROOT);
+            default -> event;
+        };
     }
 
     public static String normalizeEvent(String raw) {

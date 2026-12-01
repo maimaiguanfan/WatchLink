@@ -5,6 +5,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class DiagnosticEventsTest {
+    @Test public void liveDeliveryDiagnosticsKeepOnlyBoundedStatusFields() {
+        assertEquals("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED",
+                DiagnosticEvents.event("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED text=secret"));
+        assertEquals("HEALTH_LIVE_SUBMISSION source=UMS result=SUBMITTED",
+                DiagnosticEvents.event("HEALTH_LIVE_SUBMISSION source=UMS result=SUBMITTED key=order123"));
+        assertEquals("HEALTH_LIVE_SNAPSHOT source=UMS complete=true",
+                DiagnosticEvents.event("HEALTH_LIVE_SNAPSHOT source=UMS complete=true count=2 title=private"));
+    }
     @Test public void allowlistsOnlyStructuredMetadataAndStripsUnknownFields() {
         assertEquals("CLOCK_LIVE_ACTION operation=SNOOZE result=VERIFIED", DiagnosticEvents.event(
                 "CLOCK_LIVE_ACTION run=private-session operation=SNOOZE label=private result=VERIFIED device=mac"));

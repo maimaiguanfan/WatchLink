@@ -102,7 +102,7 @@ public final class PantanalFluidParser {
             "(?:登机口|检票口|行李转盘|行李盘)\\s*[:：]?\\s*([A-Za-z0-9\\u4e00-\\u9fa5]{1,6})");
 
     private enum SceneKind {
-        PICK_UP, TAXI, QUEUE, DELIVERY, FLIGHT, TRAIN, MOVIE, GAME_FLASHBACK
+        PICK_UP, TAXI, QUEUE, DELIVERY, FLIGHT, TRAIN, MOVIE, GAME_FLASHBACK, NAVIGATION
     }
 
     private static Pattern scenePattern(String terms) {
@@ -208,6 +208,27 @@ public final class PantanalFluidParser {
             int progress,
             int progressMax,
             boolean progressIndeterminate) {
+        return parsePromotedNotification(sbnKey, packageName, appLabel, flags, promotedOngoing,
+                templateClass, oplusLiveAlertConfig, title, text, bigText, subText, shortCriticalText,
+                progress, progressMax, progressIndeterminate, "");
+    }
+
+    public static LiveWindowPayload parsePromotedNotification(
+            String sbnKey,
+            String packageName,
+            String appLabel,
+            int flags,
+            boolean promotedOngoing,
+            String templateClass,
+            String oplusLiveAlertConfig,
+            String title,
+            String text,
+            String bigText,
+            String subText,
+            String shortCriticalText,
+            int progress,
+            int progressMax,
+            boolean progressIndeterminate, String bigTitle) {
         if (!nonEmpty(sbnKey) || !nonEmpty(packageName)) return null;
         if ((flags & FLAG_GROUP_SUMMARY) != 0) return null;
         if (EXCLUDED_PACKAGES.contains(packageName.trim().toLowerCase(Locale.US))) return null;
@@ -216,11 +237,11 @@ public final class PantanalFluidParser {
         boolean hasOplusLive = oplusLiveAlertConfig != null && oplusLiveAlertConfig.trim().startsWith("{");
         boolean isGamePkg = GAME_FLASHBACK_PACKAGES.contains(packageName.trim().toLowerCase(Locale.US));
         boolean ongoing = (flags & FLAG_ONGOING_EVENT) != 0;
-        if (!promotedOngoing && (!ongoing || (!isProgressStyle && !hasOplusLive && !isGamePkg))) {
+        if (!promotedOngoing && (!ongoing || (!isProgressStyle && !hasOplusLive && !isGamePkg && !NavigationText.isMapPackage(packageName)))) {
             return null;
         }
 
-        String cleanTitle = firstNonEmptyStr(title, appLabel);
+        String cleanTitle = firstNonEmptyStr(title, bigTitle, appLabel);
         String cleanText = firstNonEmptyStr(text, bigText, subText, shortCriticalText);
         if (cleanTitle.isEmpty() && cleanText.isEmpty()) return null;
         if (cleanText.isEmpty()) cleanText = cleanTitle;
@@ -241,13 +262,17 @@ public final class PantanalFluidParser {
         }
 
         // App labels and progress bars describe the presentation, not the event.
-        String evidence = String.join(" ", safe(title), safe(text), safe(bigText), safe(subText), safe(shortCriticalText));
+        String evidence = String.join(" ", firstNonEmptyStr(title, bigTitle), safe(text), safe(bigText), safe(subText), safe(shortCriticalText));
         SceneKind kind = classifyScene("", packageName, evidence, Map.of());
         if (kind == null) return null;
-        if (kind != SceneKind.GAME_FLASHBACK && !promotedOngoing && !isProgressStyle && !hasOplusLive) {
+        if (kind != SceneKind.GAME_FLASHBACK && !(kind == SceneKind.NAVIGATION && ongoing
+                && NavigationText.isMapPackage(packageName)) && !promotedOngoing && !isProgressStyle && !hasOplusLive) {
             return null;
         }
         String baseKey = "daemon:" + sbnKey.trim();
+        if (kind == SceneKind.NAVIGATION) {
+            return navigationPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, cleanTitle, cleanText);
+        }
         if (kind == SceneKind.GAME_FLASHBACK) {
             return buildGameFlashbackPayload(
                     LiveWindowPayload.SOURCE_DAEMON,
@@ -329,6 +354,11 @@ public final class PantanalFluidParser {
         SceneKind kind = classifyScene(scene, packageName, displayEvidence(flat), flat);
         if (kind == null) return null;
         String event = toSmartEdgeEvent(kind);
+        if (kind == SceneKind.NAVIGATION) {
+            return navigationPayload(source, stableKey, packageName,
+                    firstNonEmpty(flat, "fluidTitle", "bigCardTitle", "smallCardTitle", "mainTitle", "title", "primaryText", "capsuleTitle"),
+                    firstNonEmpty(flat, "fluidContent", "bigCardDescription", "smallCardDescription", "subTitle", "subContent", "content", "text", "desc", "statusText", "secondaryText", "capsuleContent"));
+        }
 
         // 0. Game Flashback (King of Glory revive / Peacekeeper Elite takeoff countdowns)
         if (kind == SceneKind.GAME_FLASHBACK) {
@@ -503,6 +533,7 @@ public final class PantanalFluidParser {
     /** Returns null for an unrecognized scene, before the SmartEdge encoder normalizes its event. */
     private static SceneKind classifyScene(String scene, String packageName, String text, Map<String, Object> flat) {
         if (isExcludedPackage(packageName) || isLocalProgress(scene, text)) return null;
+        if (NavigationText.isMapPackage(packageName) && NavigationText.isNoise(text)) return null;
         String context = (scene + " " + text).toLowerCase(Locale.ROOT);
         if (LOCAL_SCENE.matcher(scene).find() || containsAny(context,
                 "响铃模式", "振动模式", "震动模式", "静音模式", "免打扰", "勿扰模式",
@@ -558,6 +589,7 @@ public final class PantanalFluidParser {
                         && containsAny(context, "司机", "接驾", "上车", "网约车"))) {
             return SceneKind.TAXI;
         }
+        if (NavigationText.matches(scene, packageName, text)) return SceneKind.NAVIGATION;
         boolean queueNumber = !identifier(flat, "queueNo", "waitNo", "queueNumber").isEmpty();
         boolean merchant = !firstNonEmpty(flat, "merchantName", "shopName").isEmpty();
         boolean waiting = containsAny(context, "等位", "候位", "等待叫号", "前方还有", "前方等待", "桌", "叫号", "排队中");
@@ -583,7 +615,7 @@ public final class PantanalFluidParser {
         return switch (kind) {
             case DELIVERY -> LiveWindowPayload.EVENT_DELIVERY;
             case TAXI, FLIGHT, TRAIN -> LiveWindowPayload.EVENT_TAXI;
-            case QUEUE, GAME_FLASHBACK -> LiveWindowPayload.EVENT_QUEUE;
+            case QUEUE, GAME_FLASHBACK, NAVIGATION -> LiveWindowPayload.EVENT_QUEUE;
             case PICK_UP, MOVIE -> LiveWindowPayload.EVENT_PICK_UP;
         };
     }
@@ -647,7 +679,7 @@ public final class PantanalFluidParser {
         LiveWindowPayload payload = new LiveWindowPayload(
                 source, stableKey, packageName, title, compact, capTitle, capContent,
                 LiveWindowPayload.EVENT_TAXI, progress, LiveWindowPayload.OP_CREATE);
-        return payload.isValidForOpenOrUpdate() ? payload : null;
+        return payload.isValidForOpenOrUpdate() ? payload.withBusinessKind("FLIGHT") : null;
     }
 
     private static LiveWindowPayload buildTrainPayload(
@@ -673,7 +705,7 @@ public final class PantanalFluidParser {
         LiveWindowPayload payload = new LiveWindowPayload(
                 source, stableKey, packageName, title, compact, capTitle, capContent,
                 LiveWindowPayload.EVENT_TAXI, progress, LiveWindowPayload.OP_CREATE);
-        return payload.isValidForOpenOrUpdate() ? payload : null;
+        return payload.isValidForOpenOrUpdate() ? payload.withBusinessKind("TRAIN") : null;
     }
 
     private static LiveWindowPayload buildMoviePayload(
@@ -690,7 +722,7 @@ public final class PantanalFluidParser {
                     firstNonEmptyStr(movieName, compact), compact,
                     firstNonEmptyStr(movieName, compact), compact,
                     LiveWindowPayload.EVENT_PICK_UP, -1, LiveWindowPayload.OP_CREATE);
-            return p.isValidForOpenOrUpdate() ? p : null;
+            return p.isValidForOpenOrUpdate() ? p.withBusinessKind("MOVIE") : null;
         }
         String compact = WatchLiveTextFormatter.compactMovieLine(movieName, ticketCode, showTime);
         String capTitle = WatchLiveTextFormatter.fitWithEllipsis(firstNonEmptyStr(movieName, "电影票"), 10);
@@ -701,7 +733,14 @@ public final class PantanalFluidParser {
                 source, stableKey, packageName,
                 firstNonEmptyStr(movieName, compact), compact, capTitle, capContent,
                 LiveWindowPayload.EVENT_PICK_UP, -1, LiveWindowPayload.OP_CREATE);
-        return p.isValidForOpenOrUpdate() ? p : null;
+        return p.isValidForOpenOrUpdate() ? p.withBusinessKind("MOVIE") : null;
+    }
+
+    private static LiveWindowPayload navigationPayload(String source, String key, String pkg, String title, String text) {
+        if (title.isBlank() && text.isBlank()) return null;
+        String capsule = NavigationText.capsule(title, text);
+        return new LiveWindowPayload(source, key, pkg, title, text, capsule, capsule,
+                LiveWindowPayload.EVENT_QUEUE, -1, LiveWindowPayload.OP_CREATE).withBusinessKind("NAVIGATION");
     }
 
     private static boolean containsAny(String text, String... phrases) {

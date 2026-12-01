@@ -27,7 +27,7 @@ import java.util.zip.ZipFile;
  * structurally by interfaces, superclass, and log markers ONCE and caches by APK fingerprint.
  */
 final class HealthSymbolResolver {
-    static final String SCHEMA = "health-v7";
+    static final String SCHEMA = "health-v8";
     private static final String D_PLUGIN_PROXY = "Lcom/huawei/haf/bundle/AppBundlePluginProxy;";
     private static final String D_DEVICE_MGR_API = "Lcom/huawei/health/devicemgr/api/DeviceMgrApi;";
     private static final String D_SAMPLE_CMD_API = "Lcom/huawei/health/devicemgr/api/outofprocess/SendSampleCommandApi;";
@@ -57,7 +57,17 @@ final class HealthSymbolResolver {
             String notifySendDataClass,
             String notifyReminderMethod,
             String batteryInfoClass,
+            String iconPushMgrClass, String iconCloudListMethod, String iconSendSingleMethod,
             String source) {
+
+        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
+                String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass,
+                String sampleCommandApiClass, String sleepStatusMgrClass, String notifySendDataClass,
+                String notifyReminderMethod, String batteryInfoClass, String source) {
+            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
+                    wifiSyncMgrClass, liveNotifyMgrClass, sampleCommandApiClass, sleepStatusMgrClass,
+                    notifySendDataClass, notifyReminderMethod, batteryInfoClass, "", "", "", source);
+        }
 
         Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
                 String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass,
@@ -118,6 +128,9 @@ final class HealthSymbolResolver {
             map.put("notifySendDataClass", empty(notifySendDataClass));
             map.put("notifyReminderMethod", empty(notifyReminderMethod));
             map.put("batteryInfoClass", empty(batteryInfoClass));
+            map.put("iconPushMgrClass", empty(iconPushMgrClass));
+            map.put("iconCloudListMethod", empty(iconCloudListMethod));
+            map.put("iconSendSingleMethod", empty(iconSendSingleMethod));
             return map;
         }
 
@@ -139,7 +152,8 @@ final class HealthSymbolResolver {
                     && sampleCmd.isEmpty() && sleepMgr.isEmpty() && notifySend.isEmpty()
                     && batteryInfo.isEmpty()) return null;
             return new Symbols(catalog, send, recv, mgr, wifi, live, sampleCmd, sleepMgr,
-                    notifySend, notifyRem, batteryInfo, "CACHE");
+                    notifySend, notifyRem, batteryInfo, map.getOrDefault("iconPushMgrClass", ""),
+                    map.getOrDefault("iconCloudListMethod", ""), map.getOrDefault("iconSendSingleMethod", ""), "CACHE");
         }
 
         private static boolean notEmpty(String s) { return s != null && !s.isEmpty(); }
@@ -157,7 +171,7 @@ final class HealthSymbolResolver {
                 && !fast.wifiSyncMgrClass().isEmpty() && !fast.liveNotifyMgrClass().isEmpty()
                 && !fast.sampleCommandApiClass().isEmpty() && !fast.sleepStatusMgrClass().isEmpty()
                 && !fast.notifySendDataClass().isEmpty() && !fast.notifyReminderMethod().isEmpty()
-                && !fast.batteryInfoClass().isEmpty()) {
+                && !fast.batteryInfoClass().isEmpty() && !fast.iconPushMgrClass().isEmpty()) {
             if (cache != null) cache.write(fp, fast.toMap());
             return fast;
         }
@@ -345,6 +359,7 @@ final class HealthSymbolResolver {
         Set<String> notifySendDatas = new HashSet<>();
         Set<String> notifyReminderMethods = new HashSet<>();
         Set<String> batteryInfos = new HashSet<>();
+        Set<IconSymbols> icons = new HashSet<>();
         try {
             for (String source : sources) {
                 if (source == null) continue;
@@ -356,6 +371,8 @@ final class HealthSymbolResolver {
                         try (BufferedInputStream in = new BufferedInputStream(archive.getInputStream(entry))) {
                             DexBackedDexFile dex = DexBackedDexFile.fromInputStream(null, in);
                             for (ClassDef type : dex.getClasses()) {
+                                IconSymbols icon = inspectIconClass(type);
+                                if (icon != null) icons.add(icon);
                                 inspectClass(type, catalogs, sendFacades, recvCallbacks,
                                         mgrFactories, wifiSyncMgrs, liveNotifyMgrs, sampleCmdApis,
                                         sleepStatusMgrs, notifySendDatas, notifyReminderMethods, batteryInfos);
@@ -367,6 +384,7 @@ final class HealthSymbolResolver {
         } catch (IOException | RuntimeException | LinkageError unreadable) {
             return null;
         }
+        IconSymbols icon = icons.size() == 1 ? icons.iterator().next() : new IconSymbols("", "", "");
         return new Symbols(
                 unique(catalogs),
                 unique(sendFacades),
@@ -378,8 +396,38 @@ final class HealthSymbolResolver {
                 unique(sleepStatusMgrs),
                 unique(notifySendDatas),
                 unique(notifyReminderMethods),
-                unique(batteryInfos),
+                unique(batteryInfos), icon.owner(), icon.cloud(), icon.send(),
                 "DEX_SCAN");
+    }
+
+    record IconSymbols(String owner, String cloud, String send) {}
+
+    /** Verified on official .300 and .330; fail closed on ambiguous methods/classes. */
+    static IconSymbols inspectIconClass(ClassDef type) {
+        Set<String> clouds = new HashSet<>(), sends = new HashSet<>();
+        boolean tag = false, transport = false, level = false;
+        int factories = 0;
+        for (Method method : type.getMethods()) {
+            if (AccessFlags.PUBLIC.isSet(method.getAccessFlags()) && AccessFlags.STATIC.isSet(method.getAccessFlags())
+                    && method.getParameterTypes().isEmpty() && method.getReturnType().equals(type.getType())) factories++;
+            if (method.getImplementation() == null) continue;
+            Set<String> strings = new HashSet<>();
+            for (Instruction instruction : method.getImplementation().getInstructions()) {
+                if (instruction instanceof ReferenceInstruction ref && ref.getReference() instanceof StringReference value) strings.add(value.getString());
+            }
+            tag |= strings.contains("HwNotificationIconPushManager");
+            transport |= strings.contains("enter sendNotificationAppInfo 5.2.14");
+            level |= strings.contains("onNotificationLiveLevel start");
+            if (AccessFlags.STATIC.isSet(method.getAccessFlags())) continue;
+            if (method.getParameterTypes().isEmpty() && method.getReturnType().equals("Ljava/util/Set;")
+                    && strings.contains("getLiveCloudList notifyLiveLevel=")) clouds.add(method.getName());
+            if (AccessFlags.PUBLIC.isSet(method.getAccessFlags()) && method.getReturnType().equals("V")
+                    && method.getParameterTypes().size() == 1 && D_STRING.contentEquals(method.getParameterTypes().get(0))
+                    && strings.contains("sendNotificationAppInfo, packageManager is null.")
+                    && strings.stream().anyMatch(v -> v.contains("send Notification failed: SUB_SWITCH_TURN_OFF!"))) sends.add(method.getName());
+        }
+        return tag && transport && level && factories == 1 && clouds.size() == 1 && sends.size() == 1
+                ? new IconSymbols(toClassName(type.getType()), unique(clouds), unique(sends)) : null;
     }
 
     private static void inspectClass(ClassDef type, Set<String> catalogs, Set<String> sendFacades,

@@ -13,7 +13,7 @@ public class LiveWindowFlushTest {
     }
 
     /** Controlled serial worker: exercise real scheduling/cancellation without sleeping. */
-    private static class Worker extends ScheduledThreadPoolExecutor {
+    static class Worker extends ScheduledThreadPoolExecutor {
         long now;
         final List<Task> tasks = new ArrayList<>();
         Worker() { super(1); }
@@ -42,14 +42,14 @@ public class LiveWindowFlushTest {
         LiveWindowTracker tracker = new LiveWindowTracker();
         List<LiveWindowPayload> sent = new ArrayList<>();
         try (LiveWindowFlush flush = new LiveWindowFlush(tracker, worker, () -> worker.now, sent::add)) {
-            tracker.onUpsert(card("ums:1", "10分钟"), 0);
+            tracker.onUpsert(card("ums:1", "350米"), 0);
             worker.advance(1000);
-            assertNull(tracker.onUpsert(card("ums:1", "9分钟"), worker.now)); flush.schedule();
+            assertNull(tracker.onUpsert(card("ums:1", "340米"), worker.now)); flush.schedule();
             worker.advance(2000);
-            assertNull(tracker.onUpsert(card("ums:1", "8分钟"), worker.now)); flush.schedule();
+            assertNull(tracker.onUpsert(card("ums:1", "330米"), worker.now)); flush.schedule();
             worker.advance(2499); assertTrue(sent.isEmpty());
             worker.advance(2500);
-            assertEquals(1, sent.size()); assertEquals("8分钟", sent.get(0).text());
+            assertEquals(1, sent.size()); assertEquals("330米", sent.get(0).text());
             assertEquals(LiveWindowPayload.OP_UPDATE, sent.get(0).operation());
             worker.advance(10000); assertEquals(1, sent.size());
         } finally { worker.shutdownNow(); }

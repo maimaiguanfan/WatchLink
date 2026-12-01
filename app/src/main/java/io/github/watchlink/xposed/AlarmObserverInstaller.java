@@ -30,7 +30,7 @@ final class AlarmObserverInstaller {
     private final TargetProfile profile;
     private final ClassLoader loader;
     private final SharedPreferences remotePrefs;
-    private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
+    private final List<XposedInterface.HookHandle> handles = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicBoolean active = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -402,9 +402,20 @@ final class AlarmObserverInstaller {
                 .intercept(chain -> active.get() ? hooker.intercept(chain) : chain.proceed()));
     }
 
-    void intercept(String hookId, Method method, XposedInterface.Hooker hooker) {
-        handles.add(hookBuilder(method, hookId)
-                .intercept(chain -> active.get() ? hooker.intercept(chain) : chain.proceed()));
+    XposedInterface.HookHandle intercept(String hookId, Method method, XposedInterface.Hooker hooker) {
+        XposedInterface.HookHandle handle = hookBuilder(method, hookId)
+                .intercept(chain -> active.get() ? hooker.intercept(chain) : chain.proceed());
+        handles.add(handle);
+        if (closed.get()) {
+            releaseHook(handle);
+            throw new IllegalStateException("Installer closed");
+        }
+        return handle;
+    }
+
+    void releaseHook(XposedInterface.HookHandle handle) {
+        try { handle.unhook(); }
+        finally { handles.remove(handle); }
     }
 
     void observeAround(String hookId, Method method, BeforeCapture before, AfterCapture after) {
