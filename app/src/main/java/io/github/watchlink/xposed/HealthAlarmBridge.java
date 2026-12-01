@@ -64,6 +64,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
     private HealthWatchStatusCollector watchStatusCollector;
     private HealthWatchImageResolver watchImageResolver;
     private volatile String lastSentIconHash = "";
+    private volatile String lastSentIconDeviceId = "";
     private BroadcastReceiver myDevicesPullReceiver;
     private BroadcastReceiver controlReceiver;
     private volatile boolean registered;
@@ -284,10 +285,12 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             HealthWatchImageResolver.WatchIcon icon = resolver.resolveForWatch(
                     snap.productType(), snap.hiLinkDeviceId(), snap.deviceModel(),
                     snap.deviceSubModelId(), snap.watchName());
-            if (icon != null && icon.valid() && (includeIcon || !icon.hash().equals(lastSentIconHash))) {
+            if (icon != null && icon.valid() && (includeIcon || !icon.hash().equals(lastSentIconHash)
+                    || !deviceId.equals(lastSentIconDeviceId))) {
                 iconPng = icon.pngBytes();
                 iconHash = icon.hash();
                 lastSentIconHash = icon.hash();
+                lastSentIconDeviceId = deviceId;
             }
         }
         try {

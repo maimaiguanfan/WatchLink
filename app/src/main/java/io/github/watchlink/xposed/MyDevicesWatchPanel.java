@@ -4,8 +4,11 @@ import android.app.Activity;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,8 +24,11 @@ import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import io.github.watchlink.mydevices.MyDevicesPanelIdentity;
+import io.github.watchlink.mydevices.MyDevicesWire;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -66,6 +72,8 @@ final class MyDevicesWatchPanel implements AutoCloseable {
     private Class<?> baseClass, linksClass, preferenceClass, groupClass, clickClass, jumpClass;
     private Object connected, disconnected;
     private volatile boolean ready, closed;
+    private volatile MyDevicesCardCodec.CardSnapshot knownWatch;
+    private BroadcastReceiver identityReceiver;
 
     private final class Session {
         final Activity activity;
@@ -120,6 +128,10 @@ final class MyDevicesWatchPanel implements AutoCloseable {
                     return proxyObject(proxy, method, args);
                 });
             }));
+            // Actual 17.25.15 callers of d0(). Native WATCH/plugin and accessibility
+            // routes can reach this activity without any of our touch/widget hooks.
+            module.deoptimize(host.getDeclaredMethod("S"));
+            module.deoptimize(host.getDeclaredMethod("e0", boolean.class));
             hooks.add(hook(baseClass.getDeclaredMethod("panelLayoutRes")).intercept(chain ->
                     panels.containsKey(chain.getThisObject()) ? resource("layout", "fragment_bluetooth_device_detail_page") : chain.proceed()));
             hooks.add(hook(baseClass.getDeclaredMethod("shouldShowRemoveMenuItem")).intercept(chain ->
@@ -184,6 +196,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
                 return result;
             }));
             ready = true;
+            startIdentityUpdates();
             ProbeLog.info("MYDEVICES_NATIVE_PANEL_HOOK_READY");
         } catch (Throwable error) {
             for (XposedInterface.HookHandle hook : hooks) hook.unhook();
@@ -217,9 +230,9 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             groupClass.getMethod("e1").invoke(screen); // removeAll: omit speaker disconnect/connect controls
             groupClass.getMethod("e1").invoke(category);
             groupClass.getMethod("W0", preferenceClass).invoke(screen, category); // addPreference
-            addPreference(category, "华为运动健康", "watchlink_health", session, 1);
+            addPreference(category, "进入华为运动健康", "watchlink_health", session, 1);
             addPreference(category, "WatchLink", "watchlink_app", session, 2);
-            session.bluetoothPreference = addPreference(category, "蓝牙设置", "watchlink_bluetooth", session, 0);
+            session.bluetoothPreference = addPreference(category, "系统蓝牙", "watchlink_bluetooth", session, 0);
             preferenceClass.getMethod("x0", boolean.class).invoke(session.bluetoothPreference, session.bluetoothReady);
             return null;
         }));
@@ -263,6 +276,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             session.data = new MyDevicesPanelData(app, session.deviceId, worker, state -> {
                 if (!session.valid() || session.card == null) return;
                 session.state = state;
+                if (state.fresh()) knownWatch = state.snapshot();
                 try { render(session, state); }
                 catch (ReflectiveOperationException | RuntimeException error) { ProbeLog.failure("MYDEVICES_NATIVE_PANEL_BIND_FAILED", error); }
             });
@@ -313,6 +327,19 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         if (closed || !enabled.getAsBoolean()) return null;
         Intent intent = activity.getIntent();
         String ticket = intent == null ? null : intent.getStringExtra(TICKET);
+        if (ticket == null && intent != null) {
+            // Verified PluginPanelHostActivity.b0/c0 keys. Do not match by watch
+            // name, brand or WATCH type: other native devices must stay native.
+            String id = MyDevicesPanelIdentity.resolve(intent.getStringExtra("device_id"),
+                    intent.getStringExtra("device_mac_info"), knownWatch);
+            if (id != null) {
+                ticket = newRequest(id);
+                if (ticket != null) {
+                    intent.putExtra(TICKET, ticket);
+                    ProbeLog.info("MYDEVICES_NATIVE_PANEL_ADOPTED route=HOST_ACTIVITY");
+                }
+            }
+        }
         Session existing = sessions.get(activity);
         if (existing != null && existing.ticket.equals(ticket)) return existing;
         if (ticket == null) { if (existing != null) release(activity); return null; }
@@ -326,11 +353,10 @@ final class MyDevicesWatchPanel implements AutoCloseable {
 
     boolean open(Context context, String deviceId) {
         if (!ready || closed || !enabled.getAsBoolean()) return false;
-        long now = SystemClock.elapsedRealtime();
-        requests.entrySet().removeIf(entry -> now - entry.getValue().created() > 30_000L);
-        if (requests.size() >= 16) return false;
-        String ticket = UUID.randomUUID().toString();
-        requests.put(ticket, new Request(deviceId, now));
+        String id = MyDevicesPanelIdentity.resolve(deviceId, null, knownWatch);
+        if (id == null) return false;
+        String ticket = newRequest(id);
+        if (ticket == null) return false;
         try {
             context.startActivity(new Intent().setClassName(app.getPackageName(), HOST)
                     .putExtra(TICKET, ticket).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -340,6 +366,65 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             ProbeLog.failure("MYDEVICES_NATIVE_PANEL_LAUNCH_FAILED", error);
             return false;
         }
+    }
+
+    private String newRequest(String deviceId) {
+        long now = SystemClock.elapsedRealtime();
+        requests.entrySet().removeIf(entry -> now - entry.getValue().created() > 30_000L);
+        if (requests.size() >= 16) return null;
+        String ticket = UUID.randomUUID().toString();
+        requests.put(ticket, new Request(deviceId, now));
+        return ticket;
+    }
+
+    private void loadKnownWatch() {
+        try {
+            SharedPreferences prefs = app.getSharedPreferences(
+                    BuildConfig.APPLICATION_ID + ".mydevices_card_cache_v1", Context.MODE_PRIVATE);
+            MyDevicesCardCodec.CardSnapshot snapshot = new MyDevicesCardCodec.CardSnapshot(
+                    prefs.getString("deviceId", ""), prefs.getString("watchName", ""),
+                    prefs.getString("mac", ""), false, -1, false, prefs.getLong("updatedAt", 0));
+            if (!closed && knownWatch == null && snapshot.valid()) knownWatch = snapshot;
+        } catch (RuntimeException error) {
+            ProbeLog.failure("MYDEVICES_PANEL_IDENTITY_CACHE_FAILED", error);
+        }
+    }
+
+    private void startIdentityUpdates() {
+        identityReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (closed || intent == null || !MyDevicesWire.ACTION_SYNC.equals(intent.getAction())) return;
+                int uid = getSentFromUid();
+                String pkg = getSentFromPackage();
+                if (uid < 0 || !TargetProfile.HEALTH.packageName.equals(pkg)
+                        || intent.getComponent() != null
+                        || !TargetProfile.MY_DEVICES.packageName.equals(intent.getPackage())
+                        || (intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0) return;
+                Intent copy = new Intent(intent);
+                PendingResult pending = goAsync();
+                try {
+                    worker.execute(() -> {
+                        try {
+                            if (closed || !SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH, uid, pkg)) return;
+                            MyDevicesCardCodec.CardSnapshot snapshot = MyDevicesWire.fromSyncIntent(copy);
+                            if (snapshot != null) knownWatch = snapshot;
+                        } catch (RuntimeException error) {
+                            ProbeLog.failure("MYDEVICES_PANEL_IDENTITY_SYNC_FAILED", error);
+                        } finally { pending.finish(); }
+                    });
+                } catch (RuntimeException stopped) { pending.finish(); }
+            }
+        };
+        try {
+            app.registerReceiver(identityReceiver, new IntentFilter(MyDevicesWire.ACTION_SYNC), Context.RECEIVER_EXPORTED);
+        } catch (RuntimeException error) {
+            identityReceiver = null;
+            ProbeLog.failure("MYDEVICES_PANEL_IDENTITY_SUBSCRIBE_FAILED", error);
+        }
+        worker.execute(() -> {
+            loadKnownWatch();
+            if (!closed) MyDevicesWire.requestPullFromHealth(app);
+        });
     }
 
     private void release(Activity activity) {
@@ -428,6 +513,10 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         closed = true;
         ready = false;
         requests.clear();
+        if (identityReceiver != null) {
+            try { app.unregisterReceiver(identityReceiver); } catch (RuntimeException ignored) {}
+            identityReceiver = null;
+        }
         worker.shutdown();
         // Keep scoped fragment hooks until native destruction has completed; their parent
         // lifecycle adapter must still be present while the framework tears down the sheets.

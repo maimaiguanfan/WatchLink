@@ -15,6 +15,7 @@ import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import io.github.watchlink.mydevices.MyDevicesIconCache;
 import io.github.watchlink.mydevices.MyDevicesWire;
 import java.io.File;
 import java.nio.file.Files;
@@ -94,9 +95,9 @@ final class MyDevicesPanelData implements AutoCloseable {
     }
 
     private Bitmap cachedImage() {
-        // MyDevicesBridge keeps only the current icon, atomically renamed after writing.
+        // Never select another watch's image, even when its file is newer.
         File[] images = new File(app.getCacheDir(), "device_image").listFiles((dir, name) ->
-                name.matches("watchlink_watch_icon_[A-Za-z0-9_-]{4,32}\\.(webp|png)"));
+                MyDevicesIconCache.belongsTo(deviceId, name));
         if (images == null) return null;
         File latest = null;
         for (File image : images) {

@@ -16,6 +16,7 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import io.github.watchlink.mydevices.MyDevicesIconCache;
 import io.github.watchlink.mydevices.MyDevicesWire;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import java.io.File;
@@ -83,6 +84,7 @@ final class MyDevicesBridge {
     private volatile MyDevicesCardCodec.CardSnapshot latestSnapshot;
     private volatile File customIconFile;
     private volatile String customIconHash = "";
+    private volatile String customIconDeviceId = "";
     private volatile Object capturedObserver;
     private volatile Object capturedConfigManager;
     private volatile Field configManagerMapField;
@@ -480,7 +482,8 @@ final class MyDevicesBridge {
                 Method getIconFile = converterCls.getDeclaredMethod("getIconFileByRawUri", iDeviceCls);
                 hook("mydevices.icon.file", getIconFile, chain -> {
                     File icon = currentCustomIconFile();
-                    if (active && isCardEnabled() && icon != null && isVirtualDevice(chain.getArg(0), getPkg, getId)) {
+                    if (active && isCardEnabled() && icon != null
+                            && customIconDeviceId.equals(safeInvoke(getId, chain.getArg(0)))) {
                         return icon;
                     }
                     return chain.proceed();
@@ -491,7 +494,8 @@ final class MyDevicesBridge {
                 Method convertUri = converterCls.getDeclaredMethod("convertIconUri", iDeviceCls);
                 hook("mydevices.icon.uri", convertUri, chain -> {
                     File icon = currentCustomIconFile();
-                    if (active && isCardEnabled() && icon != null && isVirtualDevice(chain.getArg(0), getPkg, getId)) {
+                    if (active && isCardEnabled() && icon != null
+                            && customIconDeviceId.equals(safeInvoke(getId, chain.getArg(0)))) {
                         return customIconContentUri(icon);
                     }
                     return chain.proceed();
@@ -502,7 +506,8 @@ final class MyDevicesBridge {
                 Method getBitmap = converterCls.getDeclaredMethod("getDeviceBitmapIcon", iDeviceCls, int.class);
                 hook("mydevices.icon.bitmap", getBitmap, chain -> {
                     File icon = currentCustomIconFile();
-                    if (active && isCardEnabled() && icon != null && isVirtualDevice(chain.getArg(0), getPkg, getId)) {
+                    if (active && isCardEnabled() && icon != null
+                            && customIconDeviceId.equals(safeInvoke(getId, chain.getArg(0)))) {
                         try {
                             Bitmap bmp = BitmapFactory.decodeFile(icon.getAbsolutePath());
                             if (bmp != null) return bmp;
@@ -524,7 +529,9 @@ final class MyDevicesBridge {
 
     private File currentCustomIconFile() {
         File f = customIconFile;
-        return (f != null && f.isFile() && f.length() > 64) ? f : null;
+        MyDevicesCardCodec.CardSnapshot snap = latestSnapshot;
+        return snap != null && snap.deviceId().equals(customIconDeviceId)
+                && f != null && f.isFile() && f.length() > 64 ? f : null;
     }
 
     /**
@@ -553,7 +560,7 @@ final class MyDevicesBridge {
         return ".png";
     }
 
-    private void persistCustomIcon(byte[] pngBytes, String hash) {
+    private void persistCustomIcon(String deviceId, byte[] pngBytes, String hash) {
         Context ctx = app;
         if (ctx == null || pngBytes == null || pngBytes.length <= 64 || pngBytes.length > 220 * 1024
                 || hash == null || hash.isEmpty() || !hash.matches("[A-Za-z0-9_-]{4,32}")) {
@@ -563,7 +570,8 @@ final class MyDevicesBridge {
         File dir = iconCacheDir(ctx);
         if (dir == null || !dir.isDirectory()) return;
         String ext = detectIconExtension(pngBytes);
-        String fileName = ICON_FILE_PREFIX + hash + ext;
+        String fileName = MyDevicesIconCache.fileName(deviceId, hash, ".webp".equals(ext));
+        if (fileName == null) return;
         File target = new File(dir, fileName);
         File tmp = new File(dir, ICON_FILE_PREFIX + hash + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
@@ -588,6 +596,7 @@ final class MyDevicesBridge {
         }
         customIconFile = target;
         customIconHash = hash;
+        customIconDeviceId = deviceId;
         ProbeLog.info("MYDEVICES_ICON_SAVED source=MY_DEVICES");
         SharedPreferences prefs = cachePrefs;
         if (prefs != null) {
@@ -595,6 +604,7 @@ final class MyDevicesBridge {
                 prefs.edit()
                         .putString("iconHash", hash)
                         .putString("iconFileName", fileName)
+                        .putString("iconDeviceId", deviceId)
                         .apply();
             } catch (RuntimeException ignored) {}
         }
@@ -610,15 +620,14 @@ final class MyDevicesBridge {
             File dir = iconCacheDir(ctx);
             if (dir == null) return;
             String savedName = prefs.getString("iconFileName", "");
-            File f = (savedName != null && savedName.startsWith(ICON_FILE_PREFIX) && !savedName.contains("/"))
-                    ? new File(dir, savedName)
-                    : new File(dir, ICON_FILE_PREFIX + hash + ".webp");
-            if (!f.isFile() || f.length() <= 64) {
-                f = new File(dir, ICON_FILE_PREFIX + hash + ".png");
-            }
+            String deviceId = prefs.getString("iconDeviceId", "");
+            // Legacy unscoped files have no trustworthy device association; refresh via Health.
+            if (!MyDevicesIconCache.belongsTo(deviceId, savedName)) return;
+            File f = new File(dir, savedName);
             if (f.isFile() && f.length() > 64) {
                 customIconFile = f;
                 customIconHash = hash;
+                customIconDeviceId = deviceId;
             }
         } catch (RuntimeException ignored) {}
     }
@@ -646,10 +655,12 @@ final class MyDevicesBridge {
                                     return;
                                 }
                                 MyDevicesCardCodec.CardSnapshot snap = MyDevicesWire.fromSyncIntent(intent);
+                                if (snap == null) return;
+                                latestSnapshot = snap;
                                 byte[] iconPng = intent.getByteArrayExtra(MyDevicesWire.EXTRA_ICON_PNG);
                                 String iconHash = intent.getStringExtra(MyDevicesWire.EXTRA_ICON_HASH);
                                 if (iconPng != null && iconHash != null) {
-                                    persistCustomIcon(iconPng, iconHash);
+                                    persistCustomIcon(snap.deviceId(), iconPng, iconHash);
                                 }
                                 if (snap != null) {
                                     latestSnapshot = snap;

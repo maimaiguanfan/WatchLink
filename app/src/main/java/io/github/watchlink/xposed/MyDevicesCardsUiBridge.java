@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.IntentSender;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.view.MotionEvent;
@@ -15,11 +16,15 @@ import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import io.github.watchlink.mydevices.MyDevicesTapGesture;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Collections;
+import java.util.WeakHashMap;
 
 /**
  * Lightweight UI-process bridge for com.heytap.mydevices:cards (which hosts DeviceCardHomeActivity
@@ -40,10 +45,8 @@ final class MyDevicesCardsUiBridge {
 
     private volatile boolean active = true;
     private MyDevicesWatchPanel panel;
-    private float downX;
-    private float downY;
-    private boolean trackingTap;
-    private long lastTapLaunchMs;
+    private final Map<View, MyDevicesTapGesture> tapGestures =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     MyDevicesCardsUiBridge(XposedInterface module, ClassLoader loader, Context app, SharedPreferences remotePrefs) {
         this.module = module;
@@ -66,30 +69,45 @@ final class MyDevicesCardsUiBridge {
                 builder.setId("mydevices.cards.tap");
             }
             XposedInterface.HookHandle h = builder.intercept(chain -> {
-                Object view = chain.getThisObject();
+                Object target = chain.getThisObject();
                 Object rawEv = chain.getArg(0);
-                if (active && isCardEnabled() && view != null && rawEv instanceof MotionEvent ev
-                        && isWatchLinkCardView(view)) {
-                    int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN) {
-                        downX = ev.getX();
-                        downY = ev.getY();
-                        trackingTap = true;
-                    } else if (action == MotionEvent.ACTION_MOVE && trackingTap) {
-                        if (Math.hypot(ev.getX() - downX, ev.getY() - downY) > touchSlop) {
-                            trackingTap = false;
+                if (!(target instanceof View view) || !(rawEv instanceof MotionEvent ev)) {
+                    return chain.proceed();
+                }
+                if (!active || !isCardEnabled() || !isWatchLinkCardView(view)) {
+                    tapGestures.remove(view);
+                    return chain.proceed();
+                }
+                MyDevicesTapGesture gesture = tapGestures.computeIfAbsent(view,
+                        ignored -> new MyDevicesTapGesture(touchSlop));
+                int action = ev.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    gesture.down(ev.getDownTime(), ev.getX(), ev.getY(), findDeviceId(view));
+                } else if (action == MotionEvent.ACTION_MOVE) {
+                    gesture.move(ev.getX(), ev.getY(), ev.getPointerCount());
+                } else if (action == MotionEvent.ACTION_CANCEL
+                        || action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) {
+                    gesture.cancel();
+                } else if (action == MotionEvent.ACTION_UP) {
+                    String deviceId = findDeviceId(view);
+                    long now = SystemClock.uptimeMillis();
+                    if (gesture.up(ev.getDownTime(), ev.getEventTime(), now, ev.getX(), ev.getY(),
+                            ev.getPointerCount(), deviceId, ViewConfiguration.getLongPressTimeout())) {
+                        // 17.25.15: native dispatch feeds GestureDetector, cancels its
+                        // longPressRunnable and resets the press animation on CANCEL.
+                        // Complete that path BEFORE launching. Do not feed UP as well:
+                        // it could invoke the native click and open a second panel.
+                        MotionEvent cancel = MotionEvent.obtain(ev);
+                        try {
+                            cancel.setAction(MotionEvent.ACTION_CANCEL);
+                            chain.proceed(new Object[]{cancel});
+                        } finally { cancel.recycle(); }
+                        if (gesture.canLaunch(now) && openPanel(view.getContext(), "HOME", deviceId)) {
+                            gesture.launched(now);
                         }
-                    } else if (action == MotionEvent.ACTION_CANCEL) {
-                        trackingTap = false;
-                    } else if (action == MotionEvent.ACTION_UP && trackingTap) {
-                        trackingTap = false;
-                        long now = System.currentTimeMillis();
-                        if (now - lastTapLaunchMs > 600L) {
-                            lastTapLaunchMs = now;
-                            if (openPanel(((View) view).getContext(), "HOME", findDeviceId(view))) {
-                                return Boolean.TRUE;
-                            }
-                        }
+                        // The native gesture has ended, even if launching failed or
+                        // this was a debounced tap. Never replay its original UP.
+                        return Boolean.TRUE;
                     }
                 }
                 return chain.proceed();
@@ -105,6 +123,7 @@ final class MyDevicesCardsUiBridge {
 
     void close() {
         active = false;
+        tapGestures.clear();
         if (panel != null) panel.close();
         synchronized (handles) {
             for (XposedInterface.HookHandle h : handles) {

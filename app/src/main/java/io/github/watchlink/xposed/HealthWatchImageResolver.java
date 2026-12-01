@@ -80,6 +80,8 @@ final class HealthWatchImageResolver {
             long now = android.os.SystemClock.elapsedRealtime();
             if (now - lastAttemptElapsedMs < 30_000L) return null;
         }
+        // A miss for a new model must not expose the previous model's bitmap on retry.
+        cachedIcon = null;
         lastLookupKey = lookupKey;
         lastAttemptElapsedMs = android.os.SystemClock.elapsedRealtime();
 
