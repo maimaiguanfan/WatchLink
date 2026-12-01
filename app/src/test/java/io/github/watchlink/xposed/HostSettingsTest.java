@@ -51,21 +51,27 @@ public class HostSettingsTest {
         }
     }
 
-    @Test public void wechatTakeoverDefaultsOffAndTracksIndependentRemoteOptIn() {
+    @Test public void wechatTakeoverRemainsDisabledDespiteSavedOptIn() {
         MemoryPrefs remote = new MemoryPrefs();
         MemoryPrefs local = new MemoryPrefs();
         HostSettings phone = new HostSettings(remote, local);
         HostSettings daemon = new HostSettings(remote, new MemoryPrefs());
         AtomicInteger changes = new AtomicInteger();
-        phone.onWechatSilentTakeoverChanged(enabled -> changes.incrementAndGet());
+        phone.onWechatSilentTakeoverChanged(enabled -> {
+            assertFalse(enabled);
+            changes.incrementAndGet();
+        });
         assertFalse(phone.isWechatSilentTakeoverEnabled());
         assertFalse(daemon.isWechatSilentTakeoverEnabled());
         remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, true).commit();
         assertFalse(phone.isWechatSilentTakeoverEnabled());
         assertEquals(0, changes.get());
         remote.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, true).commit();
-        assertTrue(phone.isWechatSilentTakeoverEnabled());
-        assertTrue(daemon.isWechatSilentTakeoverEnabled());
+        assertFalse(phone.isWechatSilentTakeoverEnabled());
+        assertFalse(daemon.isWechatSilentTakeoverEnabled());
+        HostSettings restarted = new HostSettings(remote, new MemoryPrefs());
+        assertFalse(restarted.isWechatSilentTakeoverEnabled());
+        restarted.close();
         remote.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, false).commit();
         assertFalse(phone.isWechatSilentTakeoverEnabled());
         assertFalse(daemon.isWechatSilentTakeoverEnabled());
@@ -74,6 +80,7 @@ public class HostSettingsTest {
         phone.close();
         daemon.close();
         assertTrue(remote.listeners.isEmpty());
+        local.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, true).commit();
         assertFalse(new HostSettings(null, local).isWechatSilentTakeoverEnabled());
     }
 

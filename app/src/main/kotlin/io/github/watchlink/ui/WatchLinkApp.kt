@@ -228,12 +228,14 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveWechatSilentTakeoverEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED]
+        get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE && (
+            pendingToggles[WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED]
             ?: scope?.remoteWechatSilentTakeoverEnabled()
-            ?: false
+            ?: false)
 
     val canToggleWechatSilentTakeover: Boolean
-        get() = scope?.remotePrefsSupported() == true && !wechatSilentTakeoverSaving
+        get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE &&
+            scope?.remotePrefsSupported() == true && !wechatSilentTakeoverSaving
 
     val effectiveNotifySilentGameEnabled: Boolean
         get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED]
@@ -1089,20 +1091,6 @@ private fun LazyListScope.notificationsPage(
                 silentGameEnabled,
                 state.canToggleNotifySilentGame,
                 onNotifySilentGameEnable,
-            )
-            HorizontalDivider()
-            SwitchRow(
-                "接管微信静默通知",
-                when {
-                    state.wechatSilentTakeoverSaving -> "正在保存…"
-                    state.scope?.remotePrefsSupported() != true -> "请先连接 LSPosed 以保存设置"
-                    else -> "用于解决手表登录微信后，即使处于勿扰状态或收到静默通知仍会振动的问题。开启后，WatchLink 通过更换静默微信通知的发送通道，避免振动提醒。\n\n" +
-                        "普通微信通知不受影响；静默微信通知的图标与原生不同，且没有“回复”按钮。\n\n" +
-                        "手表未登录微信时无需开启。使用时需在华为运动健康中开启微信通知。"
-                },
-                state.effectiveWechatSilentTakeoverEnabled,
-                state.canToggleWechatSilentTakeover,
-                onWechatSilentTakeoverEnable,
             )
         }
     }

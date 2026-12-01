@@ -288,7 +288,8 @@ final class HostSettings {
     }
 
     boolean isWechatSilentTakeoverEnabled() {
-        return readBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED);
+        return WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE
+                && readBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED);
     }
 
     void onWechatSilentTakeoverChanged(Consumer<Boolean> callback) {

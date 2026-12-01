@@ -21,6 +21,8 @@ public final class WatchLinkPrefs {
     public static final String KEY_NOTIFY_SILENT_PUSH_ENABLED = "notify_silent_push_enabled";
     public static final String KEY_NOTIFY_SILENT_FOCUS_ENABLED = "notify_silent_focus_enabled";
     public static final String KEY_WECHAT_SILENT_TAKEOVER_ENABLED = "wechat_silent_takeover_enabled";
+    // Temporarily disabled, including installations with a previously saved opt-in.
+    public static final boolean WECHAT_SILENT_TAKEOVER_AVAILABLE = false;
     public static final String KEY_NOTIFY_SILENT_GAME_ENABLED = "notify_silent_game_enabled";
     public static final String KEY_NOTIFY_DISCONNECT_STAGE_ENABLED = "notify_disconnect_stage_enabled";
     public static final String KEY_NOTIFY_BURST_THROTTLE_ENABLED = "notify_burst_throttle_enabled";
