@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -49,11 +48,6 @@ import io.github.watchlink.validation.CalendarHostControl
 import io.github.watchlink.validation.ClockHostControl
 import io.github.watchlink.validation.HealthHostControl
 import io.github.watchlink.wifi.WifiNetworkRecord
-import top.yukonga.miuix.kmp.basic.*
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.darkColorScheme
-import top.yukonga.miuix.kmp.theme.lightColorScheme
-import top.yukonga.miuix.kmp.window.WindowListPopup
 import java.text.DateFormat
 import java.util.Date
 
@@ -97,6 +91,7 @@ internal data class AppUpdateUiState(
 )
 
 internal data class WatchLinkUiState(
+    val interfaceStyle: InterfaceStyle = InterfaceStyle.MIUIX,
     val clockHost: ClockHostControl.Reply? = null,
     val calendarHost: CalendarHostControl.Reply? = null,
     val healthHost: HealthHostControl.Reply? = null,
@@ -426,6 +421,7 @@ internal enum class WatchLinkPage(val title: String) {
     WIFI_SYNC("批量同步 Wi-Fi"),
     DIAGNOSTICS("测试与诊断"),
     GUIDE("使用说明"),
+    APPEARANCE("界面风格"),
 }
 
 @Composable
@@ -496,22 +492,15 @@ internal fun WatchLinkScreen(
     onCancelLiveTest: () -> Unit,
     onShare: () -> Unit,
     onPredictiveBackEnable: (Boolean) -> Unit,
+    onInterfaceStyleChange: (InterfaceStyle) -> Unit,
 ) {
-    MiuixTheme(colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+    InterfaceTheme(state.interfaceStyle) {
         val scroll = rememberLazyListState()
-        val behavior = MiuixScrollBehavior()
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                if (page == WatchLinkPage.HOME) TopAppBar(title = page.title, scrollBehavior = behavior)
-                else SmallTopAppBar(
-                    title = page.title,
-                    navigationIcon = {
-                        IconButton(onClick = onBack) { Icon(Back, "返回") }
-                    },
-                )
-            },
-        ) { insets ->
+        InterfaceScaffold(
+            title = page.title,
+            home = page == WatchLinkPage.HOME,
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Back, "返回") } },
+        ) { insets, scrollModifier ->
             Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets)) {
                 Column(Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize()) {
                     var lastBanner by remember { mutableStateOf<String?>(null) }
@@ -528,12 +517,13 @@ internal fun WatchLinkScreen(
                     }
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth()
-                            .then(if (page == WatchLinkPage.HOME) Modifier.nestedScroll(behavior.nestedScrollConnection) else Modifier),
+                            .then(scrollModifier),
                         state = scroll,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (page) {
+                            WatchLinkPage.APPEARANCE -> appearancePage(state.interfaceStyle, onInterfaceStyleChange)
                             WatchLinkPage.HOME -> homePage(
                                 state = state,
                                 onRefresh = onRefresh,
@@ -667,6 +657,8 @@ private fun LazyListScope.homePage(
     item("more-title") { SectionTitle("更多") }
     item("more") {
         Card(Modifier.fillMaxWidth()) {
+            Menu("界面风格", state.interfaceStyle.title) { openPage(WatchLinkPage.APPEARANCE) }
+            HorizontalDivider()
             SwitchRow(
                 "预测性返回手势",
                 "侧滑返回时实时预览上一页与桌面，关闭则使用经典返回",
@@ -735,7 +727,7 @@ private fun StatusCard(
     }
     val shouldRefreshOnClick = level == SetupLevel.PENDING && (state.checks == null || state.readError)
 
-    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.defaultColors(background, ink)) {
+    Card(modifier = Modifier.fillMaxWidth(), background = background, foreground = ink) {
         Row(
             modifier = Modifier.fillMaxWidth()
                 .clickable(
@@ -925,12 +917,12 @@ private fun LazyListScope.livePage(
                         text = "复活提前震动（秒）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        color = InterfaceColors.onSurface,
                     )
                     Text(
                         text = "当前：${if (leadSec == 0) "复活瞬间（0 秒）" else "提前 $leadSec 秒"}；若大于剩余复活时间则立即提醒一次",
                         fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = InterfaceColors.onSurfaceVariantSummary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -968,7 +960,7 @@ private fun LazyListScope.livePage(
                             Text(
                                 text = err,
                                 fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.error,
+                                color = InterfaceColors.error,
                             )
                         }
                     }
@@ -1117,12 +1109,12 @@ private fun LazyListScope.notificationsPage(
                         text = "同应用防轰炸间隔（秒）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        color = InterfaceColors.onSurface,
                     )
                     Text(
                         text = "当前：$burstThrottleSec 秒；固定窗口内同一应用后续普通通知自动转为静默，不影响来电与强提醒",
                         fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = InterfaceColors.onSurfaceVariantSummary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1160,7 +1152,7 @@ private fun LazyListScope.notificationsPage(
                             Text(
                                 text = err,
                                 fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.error,
+                                color = InterfaceColors.error,
                             )
                         }
                     }
@@ -1250,7 +1242,7 @@ private fun LazyListScope.notificationsPage(
                             text = "添加自定义包名",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
-                            color = MiuixTheme.colorScheme.onSurface,
+                            color = InterfaceColors.onSurface,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1290,7 +1282,7 @@ private fun LazyListScope.notificationsPage(
                                 Text(
                                     text = err,
                                     fontSize = 12.sp,
-                                    color = MiuixTheme.colorScheme.error,
+                                    color = InterfaceColors.error,
                                 )
                             }
                         }
@@ -1390,12 +1382,12 @@ private fun LazyListScope.batteryPage(
                         text = "手机低电量阈值（%）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        color = InterfaceColors.onSurface,
                     )
                     Text(
                         text = "当前：$phoneLowThreshold%；插电或电量回升至 $resetAt% 后重置提醒状态",
                         fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = InterfaceColors.onSurfaceVariantSummary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1433,7 +1425,7 @@ private fun LazyListScope.batteryPage(
                             Text(
                                 text = err,
                                 fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.error,
+                                color = InterfaceColors.error,
                             )
                         }
                     }
@@ -1473,12 +1465,12 @@ private fun LazyListScope.batteryPage(
                         text = "手表低电量阈值（%）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        color = InterfaceColors.onSurface,
                     )
                     Text(
                         text = "当前：$watchLowThreshold%；开始充电或电量回升至 $resetAt% 后重置提醒状态",
                         fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = InterfaceColors.onSurfaceVariantSummary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1516,7 +1508,7 @@ private fun LazyListScope.batteryPage(
                             Text(
                                 text = err,
                                 fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.error,
+                                color = InterfaceColors.error,
                             )
                         }
                     }
@@ -2251,7 +2243,7 @@ private fun UpdateCheckSection(
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(MiuixTheme.colorScheme.surfaceContainerHighest),
+                        .background(InterfaceColors.surfaceContainerHighest),
                 ) {
                     if (fraction > 0f) {
                         Box(
@@ -2259,7 +2251,7 @@ private fun UpdateCheckSection(
                                 .fillMaxHeight()
                                 .fillMaxWidth(fraction)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(MiuixTheme.colorScheme.primary),
+                                .background(InterfaceColors.primary),
                         )
                     }
                 }
@@ -2270,7 +2262,7 @@ private fun UpdateCheckSection(
                 Text(
                     text = notes,
                     fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = InterfaceColors.onSurfaceVariantSummary,
                 )
             }
 
@@ -2278,7 +2270,7 @@ private fun UpdateCheckSection(
                 Text(
                     text = update.errorMessage,
                     fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.error,
+                    color = InterfaceColors.error,
                 )
             }
 
@@ -2746,7 +2738,7 @@ private fun Menu(title: String, summary: String? = null, action: () -> Unit) {
         summary = summary,
         onClick = action,
         endActions = {
-            Icon(Next, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(18.dp))
+            Icon(Next, null, tint = InterfaceColors.onSurfaceVariantSummary, modifier = Modifier.size(18.dp))
         },
     )
 }

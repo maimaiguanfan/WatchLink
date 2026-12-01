@@ -1,6 +1,13 @@
-# Required if/when release minification is enabled for a Modern Xposed module.
+# Modern Xposed API annotations are compile-time only.
 -dontwarn io.github.libxposed.annotation.**
--adaptresourcefilecontents META-INF/xposed/java_init.list
--keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+
+# LSPosed loads this class from META-INF/xposed/java_init.list, outside the
+# application's call graph. Keep its name and framework callbacks unchanged;
+# do not rely on R8 rewriting the Java entry resource.
+-keep public class io.github.watchlink.xposed.WatchLinkModule {
     public <init>();
+    public void onModuleLoaded(...);
+    public void onPackageReady(...);
+    public boolean onHotReloading(...);
+    public void onHotReloaded(...);
 }
