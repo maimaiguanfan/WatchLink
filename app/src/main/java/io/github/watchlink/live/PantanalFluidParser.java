@@ -29,6 +29,8 @@ public final class PantanalFluidParser {
     private static final Set<String> SOURCE_PACKAGE_FIELDS = Set.of(
             "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
 
+    private static final Set<String> IDENTITY_FIELDS = Set.of("serviceId", "service_id", "serviceInstanceId", "instanceId");
+
     private static final class Fields extends LinkedHashMap<String, Object> {
         boolean excludedSource;
         final Set<String> ambiguous = new java.util.HashSet<>();
@@ -37,8 +39,8 @@ public final class PantanalFluidParser {
             if (SOURCE_PACKAGE_FIELDS.contains(key) && value instanceof String pkg && isExcludedPackage(pkg)) {
                 excludedSource = true;
             }
-            if ((SOURCE_PACKAGE_FIELDS.contains(key) || "orderId".equals(key))
-                    && containsKey(key) && !java.util.Objects.equals(get(key), value)) ambiguous.add(key);
+            if ((SOURCE_PACKAGE_FIELDS.contains(key) || ("orderId".equals(key) || IDENTITY_FIELDS.contains(key)))
+                    && containsKey(key) && !java.util.Objects.equals(String.valueOf(get(key)), String.valueOf(value))) ambiguous.add(key);
             return super.putIfAbsent(key, value);
         }
     }
@@ -131,6 +133,8 @@ public final class PantanalFluidParser {
             String paramJson) {
         Fields flat = deliveryLayers(businessDataJson, paramJson, safe(domain) + " " + safe(subDomain), hostPackage);
 
+        flat.putIfAbsent("serviceId", serviceId);
+        flat.putIfAbsent("serviceInstanceId", safe(serviceInstanceId));
         String launchPkg = targetPackage(flat);
         String resolvedPkg = pickDisplayPackage(launchPkg, hostPackage);
         String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
@@ -172,17 +176,19 @@ public final class PantanalFluidParser {
         if (classifyScene(domain + " " + subDomain + " " + hints, resolvedPkg, displayEvidence(flat), flat) == SceneKind.DELIVERY)
             preferShallowDeliveryDisplay(uiDataJson, flat);
         String stableKey;
-        if (nonEmpty(fallbackStableKey)) {
-            stableKey = fallbackStableKey;
-        } else if (serviceId > 0) {
-            String inst = firstNonEmpty(flat, "serviceInstanceId", "instanceId", "orderId");
+        String inst = identifier(flat, "serviceInstanceId", "instanceId");
+        String order = flat.ambiguous.contains("orderId") ? "" : identifier(flat, "orderId");
+        boolean ambiguousInstance = flat.ambiguous.stream().anyMatch(IDENTITY_FIELDS::contains);
+        if (serviceId > 0 && !inst.isEmpty() && !ambiguousInstance) {
             stableKey = buildDecisionStableKey(serviceId, inst, resolvedPkg);
+        } else if (!order.isEmpty() && isConcretePackage(resolvedPkg)) {
+            stableKey = "ums:push:order:" + DeliveryIdentity.digest(resolvedPkg + "\0" + order);
         } else if (cardId > 0) {
-            stableKey = "ums-cid:" + cardId;
-        } else if (cardType > 0) {
-            stableKey = "ums-ctype:" + cardType;
+            stableKey = "ums:push:cid:" + cardId + ":" + DeliveryIdentity.digest(resolvedPkg + "\0" + safe(widgetCode)).substring(0, 16);
         } else if (nonEmpty(widgetCode)) {
-            stableKey = "ums-widget:" + widgetCode.trim();
+            stableKey = "ums:push:widget:" + DeliveryIdentity.digest(resolvedPkg + "\0" + widgetCode.trim());
+        } else if (cardType > 0) {
+            stableKey = "ums:push:type:" + cardType + ":" + DeliveryIdentity.digest(resolvedPkg).substring(0, 16);
         } else {
             return new Capture("", null, false);
         }
@@ -258,6 +264,9 @@ public final class PantanalFluidParser {
             configured = extractFromFields(LiveWindowPayload.SOURCE_DAEMON,
                     "daemon:" + sbnKey.trim(), packageName, "", config);
         }
+        if (configured != null && !"DELIVERY".equals(configured.businessKind())) {
+            return deliveryMetadata(configured, config, originPackage);
+        }
         if (configured != null && "DELIVERY".equals(configured.businessKind())
                 && DeliveryStage.of(configured) >= DeliveryStage.of(DeliveryStage.currentText(title, bigTitle, bigText, shortCriticalText, text, subText))) {
             return deliveryMetadata(configured, config, originPackage);
@@ -312,7 +321,7 @@ public final class PantanalFluidParser {
         }
         String baseKey = "daemon:" + sbnKey.trim();
         if (kind == SceneKind.NAVIGATION) {
-            return navigationPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, cleanTitle, cleanText);
+            return deliveryMetadata(navigationPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, cleanTitle, cleanText), config, originPackage);
         }
         if (kind == SceneKind.GAME_FLASHBACK) {
             return buildGameFlashbackPayload(
@@ -326,19 +335,19 @@ public final class PantanalFluidParser {
                     pct);
         }
         if (kind == SceneKind.FLIGHT) {
-            return buildFlightPayload(
+            return deliveryMetadata(buildFlightPayload(
                     LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName,
-                    Map.of(), cleanTitle, cleanText, pct);
+                    Map.of(), cleanTitle, cleanText, pct), config, originPackage);
         }
         if (kind == SceneKind.TRAIN) {
-            return buildTrainPayload(
+            return deliveryMetadata(buildTrainPayload(
                     LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName,
-                    Map.of(), cleanTitle, cleanText, pct);
+                    Map.of(), cleanTitle, cleanText, pct), config, originPackage);
         }
         if (kind == SceneKind.MOVIE) {
-            return buildMoviePayload(
+            return deliveryMetadata(buildMoviePayload(
                     LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName,
-                    Map.of(), cleanTitle, cleanText);
+                    Map.of(), cleanTitle, cleanText), config, originPackage);
         }
         LiveWindowPayload payload = new LiveWindowPayload(
                 LiveWindowPayload.SOURCE_DAEMON,
@@ -444,10 +453,24 @@ public final class PantanalFluidParser {
     }
 
     private static LiveWindowPayload deliveryMetadata(LiveWindowPayload p, Fields flat, String origin) {
-        if (p == null || !"DELIVERY".equals(p.businessKind())) return p;
+        if (p == null) return null;
+        String task = taskIdentity(flat, p.packageName());
+        p = p.withTaskIdentity(task).withDeliveryIdentity(p.deliveryIdentity(), nonEmpty(origin) ? origin : p.packageName());
+        if (!"DELIVERY".equals(p.businessKind())) return p;
         String order = flat.ambiguous.contains("orderId") ? "" : identifier(flat, "orderId");
         String identity = isConcretePackage(p.packageName()) ? DeliveryIdentity.order(p.packageName(), order) : "";
         return p.withDeliveryIdentity(identity, nonEmpty(origin) ? origin : p.packageName());
+    }
+
+    private static String taskIdentity(Fields fields, String pkg) {
+        if (!isConcretePackage(pkg)) return "";
+        String order = fields.ambiguous.contains("orderId") ? "" : identifier(fields, "orderId");
+        if (!order.isEmpty()) return DeliveryIdentity.digest(pkg + "\0order:" + order);
+        if (fields.ambiguous.stream().anyMatch(IDENTITY_FIELDS::contains)) return "";
+        long service = parseLongField(fields, "serviceId", "service_id");
+        String instance = identifier(fields, "serviceInstanceId", "instanceId");
+        return service > 0 && !instance.isEmpty()
+                ? DeliveryIdentity.digest(pkg + "\0service:" + service + ":" + instance) : "";
     }
 
     private static boolean isExcludedSource(
@@ -902,7 +925,7 @@ public final class PantanalFluidParser {
         if (serviceId > 0) {
             return "ums:" + serviceId + ":" + (inst.isEmpty() ? "default" : inst);
         }
-        return "ums-pkg:" + pkg + ":" + (inst.isEmpty() ? "default" : inst);
+        return "ums:pkg:" + DeliveryIdentity.digest(pkg + "\0" + (inst.isEmpty() ? "default" : inst));
     }
 
     private static String pickDisplayPackage(String launchPkg, String hostPkg) {

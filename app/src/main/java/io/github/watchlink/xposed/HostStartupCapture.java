@@ -27,6 +27,8 @@ final class HostStartupCapture {
     private Method primary, secondary;
     private volatile Object timerView, timerSound, calendarLock;
     private volatile boolean closed;
+    private volatile java.util.function.BooleanSupplier captureEnabled = () -> true;
+    void captureWhen(java.util.function.BooleanSupplier enabled) { captureEnabled = enabled; }
 
     private HostStartupCapture(XposedInterface module, ClassLoader loader) { this.module = module; this.loader = loader; }
     static HostStartupCapture install(XposedInterface module, ClassLoader loader, TargetProfile profile) {
@@ -148,13 +150,19 @@ final class HostStartupCapture {
         if (primary == null || secondary == null) throw new NoSuchMethodException("UMS startup shape");
         Method cardType = id.getMethod("getCardType"), widget = id.getMethod("getWidgetCode");
         observe(primary, "ums.early.push", (owner, args, result, at, elapsed) -> {
-            if (args[0] == null || !(args[1] instanceof byte[] bytes) || bytes.length == 0 || bytes.length > 65_536) return;
+            if (!captureEnabled.getAsBoolean() || args[0] == null || !(args[1] instanceof byte[] bytes) || bytes.length == 0 || bytes.length > 65_536) return;
             int kind = (Integer) cardType.invoke(args[0]);
-            if (kind > 0) emit(Integer.toString(kind), primary, null,
-                    new Object[]{kind, widget.invoke(args[0]), bytes.clone()}, at, elapsed);
+            String code = (String) widget.invoke(args[0]);
+            // Preserve individual startup pushes; type/widget may describe more than one instance.
+            emit("push:" + java.util.UUID.randomUUID(), primary, null,
+                    new Object[]{kind, code, bytes.clone()}, at, elapsed);
         });
         observe(secondary, "ums.early.remove", (owner, args, result, at, elapsed) -> {
-            if (args[0] != null) remove(Integer.toString((Integer) cardType.invoke(args[0])), at, elapsed);
+            if (captureEnabled.getAsBoolean() && args[0] != null) {
+                int kind = (Integer) cardType.invoke(args[0]);
+                String code = (String) widget.invoke(args[0]);
+                emit("remove:" + java.util.UUID.randomUUID(), secondary, null, new Object[]{kind, code}, at, elapsed);
+            }
         });
     }
     private void sleep() throws ReflectiveOperationException {

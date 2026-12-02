@@ -45,14 +45,8 @@ public final class LiveWindowTracker {
                     || LiveWindowPayload.SOURCE_DAEMON.equals(e.payload.source())));
     }
 
-    /** Delivery source correlation is order-scoped in LiveDeliverySources; never veto an entire app. */
-    public synchronized boolean suppressOtherSource(LiveWindowPayload incoming) {
-        if ("DELIVERY".equals(incoming.businessKind())) return false;
-        return LiveWindowPayload.SOURCE_UMS.equals(incoming.source())
-                && !LiveWindowPayload.EVENT_PICK_UP.equals(incoming.eventType())
-                && !isActive(incoming.stableKey())
-                && hasOtherSourceForPackage(incoming.packageName(), incoming.eventType(), incoming.source());
-    }
+    /** Task/source coordinators perform identity-based correlation; app-wide vetoes lose orders. */
+    public synchronized boolean suppressOtherSource(LiveWindowPayload incoming) { return false; }
 
     public synchronized boolean isActive(String stableKey) {
         return stableKey != null && active.containsKey(stableKey);

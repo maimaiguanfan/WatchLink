@@ -23,7 +23,8 @@ public record LiveWindowPayload(
         String pickupIdentity,
         String businessKind,
         String deliveryIdentity,
-        String originPackage) {
+        String originPackage,
+        String taskIdentity) {
 
     public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
             String capsuleTitle, String capsuleContent, String eventType, int progress, int operation) {
@@ -44,19 +45,32 @@ public record LiveWindowPayload(
                 eventType, progress, operation, pickupIdentity, businessKind, "", packageName);
     }
 
+    public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
+            String capsuleTitle, String capsuleContent, String eventType, int progress, int operation,
+            String pickupIdentity, String businessKind, String deliveryIdentity, String originPackage) {
+        this(source, stableKey, packageName, title, text, capsuleTitle, capsuleContent, eventType,
+                progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, "");
+    }
+
+    public LiveWindowPayload withTaskIdentity(String identity) {
+        return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind,
+                deliveryIdentity, originPackage, identity);
+    }
+
     public LiveWindowPayload withDeliveryIdentity(String identity, String origin) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, identity, origin);
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, identity, origin, taskIdentity);
     }
 
     public LiveWindowPayload withPackageName(String pkg) {
         return new LiveWindowPayload(source, stableKey, pkg, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, "", originPackage);
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, "", originPackage, "");
     }
 
     public LiveWindowPayload withBusinessKind(String kind) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, kind, deliveryIdentity, originPackage);
+                capsuleContent, eventType, progress, operation, pickupIdentity, kind, deliveryIdentity, originPackage, taskIdentity);
     }
 
     public static final int OP_CREATE = 0;
@@ -91,6 +105,7 @@ public record LiveWindowPayload(
             pickupIdentity = EVENT_PICK_UP.equals(eventType) && operation != OP_CLOSE
                     ? PickupIdentity.fromText(packageName, title, text, capsuleTitle, capsuleContent) : "";
         }
+        taskIdentity = DeliveryIdentity.valid(taskIdentity) ? taskIdentity : "";
         deliveryIdentity = DeliveryIdentity.valid(deliveryIdentity) ? deliveryIdentity : "";
         originPackage = normalizePackage(originPackage == null ? packageName : originPackage);
         source = normalizeSource(source);
@@ -132,18 +147,18 @@ public record LiveWindowPayload(
     public LiveWindowPayload withOperation(int newOp) {
         return new LiveWindowPayload(
                 source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind, deliveryIdentity, originPackage);
+                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity);
     }
 
     public LiveWindowPayload withStableKey(String newKey) {
         return new LiveWindowPayload(
                 source, newKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage);
+                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity);
     }
 
     public LiveWindowPayload withPickupIdentity(String identity) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind, deliveryIdentity, originPackage);
+                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind, deliveryIdentity, originPackage, taskIdentity);
     }
 
     public int notificationId() {
@@ -157,7 +172,7 @@ public record LiveWindowPayload(
     /** Returns an opaque content fingerprint for deduplication (never contains raw text). */
     public String contentFingerprint() {
         String raw = businessKind + "\n" + packageName + "\n" + eventType + "\n" + title + "\n" + text + "\n"
-                + capsuleTitle + "\n" + capsuleContent + "\n" + progress + "\n" + deliveryIdentity + "\n" + originPackage;
+                + capsuleTitle + "\n" + capsuleContent + "\n" + progress + "\n" + deliveryIdentity + "\n" + originPackage + "\n" + taskIdentity;
         return sha256Hex(raw).substring(0, 24);
     }
 

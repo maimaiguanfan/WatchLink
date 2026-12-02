@@ -22,7 +22,8 @@ public class LiveWindowAdmissionTest {
         var result = PantanalFluidParser.capturePushData(1, 77, "", "game_revive", "", raw, "", "ums:old");
         assertTrue(result.excluded());
         assertNull(result.payload());
-        assertEquals("ums:old", result.stableKey());
+        assertTrue(result.stableKey().startsWith("ums:push:cid:77:"));
+        assertNotEquals("ums:old", result.stableKey());
         var decision = PantanalFluidParser.captureDecisionRow(2, "a", "com.oplus.pantanal.ums", "", "takeout",
                 "{\"packageName\":\"com.heytap.market\"}",
                 "{\"packageName\":\"me.ele\",\"title\":\"骑手已取餐\"}");

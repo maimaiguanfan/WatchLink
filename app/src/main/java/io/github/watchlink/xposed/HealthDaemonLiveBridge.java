@@ -77,6 +77,7 @@ final class HealthDaemonLiveBridge {
     private Method isPromotedMethod;
     private Method shortCriticalMethod;
     private volatile WeakReference<NotificationListenerService> listenerRef;
+    private HealthListenerDiscovery listenerDiscovery;
     private volatile long lastDndMuteLogElapsedMs;
     private volatile boolean watchSupported = true;
     private volatile boolean active;
@@ -114,6 +115,7 @@ final class HealthDaemonLiveBridge {
             try {
                 Method onConnected = listenerCls.getDeclaredMethod("onListenerConnected");
                 handles.add(buildHook(onConnected, "health.daemon.live.connected").intercept(chain -> {
+                    Object result = chain.proceed();
                     captureListener(chain.getThisObject());
                     if (active) {
                         try { worker.execute(() -> {
@@ -123,9 +125,29 @@ final class HealthDaemonLiveBridge {
                         HealthWechatTakeover.Capture capture = wechatCapture;
                         if (capture != null) capture.hello();
                     }
-                    return chain.proceed();
+                    return result;
                 }));
             } catch (NoSuchMethodException ignored) {}
+
+            // Exact public declarations verified in Health 17.0.10.330 classes.dex.
+            if (listenerCls.getClassLoader() != loader) throw new ClassNotFoundException("Listener defining loader");
+            Method onBind = listenerCls.getDeclaredMethod("onBind", Intent.class);
+            if (onBind.getReturnType() != android.os.IBinder.class) throw new NoSuchMethodException("Listener onBind shape");
+            handles.add(buildHook(onBind, "health.daemon.live.bind").intercept(chain -> {
+                Object result = chain.proceed();
+                captureListener(chain.getThisObject());
+                return result;
+            }));
+            Method onDestroy = listenerCls.getDeclaredMethod("onDestroy");
+            handles.add(buildHook(onDestroy, "health.daemon.live.destroy").intercept(chain -> {
+                try { return chain.proceed(); }
+                finally {
+                    var ref = listenerRef;
+                    if (ref != null && ref.get() == chain.getThisObject()) listenerRef = null;
+                }
+            }));
+            listenerDiscovery = new HealthListenerDiscovery(app,
+                    () -> active && currentListener() == null);
 
             handles.add(buildHook(onPosted, "health.daemon.live.posted").intercept(chain -> {
                 if (Boolean.TRUE.equals(resumingWechat.get())) return chain.proceed();
@@ -233,6 +255,7 @@ final class HealthDaemonLiveBridge {
             }
 
             handles.add(buildHook(onRemoved, "health.daemon.live.removed").intercept(chain -> {
+                captureListener(chain.getThisObject());
                 if (active) {
                     Object arg = chain.getArg(0);
                     if (arg instanceof StatusBarNotification sbn) {
@@ -260,6 +283,8 @@ final class HealthDaemonLiveBridge {
             try { wechatCapture.install(); }
             catch (RuntimeException err) { ProbeLog.failure("WECHAT_CAPTURE_UNAVAILABLE", err); }
             active = true;
+            listenerDiscovery.request();
+            LiveRefreshWire.ready(app);
             ProbeLog.info("DAEMON_LIVE_READY source=DAEMON");
         } catch (Throwable err) {
             ProbeLog.failure("DAEMON_LIVE_READY", err);
@@ -290,6 +315,7 @@ final class HealthDaemonLiveBridge {
         if (wechatCapture != null) { wechatCapture.close(); wechatCapture = null; }
         activeKeys.clear();
         activeGameKeys.clear();
+        if (listenerDiscovery != null) listenerDiscovery.close();
         listenerRef = null;
         if (modeObserver != null) {
             try { modeObserver.close(); } catch (RuntimeException ignored) {}
@@ -381,11 +407,17 @@ final class HealthDaemonLiveBridge {
         }
     }
 
+    private NotificationListenerService currentListener() {
+        WeakReference<NotificationListenerService> ref = listenerRef;
+        return ref == null ? null : ref.get();
+    }
+
     private void captureListener(Object self) {
         if (!(self instanceof NotificationListenerService nls)) return;
         WeakReference<NotificationListenerService> existing = listenerRef;
         if (existing == null || existing.get() != nls) {
             listenerRef = new WeakReference<>(nls);
+            if (listenerDiscovery != null) listenerDiscovery.captured();
             try { worker.execute(() -> { if (active) LiveRefreshWire.ready(app); }); }
             catch (RuntimeException ignored) {}
         }
@@ -397,8 +429,12 @@ final class HealthDaemonLiveBridge {
         Set<String> retained = new HashSet<>();
         boolean complete = false;
         try {
-            NotificationListenerService listener = listenerRef == null ? null : listenerRef.get();
-            if (listener == null || settings == null || !settings.isLiveWindowEnabled()) return;
+            NotificationListenerService listener = currentListener();
+            if (listener == null) {
+                if (listenerDiscovery != null) listenerDiscovery.request();
+                return;
+            }
+            if (settings == null || !settings.isLiveWindowEnabled()) return;
             StatusBarNotification[] current = listener.getActiveNotifications();
             if (current == null) return;
             complete = current.length <= 512;
@@ -418,7 +454,7 @@ final class HealthDaemonLiveBridge {
                     retained.add(p.stableKey());
                     continue;
                 }
-                if (payloads.size() >= LiveRefreshWire.MAX_ITEMS) { complete = false; break; }
+                if (payloads.size() >= 128) { complete = false; break; }
                 payloads.add(p);
                 if (activeKeys.size() < MAX_TRACKED_KEYS) activeKeys.add(sbn.getKey());
             }
