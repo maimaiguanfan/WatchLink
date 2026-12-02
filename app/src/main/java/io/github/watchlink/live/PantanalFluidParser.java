@@ -31,11 +31,14 @@ public final class PantanalFluidParser {
 
     private static final class Fields extends LinkedHashMap<String, Object> {
         boolean excludedSource;
+        final Set<String> ambiguous = new java.util.HashSet<>();
         @Override public Object putIfAbsent(String key, Object value) {
             // Record every source occurrence before flattening discards duplicate field names.
             if (SOURCE_PACKAGE_FIELDS.contains(key) && value instanceof String pkg && isExcludedPackage(pkg)) {
                 excludedSource = true;
             }
+            if ((SOURCE_PACKAGE_FIELDS.contains(key) || "orderId".equals(key))
+                    && containsKey(key) && !java.util.Objects.equals(get(key), value)) ambiguous.add(key);
             return super.putIfAbsent(key, value);
         }
     }
@@ -126,19 +129,17 @@ public final class PantanalFluidParser {
             String subDomain,
             String businessDataJson,
             String paramJson) {
-        Fields flat = new Fields();
-        flattenJson(paramJson, flat, 0);
-        flattenJson(businessDataJson, flat, 0);
+        Fields flat = deliveryLayers(businessDataJson, paramJson, safe(domain) + " " + safe(subDomain), hostPackage);
 
-        String launchPkg = firstNonEmpty(flat, "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
+        String launchPkg = targetPackage(flat);
         String resolvedPkg = pickDisplayPackage(launchPkg, hostPackage);
         String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
         String scene = safe(domain) + " " + safe(subDomain);
         boolean excluded = flat.excludedSource
                 || isExcludedSource(serviceId, hostPackage, launchPkg, subDomain, domain, "", flat)
                 || isLocalProgress(scene, displayEvidence(flat));
-        return new Capture(stableKey, excluded ? null : extractFromFields(
-                LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg, scene, flat), excluded);
+        return new Capture(stableKey, excluded ? null : deliveryMetadata(extractFromFields(
+                LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg, scene, flat), flat, hostPackage), excluded);
     }
 
     /** Parses a decoded UIDataClientProto / UIDataProto JSON payload from UMS strategy push. */
@@ -162,12 +163,14 @@ public final class PantanalFluidParser {
 
         long serviceId = parseLongField(flat, "serviceId", "service_id");
         String hostPkg = firstNonEmpty(flat, "hostPackage", "host_package", "packageName", "pkgName");
-        String launchPkg = firstNonEmpty(flat, "launchPackage", "targetPackage", "appPackage");
+        String launchPkg = targetPackage(flat);
         String domain = firstNonEmpty(flat, "domain");
         String subDomain = firstNonEmpty(flat, "subDomain", "sub_domain");
         String hints = safe(widgetCode) + " " + safe(layoutName) + " " + safe(cardName);
 
         String resolvedPkg = pickDisplayPackage(launchPkg, nonEmpty(hostPkg) ? hostPkg : fallbackPackage);
+        if (classifyScene(domain + " " + subDomain + " " + hints, resolvedPkg, displayEvidence(flat), flat) == SceneKind.DELIVERY)
+            preferShallowDeliveryDisplay(uiDataJson, flat);
         String stableKey;
         if (nonEmpty(fallbackStableKey)) {
             stableKey = fallbackStableKey;
@@ -186,9 +189,10 @@ public final class PantanalFluidParser {
         boolean excluded = flat.excludedSource || isExcludedPackage(fallbackPackage)
                 || isExcludedSource(serviceId, hostPkg, launchPkg, subDomain, domain, hints, flat)
                 || isLocalProgress(domain + " " + subDomain + " " + hints, displayEvidence(flat));
-        return new Capture(stableKey, excluded ? null : extractFromFields(
+        return new Capture(stableKey, excluded ? null : deliveryMetadata(extractFromFields(
                 LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg,
-                domain + " " + subDomain + " " + safe(layoutName) + " " + safe(cardName), flat), excluded);
+                domain + " " + subDomain + " " + safe(layoutName) + " " + safe(cardName), flat), flat,
+                nonEmpty(hostPkg) ? hostPkg : fallbackPackage), excluded);
     }
 
     /** Parses an Android 16/17 promoted live notification captured in Health :DaemonService (Channel A). */
@@ -241,6 +245,29 @@ public final class PantanalFluidParser {
             return null;
         }
 
+        String originPackage = packageName;
+        Fields config = new Fields();
+        if (hasOplusLive) flattenJson(oplusLiveAlertConfig, config, 0);
+        String target = targetPackage(config);
+        packageName = pickDisplayPackage(target, packageName);
+        if (config.excludedSource || isExcludedPackage(packageName)) return null;
+        LiveWindowPayload configured = extractFromFields(LiveWindowPayload.SOURCE_DAEMON,
+                "daemon:" + sbnKey.trim(), packageName, "", config);
+        if (configured != null && "DELIVERY".equals(configured.businessKind())) {
+            preferShallowDeliveryDisplay(oplusLiveAlertConfig, config);
+            configured = extractFromFields(LiveWindowPayload.SOURCE_DAEMON,
+                    "daemon:" + sbnKey.trim(), packageName, "", config);
+        }
+        if (configured != null && "DELIVERY".equals(configured.businessKind())
+                && DeliveryStage.of(configured) >= DeliveryStage.of(DeliveryStage.currentText(title, bigTitle, bigText, shortCriticalText, text, subText))) {
+            return deliveryMetadata(configured, config, originPackage);
+        }
+
+        if (!originPackage.equals(packageName)) {
+            if (safe(title).equals(appLabel)) title = "";
+            if (safe(bigTitle).equals(appLabel)) bigTitle = "";
+            appLabel = ""; // The producer's label is not the business application's label.
+        }
         String cleanTitle = firstNonEmptyStr(title, bigTitle, appLabel);
         String cleanText = firstNonEmptyStr(text, bigText, subText, shortCriticalText);
         if (cleanTitle.isEmpty() && cleanText.isEmpty()) return null;
@@ -265,6 +292,20 @@ public final class PantanalFluidParser {
         String evidence = String.join(" ", firstNonEmptyStr(title, bigTitle), safe(text), safe(bigText), safe(subText), safe(shortCriticalText));
         SceneKind kind = classifyScene("", packageName, evidence, Map.of());
         if (kind == null) return null;
+        if (kind == SceneKind.DELIVERY) {
+            cleanText = DeliveryStage.currentText(bigText, shortCriticalText, text, subText);
+            if (cleanText.isEmpty()) cleanText = cleanTitle;
+            if (DeliveryStage.of(cleanTitle) > 0 && DeliveryStage.of(cleanText) > DeliveryStage.of(cleanTitle))
+                cleanTitle = cleanText;
+            if (DeliveryStage.of(cleanText) > 0 && DeliveryStage.of(cleanText) < DeliveryStage.of(cleanTitle))
+                cleanText = cleanTitle;
+            if (!originPackage.equals(packageName) || !nonEmpty(shortCriticalText)
+                    || (DeliveryStage.of(shortCriticalText) > 0
+                        && DeliveryStage.of(shortCriticalText) < DeliveryStage.of(cleanText))) {
+                capsuleTitle = cleanTitle;
+                capsuleContent = cleanText;
+            }
+        }
         if (kind != SceneKind.GAME_FLASHBACK && !(kind == SceneKind.NAVIGATION && ongoing
                 && NavigationText.isMapPackage(packageName)) && !promotedOngoing && !isProgressStyle && !hasOplusLive) {
             return null;
@@ -310,7 +351,103 @@ public final class PantanalFluidParser {
                 toSmartEdgeEvent(kind),
                 pct,
                 LiveWindowPayload.OP_CREATE);
-        return payload.isValidForOpenOrUpdate() ? payload : null;
+        return payload.isValidForOpenOrUpdate() ? deliveryMetadata(payload, config, originPackage) : null;
+    }
+
+    private static final Set<String> DELIVERY_DISPLAY_FIELDS = Set.of(
+            "fluidTitle", "fluidContent", "capsuleTitle", "capsuleContent", "capsuleTextLeft", "capsuleTextRight",
+            "mainContent", "subContent", "capsuleContent1", "capsuleContent2", "bigCardTitle", "smallCardTitle",
+            "cardTitle", "mainTitle", "bigCardDescription", "smallCardDescription", "cardDescription", "subTitle",
+            "title", "text", "content", "statusText", "desc", "description", "primaryText", "secondaryText", "currentProgress", "totalProgress",
+            "progress", "progressCount", "bigCardProgress", "bigCardProgressMax", "smallCardProgress", "smallCardProgressMax");
+
+    private static Fields deliveryLayers(String business, String param, String scene, String host) {
+        Fields current = new Fields(); flattenJson(business, current, 0);
+        Fields fallback = new Fields(); flattenJson(param, fallback, 0);
+        // Other business adapters keep their existing template/fallback semantics.
+        if (classifyScene(scene, host, displayEvidence(current), current) != SceneKind.DELIVERY
+                && classifyScene(scene, host, displayEvidence(fallback), fallback) != SceneKind.DELIVERY) {
+            flattenJson(business, fallback, 0);
+            return fallback;
+        }
+        preferShallowDeliveryDisplay(business, current);
+        preferShallowDeliveryDisplay(param, fallback);
+        boolean hasCurrentDisplay = DELIVERY_DISPLAY_FIELDS.stream().anyMatch(k ->
+                current.get(k) instanceof String value && !value.isBlank());
+        // Preserve one current presentation schema. A stale fluidTitle must not outrank a new mainContent.
+        for (var item : fallback.entrySet()) {
+            if (current.containsKey(item.getKey()) || (hasCurrentDisplay && DELIVERY_DISPLAY_FIELDS.contains(item.getKey()))) continue;
+            current.putIfAbsent(item.getKey(), item.getValue());
+            if (fallback.ambiguous.contains(item.getKey())) current.ambiguous.add(item.getKey());
+        }
+        current.excludedSource |= fallback.excludedSource;
+        return current;
+    }
+
+    /** Prefer one shallow presentation object to a mixture of current and nested historical schemas. */
+    private static void preferShallowDeliveryDisplay(String json, Fields flat) {
+        if (json == null || json.isBlank()) return;
+        Map<String, Object> display = deliveryDisplayObject(SimpleJson.parse(json), 0);
+        if (display == null) return;
+        for (String key : DELIVERY_DISPLAY_FIELDS) flat.remove(key);
+        flat.putAll(display);
+    }
+
+    private static Map<String, Object> deliveryDisplayObject(Object node, int depth) {
+        if (depth > 5 || node == null) return null;
+        if (node instanceof String text && looksLikeJsonContainer(text.trim()))
+            return deliveryDisplayObject(SimpleJson.parse(text), depth + 1);
+        Map<String, Object> selected = null;
+        Iterable<?> children;
+        if (node instanceof Map<?, ?> map) {
+            Map<String, Object> display = new LinkedHashMap<>();
+            boolean hasText = false;
+            for (var item : map.entrySet()) {
+                if (!(item.getKey() instanceof String key) || !DELIVERY_DISPLAY_FIELDS.contains(key)) continue;
+                Object value = item.getValue();
+                if (value instanceof String text && !text.isBlank() && !looksLikeJsonContainer(text.trim())) {
+                    display.put(key, text); hasText = true;
+                } else if (value instanceof Number || value instanceof Boolean) display.put(key, value);
+            }
+            if (hasText) return display;
+            children = map.values();
+        } else if (node instanceof List<?> list) children = list.subList(0, Math.min(8, list.size()));
+        else return null;
+        for (Object child : children) {
+            Map<String, Object> candidate = deliveryDisplayObject(child, depth + 1);
+            if (candidate == null) continue;
+            // Do not guess which sibling is current when neither has explicit precedence.
+            if (selected != null && !selected.equals(candidate)) return null;
+            selected = candidate;
+        }
+        return selected;
+    }
+
+    private static String targetPackage(Fields flat) {
+        String chosen = "";
+        for (String key : List.of("launchPackage", "targetPackage", "appPackage")) {
+            if (flat.ambiguous.contains(key)) return "";
+            String value = firstNonEmpty(flat, key);
+            if (!isConcretePackage(value)) continue;
+            if (!chosen.isEmpty() && !chosen.equals(value)) return "";
+            chosen = value;
+        }
+        if (!chosen.isEmpty()) return chosen;
+        for (String key : List.of("pkgName", "packageName")) {
+            if (flat.ambiguous.contains(key)) return "";
+            String value = firstNonEmpty(flat, key);
+            if (!isConcretePackage(value)) continue;
+            if (!chosen.isEmpty() && !chosen.equals(value)) return "";
+            chosen = value;
+        }
+        return chosen;
+    }
+
+    private static LiveWindowPayload deliveryMetadata(LiveWindowPayload p, Fields flat, String origin) {
+        if (p == null || !"DELIVERY".equals(p.businessKind())) return p;
+        String order = flat.ambiguous.contains("orderId") ? "" : identifier(flat, "orderId");
+        String identity = isConcretePackage(p.packageName()) ? DeliveryIdentity.order(p.packageName(), order) : "";
+        return p.withDeliveryIdentity(identity, nonEmpty(origin) ? origin : p.packageName());
     }
 
     private static boolean isExcludedSource(
@@ -869,6 +1006,13 @@ public final class PantanalFluidParser {
     private static void flattenObject(Object node, Map<String, Object> out, int depth) {
         if (node == null || depth > 5) return;
         if (node instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) continue;
+                Object value = entry.getValue();
+                if (value instanceof String text && !text.isBlank() && !looksLikeJsonContainer(text.trim()))
+                    out.putIfAbsent(key, text.trim());
+                else if (value instanceof Number || value instanceof Boolean) out.putIfAbsent(key, value);
+            }
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (!(entry.getKey() instanceof String key)) continue;
                 Object val = entry.getValue();

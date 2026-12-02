@@ -24,12 +24,8 @@ public class DeliveryUpdateTest {
         tracker.onUpsert(notification(), 0);
         var first = fluid("order-a", 17);
         assertFalse(tracker.suppressOtherSource(first));
-        var retired = tracker.retireDeliveryFallback(first);
-        assertEquals(1, retired.size());
-        assertEquals(notification().stableKey(), retired.get(0).stableKey());
-        assertEquals(LiveWindowPayload.OP_CLOSE, retired.get(0).operation());
         assertNotNull(tracker.onUpsert(first, 60_000));
-        assertTrue(tracker.suppressOtherSource(notification()));
+        assertFalse(tracker.suppressOtherSource(notification()));
         assertFalse(tracker.suppressOtherSource(fluid("order-a", 16)));
         var update = tracker.onUpsert(fluid("order-a", 16), 120_000);
         assertEquals(LiveWindowPayload.OP_UPDATE, update.operation());
@@ -37,12 +33,12 @@ public class DeliveryUpdateTest {
         assertEquals("16分钟", update.capsuleContent());
         assertFalse(tracker.suppressOtherSource(fluid("order-b", 25)));
         assertNotNull(tracker.onUpsert(fluid("order-b", 25), 121_000));
-        assertNull(tracker.onRemove(notification().stableKey()));
+        assertNotNull(tracker.onRemove(notification().stableKey()));
         assertTrue(tracker.isActive(first.stableKey()));
         tracker.onRemove(first.stableKey());
-        assertTrue(tracker.suppressOtherSource(notification())); // second UMS order still active
+        assertFalse(tracker.suppressOtherSource(notification())); // no app-wide veto across orders
         tracker.onRemove(fluid("order-b", 25).stableKey());
-        assertFalse(tracker.suppressOtherSource(notification())); // fresh fallback can resume
+        assertFalse(tracker.suppressOtherSource(notification()));
     }
 
     @Test public void oneMinuteChangeFlushesWithoutReachingTwoMinuteThresholdOrAnotherEvent() {
@@ -94,7 +90,8 @@ public class DeliveryUpdateTest {
         tracker.onUpsert(notification(), 0);
         tracker.onUpsert(other, 0);
         tracker.onUpsert(pickup, 0);
-        assertEquals(1, tracker.retireDeliveryFallback(fluid("order", 17)).size());
+        assertFalse(tracker.suppressOtherSource(fluid("order", 17)));
+        assertTrue(tracker.isActive(notification().stableKey()));
         assertTrue(tracker.isActive(other.stableKey()));
         assertTrue(tracker.isActive(pickup.stableKey()));
         tracker.onUpsert(fluid("order", 17), 1);

@@ -45,39 +45,13 @@ public final class LiveWindowTracker {
                     || LiveWindowPayload.SOURCE_DAEMON.equals(e.payload.source())));
     }
 
-    /** UMS is the preferred delivery presentation; notification capture is an app-level fallback.
-     * This selects a source, never merges different order keys or copies one order's data to another.
-     */
+    /** Delivery source correlation is order-scoped in LiveDeliverySources; never veto an entire app. */
     public synchronized boolean suppressOtherSource(LiveWindowPayload incoming) {
-        if ("DELIVERY".equals(incoming.businessKind())) {
-            return deliverySource(incoming, LiveWindowPayload.SOURCE_DAEMON)
-                    && active.values().stream().anyMatch(e -> deliverySource(e.payload, LiveWindowPayload.SOURCE_UMS)
-                        && e.payload.packageName().equals(incoming.packageName()));
-        }
+        if ("DELIVERY".equals(incoming.businessKind())) return false;
         return LiveWindowPayload.SOURCE_UMS.equals(incoming.source())
                 && !LiveWindowPayload.EVENT_PICK_UP.equals(incoming.eventType())
                 && !isActive(incoming.stableKey())
                 && hasOtherSourceForPackage(incoming.packageName(), incoming.eventType(), incoming.source());
-    }
-
-    /** Retire notification fallback IDs before publishing current Fluid Cloud orders. */
-    public synchronized List<LiveWindowPayload> retireDeliveryFallback(LiveWindowPayload incoming) {
-        if (!deliverySource(incoming, LiveWindowPayload.SOURCE_UMS)
-                || !incoming.isValidForOpenOrUpdate() || incoming.operation() == LiveWindowPayload.OP_CLOSE) return List.of();
-        List<LiveWindowPayload> closures = new ArrayList<>();
-        active.values().removeIf(e -> {
-            if (!deliverySource(e.payload, LiveWindowPayload.SOURCE_DAEMON)
-                    || !e.payload.packageName().equals(incoming.packageName())) return false;
-            closures.add(e.payload.withOperation(LiveWindowPayload.OP_CLOSE));
-            return true;
-        });
-        return closures;
-    }
-
-    private static boolean deliverySource(LiveWindowPayload p, String source) {
-        return "DELIVERY".equals(p.businessKind()) && source.equals(p.source())
-                && !LiveWindowPayload.DEFAULT_PACKAGE.equals(p.packageName())
-                && !"com.tencent.mm".equals(p.packageName());
     }
 
     public synchronized boolean isActive(String stableKey) {

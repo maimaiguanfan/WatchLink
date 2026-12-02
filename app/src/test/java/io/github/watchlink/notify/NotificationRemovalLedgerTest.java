@@ -43,13 +43,60 @@ public class NotificationRemovalLedgerTest {
         other.source("A", 1, 100, false, 2); other.source("A", 1, 100, true, 3);
         assertTrue(other.canDelete(a, "watch:1", 3));
     }
-    @Test public void nativeDeletionDeduplicatesFallbackWithoutTouchingOtherKeys() {
+    @Test public void boundedFallbackKeepsOtherKeysIndependent() {
         var ledger = connected(); var a = id("A", 100, 3); var b = id("B", 100, 3);
         ledger.submitted(a, "watch:1", 1); ledger.submitted(b, "watch:1", 1);
-        ledger.deleted(a, "watch:1"); ledger.source("A", 1, 100, true, 2);
-        assertFalse(ledger.canDelete(a, "watch:1", 2));
-        ledger.source("B", 1, 100, true, 2);
-        assertTrue(ledger.canDelete(b, "watch:1", 2));
+        ledger.source("A", 1, 100, true, 2); ledger.source("B", 1, 100, true, 2);
+        assertTrue(ledger.beginAttempt(a, 100, "watch:1", 3));
+        assertTrue(ledger.beginAttempt(a, 100, "watch:1", 4));
+        assertFalse(ledger.beginAttempt(a, 100, "watch:1", 5));
+        assertTrue(ledger.beginAttempt(b, 100, "watch:1", 5));
+    }
+    @Test public void filteredPhoneUpdatePreservesEarlierWatchDelivery() {
+        var ledger = connected(); var sent = id("A", 100, 3);
+        ledger.submitted(sent, "watch:1", 1);
+        ledger.source("A", 1, 101, false, 2); // metadata/summary update filtered by native forwarding
+        assertFalse(ledger.canDelete(sent, 100, "watch:1", 3));
+        assertTrue(ledger.pending("A", 101, "watch:1", 3).isEmpty());
+        ledger.source("A", 1, 101, true, 4);
+        assertEquals(java.util.List.of(sent), ledger.pending("A", 101, "watch:1", 4));
+        assertTrue(ledger.canDelete(sent, 101, "watch:1", 4));
+        assertFalse(ledger.canDelete(sent, 100, "watch:1", 4));
+    }
+    @Test public void removedSnapshotCanBeNewerThanLastPostedCallback() {
+        var ledger = connected(); var sent = id("A", 100, 3);
+        ledger.submitted(sent, "watch:1", 1);
+        ledger.source("A", 1, 102, true, 2);
+        assertTrue(ledger.canDelete(sent, 102, "watch:1", 2));
+    }
+    @Test public void olderInFlightDeliveryAfterFilteredUpdateIsRetained() {
+        var ledger = connected(); var old = id("A", 100, 3);
+        ledger.source("A", 1, 101, false, 1);
+        ledger.source("A", 1, 101, true, 2);
+        ledger.submitted(old, "watch:1", 3);
+        assertTrue(ledger.canDelete(old, 101, "watch:1", 3));
+    }
+    @Test public void updateDuringRetryCancelsOldRequestAndNewRemovalGetsOwnBudget() {
+        var ledger = connected(); var old = id("A", 100, 3);
+        ledger.submitted(old, "watch:1", 1); ledger.source("A", 1, 100, true, 2);
+        assertTrue(ledger.beginAttempt(old, 100, "watch:1", 2));
+        ledger.source("A", 1, 101, false, 3);
+        assertFalse(ledger.beginAttempt(old, 100, "watch:1", 4));
+        assertFalse(ledger.canDelete(old, 100, "watch:1", 4));
+        ledger.source("A", 1, 101, true, 5);
+        assertTrue(ledger.beginAttempt(old, 101, "watch:1", 5));
+        assertTrue(ledger.beginAttempt(old, 101, "watch:1", 6));
+        assertFalse(ledger.beginAttempt(old, 101, "watch:1", 7));
+    }
+    @Test public void delegatedPushUsesCapturedWirePackageAndOpaqueAndroidKey() {
+        var ledger = connected();
+        // A proxy's package need not equal the application shown on the phone; never infer one from the other.
+        var sent = new Identity("0|push.proxy|1|opaque|42", "com.alibaba.android.rimet", 1, 100, 127, "vendor", "msg");
+        ledger.submitted(sent, "watch:1", 1);
+        ledger.source(sent.key(), 1, 101, true, 2);
+        assertTrue(ledger.canDelete(sent, 101, "watch:1", 2));
+        assertNull(ledger.nativeIdentity(sent.key(), "push.proxy", 1, 127, "watch:1"));
+        assertEquals(sent, ledger.nativeIdentity(sent.key(), sent.pkg(), 1, 127, "watch:1"));
     }
     @Test public void sameKeyUpdateInvalidatesOldDeleteAndOldSubmission() {
         var ledger = connected(); var old = id("A", 100, 3); var next = id("A", 101, 3);
@@ -84,14 +131,17 @@ public class NotificationRemovalLedgerTest {
         assertNull(ledger.nativeIdentity("A", "app", 2, 3, "watch:1"));
         assertNull(ledger.nativeIdentity("A", "app", 1, 127, "watch:1"));
         assertFalse(ledger.canDelete(a, "other:1", 2));
-        ledger.deleted(a, "other:1");
+        assertFalse(ledger.beginAttempt(a, 100, "other:1", 2));
         assertTrue(ledger.canDelete(a, "watch:1", 2));
     }
-    @Test public void successfulDeletionClearsOnlyItsRoute() {
+    @Test public void retryBudgetIsPerRoute() {
         var ledger = connected(); var a = id("A", 100, 3); var b = id("A", 100, 127);
         ledger.submitted(a, "watch:1", 1); ledger.submitted(b, "watch:1", 1);
-        ledger.source("A", 1, 100, true, 2); ledger.deleted(a, "watch:1");
-        assertEquals(java.util.List.of(b), ledger.pending("A", 100, "watch:1", 3));
+        ledger.source("A", 1, 100, true, 2);
+        assertTrue(ledger.beginAttempt(a, 100, "watch:1", 2));
+        assertTrue(ledger.beginAttempt(a, 100, "watch:1", 3));
+        assertFalse(ledger.beginAttempt(a, 100, "watch:1", 4));
+        assertTrue(ledger.beginAttempt(b, 100, "watch:1", 4));
     }
     @Test public void disabledOrHotReloadedStateCannotBeReused() {
         var ledger = connected(); var a = id("A", 100, 3);

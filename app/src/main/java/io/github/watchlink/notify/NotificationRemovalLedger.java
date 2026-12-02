@@ -15,11 +15,12 @@ public final class NotificationRemovalLedger {
         @Override public String toString() { return "NotificationIdentity"; }
     }
     private static final class State {
-        final long postTime;
+        long postTime;
         final int id;
         boolean removed;
         long touched;
         final Map<Integer, Identity> submitted = new LinkedHashMap<>();
+        final Map<Integer, Integer> attempts = new LinkedHashMap<>();
         State(int id, long postTime, long now) { this.id = id; this.postTime = postTime; touched = now; }
     }
     private final Map<String, State> states = new LinkedHashMap<>();
@@ -29,17 +30,22 @@ public final class NotificationRemovalLedger {
     public synchronized void target(String next) {
         if (!java.util.Objects.equals(target, next)) {
             target = next;
-            for (State state : states.values()) state.submitted.clear();
+            for (State state : states.values()) { state.submitted.clear(); state.attempts.clear(); }
         }
     }
     private State state(String key, int id, long postTime, long now) {
         states.entrySet().removeIf(e -> now - e.getValue().touched >= TTL);
         if (key == null || key.isEmpty() || key.length() > 1024 || postTime <= 0) return null;
         State old = states.get(key);
-        if (old != null && (old.postTime > postTime || (old.postTime == postTime && old.id != id))) return null;
-        if (old == null || old.postTime < postTime) {
+        if (old != null && (old.postTime > postTime || old.id != id)) return null;
+        if (old == null) {
             old = new State(id, postTime, now);
             states.put(key, old);
+        } else if (old.postTime < postTime) {
+            // A phone-only update is not proof that the old notification disappeared on the watch.
+            old.postTime = postTime;
+            old.removed = false;
+            old.attempts.clear();
         }
         old.touched = now;
         while (states.size() > LIMIT) states.remove(states.keySet().iterator().next());
@@ -58,8 +64,17 @@ public final class NotificationRemovalLedger {
     }
     public synchronized void submitted(Identity identity, String device, long now) {
         if (device == null || !device.equals(target)) return;
-        State state = state(identity.key(), identity.id(), identity.postTime(), now);
-        if (state != null && state.submitted.size() < 4) state.submitted.put(identity.type(), identity);
+        State current = states.get(identity.key());
+        // An older send can finish after a newer, filtered source update. Keep that real delivery.
+        long sourceTime = current == null ? identity.postTime() : Math.max(current.postTime, identity.postTime());
+        State state = state(identity.key(), identity.id(), sourceTime, now);
+        if (state == null) return;
+        Identity previous = state.submitted.get(identity.type());
+        if (previous != null && previous.postTime() > identity.postTime()) return;
+        if (previous != null || state.submitted.size() < 4) {
+            state.submitted.put(identity.type(), identity);
+            if (!identity.equals(previous)) state.attempts.remove(identity.type());
+        }
     }
     public synchronized List<Identity> pending(String key, long postTime, String device, long now) {
         if (device == null || !device.equals(target)) return List.of();
@@ -74,12 +89,23 @@ public final class NotificationRemovalLedger {
         return identity != null && identity.id() == id && identity.pkg().equals(pkg) ? identity : null;
     }
     public synchronized boolean canDelete(Identity identity, String device, long now) {
-        return pending(identity.key(), identity.postTime(), device, now).contains(identity);
+        return canDelete(identity, identity.postTime(), device, now);
     }
-    public synchronized void deleted(Identity identity, String device) {
-        if (device == null || !device.equals(target)) return;
+    public synchronized boolean canDelete(Identity identity, long sourceGeneration, String device, long now) {
+        return pending(identity.key(), sourceGeneration, device, now).contains(identity);
+    }
+    public synchronized long removedGeneration(String key) {
+        State state = states.get(key);
+        return state != null && state.removed ? state.postTime : 0;
+    }
+    /** At most two precise submissions per source generation and route, including failures. */
+    public synchronized boolean beginAttempt(Identity identity, long sourceGeneration, String device, long now) {
+        if (!canDelete(identity, sourceGeneration, device, now)) return false;
         State state = states.get(identity.key());
-        if (state != null && identity.equals(state.submitted.get(identity.type()))) state.submitted.remove(identity.type());
+        int count = state.attempts.getOrDefault(identity.type(), 0);
+        if (count >= 2) return false;
+        state.attempts.put(identity.type(), count + 1);
+        return true;
     }
     public synchronized void clear() { states.clear(); target = null; }
     public synchronized int size() { return states.size(); }

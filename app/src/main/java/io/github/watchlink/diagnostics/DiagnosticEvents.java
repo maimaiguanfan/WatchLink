@@ -15,7 +15,7 @@ final class DiagnosticEvents {
     }
 
     private static final Set<String> EVENTS = words(
-            "HEALTH_NOTIFY_REMOVAL_READY HEALTH_NOTIFY_REMOVAL_UNAVAILABLE HEALTH_NOTIFY_REMOVAL_SUBMITTED HEALTH_NOTIFY_REMOVAL_FAILED "
+            "HEALTH_NOTIFY_REMOVAL_NATIVE_SUBMITTED HEALTH_NOTIFY_REMOVAL_SKIPPED HEALTH_NOTIFY_REMOVAL_READY HEALTH_NOTIFY_REMOVAL_UNAVAILABLE HEALTH_NOTIFY_REMOVAL_SUBMITTED HEALTH_NOTIFY_REMOVAL_FAILED "
             + "OWNER_STARTED MODULE_LOADED MODULE_HOT_RELOADING MODULE_HOT_RELOADED MODULE_HOT_RELOAD_DEFERRED "
             + "HOT_RELOAD_REQUESTED HOT_RELOAD_RESULT "
             + "CLOCK_SYMBOLS_RESOLVED CALENDAR_SYMBOLS_RESOLVED HEALTH_SYMBOLS_RESOLVED UMS_SYMBOLS_RESOLVED MYDEVICES_SYMBOLS_RESOLVED "
@@ -78,7 +78,7 @@ final class DiagnosticEvents {
 
     private static final Set<String> SAFE_FIELDS = words(
             "source=CLOCK source=CALENDAR source=HEALTH source=WIRELESS_SETTINGS source=UMS source=MY_DEVICES source=CLOCK_TIMER source=DAEMON source=TEST "
-            + "source=PHONE accepted=true accepted=false silent=true silent=false takeover=true takeover=false reason=HEALTH_SWITCH_OFF "
+            + "reason=NO_FRESH_TARGET reason=NO_DELIVERY_RECORD source=PHONE accepted=true accepted=false silent=true silent=false takeover=true takeover=false reason=HEALTH_SWITCH_OFF "
             + "route=RECEIVER route=MESSAGE reason=MISSING_ID reason=HOST_VERSION reason=TRANSPORT reason=SILENT_HOOK "
             + "type=3 type=127 link=true link=false modern=true modern=false legacy=true legacy=false "
             + "link_capability=true link_capability=false "
@@ -99,7 +99,7 @@ final class DiagnosticEvents {
             + "operation=DISMISS operation=SNOOZE "
             + "action_source=SDK_AND_INTENT action_source=SDK_ONLY action_source=INTENT_ONLY "
             + "result=VERIFIED result=APPLIED result=REJECTED result=UNCERTAIN "
-            + "result=FALLBACK_RETIRED result=SUBMITTED result=PENDING_RETRY result=CAPACITY complete=true complete=false "
+            + "result=FALLBACK_RETIRED result=CORRELATED result=SUBMITTED result=PENDING_RETRY result=CAPACITY complete=true complete=false "
             + "result=SUCCEEDED result=UNSUPPORTED result=IN_PROGRESS result=PROCESS_DIED result=DEFERRED "
             + "result=SENDING result=SENT result=SENT_DIRECT result=SERVICE_RECEIVED result=OUTBOUND "
             + "result=SNOOZE result=DISMISS result=CLOSE_OUTBOUND result=CLOSED result=DISABLED "

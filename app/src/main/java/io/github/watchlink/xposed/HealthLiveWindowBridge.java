@@ -25,6 +25,7 @@ import io.github.watchlink.live.LiveWindowDelivery;
 import io.github.watchlink.live.LiveRefreshSession;
 import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.LivePickupSources;
+import io.github.watchlink.live.LiveDeliverySources;
 import java.util.UUID;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -86,6 +87,7 @@ final class HealthLiveWindowBridge {
     private final LiveDeliveryRefresh activeDeliveryRefresh;
     private final LiveWindowDelivery delivery = new LiveWindowDelivery();
     private final LivePickupSources pickupSources = new LivePickupSources();
+    private final LiveDeliverySources deliverySources = new LiveDeliverySources();
     private final Map<String, LiveRefreshSession> refreshSessions = new HashMap<>();
     private final Set<String> refreshWaiting = new HashSet<>();
     private ScheduledFuture<?> deliveryFuture;
@@ -266,7 +268,7 @@ final class HealthLiveWindowBridge {
         if (changed && iconSync != null) iconSync.reset();
         delivery.connection(connected, SystemClock.elapsedRealtime());
         if (!connected) {
-            pickupSources.disconnected();
+            pickupSources.disconnected(); deliverySources.disconnected();
             refreshSessions.clear(); refreshWaiting.clear();
             if (refreshFuture != null) { refreshFuture.cancel(false); refreshFuture = null; }
         } else if (changed) {
@@ -323,12 +325,14 @@ final class HealthLiveWindowBridge {
         for (LiveWindowPayload payload : snapshot.payloads()) present.add(payload.stableKey());
         String prefix = LiveWindowPayload.SOURCE_UMS.equals(source) ? "ums:" : "daemon:";
         for (LiveWindowPayload close : tracker.reconcilePrefix(prefix, present, snapshot.complete())) dispatchCard(close);
-        for (String key : snapshot.retained()) if (session.untouched(key)) tracker.touch(pickupSources.touch(key, now), now);
+        for (String key : snapshot.retained()) if (session.untouched(key)) tracker.touch(deliverySources.touch(pickupSources.touch(key, now), now), now);
         for (LiveWindowPayload payload : snapshot.payloads()) {
             if (session.untouched(payload.stableKey())) handleIncomingLocked(payload);
         }
         // Attach replacement aliases before removing missing ones, preserving a task across key changes.
         for (LiveWindowPayload change : pickupSources.reconcile(prefix, present, snapshot.complete()))
+            handleCanonicalIncomingLocked(change);
+        for (LiveWindowPayload change : deliverySources.reconcile(prefix, present, snapshot.complete()))
             handleCanonicalIncomingLocked(change);
         pendingUpdates.schedule();
         activeDeliveryRefresh.update();
@@ -441,7 +445,7 @@ final class HealthLiveWindowBridge {
         activeDeliveryRefresh.close();
         if (deliveryFuture != null) deliveryFuture.cancel(false);
         if (refreshFuture != null) refreshFuture.cancel(false);
-        delivery.clear(); pickupSources.clear(); refreshSessions.clear(); refreshWaiting.clear();
+        delivery.clear(); pickupSources.clear(); deliverySources.clear(); refreshSessions.clear(); refreshWaiting.clear();
         settings.onLiveWindowChanged(null);
         settings.onGameFlashbackChanged(null);
         settings.onGameFlashbackLeadSecChanged(null);
@@ -576,7 +580,32 @@ final class HealthLiveWindowBridge {
         }
     }
 
+    private void retireDeliveryCard(LiveWindowPayload card) {
+        delivery.offerRetirement(card, SystemClock.elapsedRealtime());
+        pumpDelivery();
+    }
+
     private void handleSourceIncomingLocked(LiveWindowPayload incoming) {
+        if (incoming.operation() == LiveWindowPayload.OP_CLOSE && deliverySources.contains(incoming.stableKey())) {
+            for (LiveWindowPayload change : deliverySources.remove(incoming.stableKey())) handleCanonicalIncomingLocked(change);
+            return;
+        }
+        if (incoming.operation() != LiveWindowPayload.OP_CLOSE && settings.isLiveWindowEnabled()
+                && !PantanalFluidParser.isExcludedPackage(incoming.packageName())
+                && (LiveDeliverySources.eligible(incoming) || deliverySources.contains(incoming.stableKey()))) {
+            if (!deliverySources.contains(incoming.stableKey())) {
+                // Retire only the exact legacy source ID reconstructed from this authenticated capture.
+                LiveWindowPayload previous = tracker.onRemove(incoming.stableKey());
+                retireDeliveryCard(previous != null ? previous : incoming);
+                if (previous == null && !incoming.originPackage().equals(incoming.packageName())) {
+                    retireDeliveryCard(incoming.withPackageName(incoming.originPackage()));
+                }
+            }
+            for (LiveWindowPayload change : deliverySources.upsert(incoming, SystemClock.elapsedRealtime()))
+                handleCanonicalIncomingLocked(change);
+            ProbeLog.info("HEALTH_LIVE_DELIVERY_SOURCE source=" + incoming.source() + " result=CORRELATED");
+            return;
+        }
         if (incoming.operation() == LiveWindowPayload.OP_CLOSE && pickupSources.contains(incoming.stableKey())) {
             for (LiveWindowPayload change : pickupSources.remove(incoming.stableKey())) handleCanonicalIncomingLocked(change);
             return;
@@ -681,11 +710,6 @@ final class HealthLiveWindowBridge {
         if (tracker.suppressOtherSource(incoming)) {
             return;
         }
-        for (LiveWindowPayload fallback : tracker.retireDeliveryFallback(incoming)) {
-            dispatchCard(fallback);
-            ProbeLog.info("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED");
-        }
-
         long nowElapsed = SystemClock.elapsedRealtime();
         if (reliableCard(incoming)) {
             if (Boolean.FALSE.equals(watchConnected)) onWatchConnectionObserved(true);
@@ -729,7 +753,7 @@ final class HealthLiveWindowBridge {
     }
 
     void closeGroupLocked(boolean timers) {
-        if (!timers) pickupSources.clear();
+        if (!timers) { pickupSources.clear(); deliverySources.clear(); }
         List<LiveWindowPayload> closures = tracker.closeSourceGroup(timers);
         activeDeliveryRefresh.update();
         for (LiveWindowPayload close : closures) {
@@ -838,6 +862,8 @@ final class HealthLiveWindowBridge {
         delivery.prune(SystemClock.elapsedRealtime());
         requestSourceRefresh();
         for (LiveWindowPayload change : pickupSources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))
+            handleCanonicalIncomingLocked(change);
+        for (LiveWindowPayload change : deliverySources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))
             handleCanonicalIncomingLocked(change);
         List<LiveWindowPayload> stale = tracker.expireStale(
                 SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS);

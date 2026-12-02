@@ -23,11 +23,27 @@ public final class LiveWindowDelivery {
     private boolean connected = true;
 
     public boolean offer(LiveWindowPayload payload, long now) {
-        Entry e = entries.get(payload.stableKey());
+        if (payload.operation() != LiveWindowPayload.OP_CLOSE) entries.remove(retirementKey(payload));
+        return offer(payload, now, payload.stableKey());
+    }
+
+    /** Keep both old proxy and business-package closures when their source key is identical. */
+    public boolean offerRetirement(LiveWindowPayload payload, long now) {
+        Entry old = entries.get(payload.stableKey());
+        if (old != null && old.desired.packageName().equals(payload.packageName())) entries.remove(payload.stableKey());
+        return offer(payload.withOperation(LiveWindowPayload.OP_CLOSE), now, retirementKey(payload));
+    }
+
+    private static String retirementKey(LiveWindowPayload p) {
+        return "retire:" + p.packageName() + ":" + p.stableKey();
+    }
+
+    private boolean offer(LiveWindowPayload payload, long now, String queueKey) {
+        Entry e = entries.get(queueKey);
         if (e == null) {
             prune(now);
             if (entries.size() >= MAX_ENTRIES) return false;
-            e = new Entry(); entries.put(payload.stableKey(), e);
+            e = new Entry(); entries.put(queueKey, e);
         }
         boolean close = payload.operation() == LiveWindowPayload.OP_CLOSE;
         boolean changed = e.desired == null || close != (e.desired.operation() == LiveWindowPayload.OP_CLOSE)
@@ -46,8 +62,10 @@ public final class LiveWindowDelivery {
 
     /** Fresh source input replaces an older retry, including a throttled capture update. */
     public void confirm(LiveWindowPayload payload, long now) {
+        if (payload.operation() == LiveWindowPayload.OP_CLOSE) return;
+        entries.remove(retirementKey(payload));
         Entry e = entries.get(payload.stableKey());
-        if (e == null || payload.operation() == LiveWindowPayload.OP_CLOSE) return;
+        if (e == null) return;
         // Reusing a key after CLOSE is a new occurrence; its old CLOSE must not run later.
         boolean reopening = e.desired.operation() == LiveWindowPayload.OP_CLOSE;
         if (reopening || (connected && e.needsConfirmation)) {
