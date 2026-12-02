@@ -546,6 +546,22 @@ public final class ModuleScope {
     private static Boolean remoteCalendarEnabled;
     private static Boolean remoteWifiAutoSyncEnabled;
     private static Boolean remoteLiveWindowEnabled;
+    private static HookedTarget healthMainTarget;
+    private static volatile HealthPurificationConfig purificationConfig = HealthPurificationConfig.DEFAULT;
+
+    public static HealthPurificationConfig purificationConfig() { return purificationConfig; }
+
+    public static void writePurificationSwitch(String key, boolean enabled, Consumer<Boolean> callback) {
+        if (!HealthPurificationConfig.SWITCH_KEYS.contains(key)) throw new IllegalArgumentException("Unknown purification switch");
+        writeRemoteBoolean(key, enabled, callback);
+    }
+
+    public static void writePurificationHours(String key, int hours, Consumer<Boolean> callback) {
+        if (!HealthPurificationConfig.isHoursKey(key) || !HealthPurificationConfig.validHours(hours))
+            throw new IllegalArgumentException("Invalid purification interval");
+        writeRemoteInt(key, hours, callback);
+    }
+
     private static Boolean remoteGameFlashbackEnabled;
     private static Integer remoteGameFlashbackLeadSec;
     private static Boolean remoteNotifyMuteDndEnabled;
@@ -769,6 +785,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
+                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
                         remoteSleepStopVideoCustomPkgs = normalized;
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
@@ -803,6 +820,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
+                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
                         remoteMyDevicesTapTarget = normalized;
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
@@ -840,6 +858,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
+                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
                         if (WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC.equals(key)) {
                             remoteGameFlashbackLeadSec = value;
                         } else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC.equals(key)) {
@@ -875,6 +894,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
+                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
                         if (WatchLinkPrefs.KEY_ENABLED.equals(key)) remoteEnabled = enabled;
                         else if (WatchLinkPrefs.timerKey(key)) timerOptions = TimerOptions.read(prefs);
                         else if (WatchLinkPrefs.KEY_CALENDAR_ENABLED.equals(key)) remoteCalendarEnabled = enabled;
@@ -937,6 +957,10 @@ public final class ModuleScope {
                 HookedTarget.State state = target.getState();
                 boolean stale = state == HookedTarget.State.STALE || state == HookedTarget.State.FAILED;
                 if (!onlyStale || stale) candidates.add(target);
+            }
+            if (healthMainTarget != null) {
+                HookedTarget.State state = healthMainTarget.getState();
+                if (!onlyStale || state == HookedTarget.State.STALE || state == HookedTarget.State.FAILED) candidates.add(healthMainTarget);
             }
             if (daemonTarget != null) {
                 HookedTarget.State state = daemonTarget.getState();
@@ -1144,6 +1168,7 @@ public final class ModuleScope {
         daemonRuntime = TargetRuntime.UNSUPPORTED;
         runningTargets.clear();
         daemonTarget = null;
+        healthMainTarget = null;
         if (!awaiting.isEmpty()) result = "UNAVAILABLE";
         awaiting.clear();
         awaitingRequested = List.of();
@@ -1197,6 +1222,7 @@ public final class ModuleScope {
         remoteRawCommandDebugEnabled = null;
         runningTargets.clear();
         daemonTarget = null;
+        healthMainTarget = null;
         XposedService service = framework;
         if (service == null) {
             clockRuntime = TargetRuntime.UNSUPPORTED;
@@ -1224,6 +1250,7 @@ public final class ModuleScope {
             try {
                 SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
                 remotePrefsSupported = true;
+                purificationConfig = HealthPurificationConfig.read(prefs.getAll());
                 remoteEnabled = prefs.contains(WatchLinkPrefs.KEY_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_ENABLED, false) : null;
                 timerOptions = TimerOptions.read(prefs);
@@ -1317,6 +1344,8 @@ public final class ModuleScope {
                         } else if (TargetProfile.HEALTH.isReminderProcess(proc)) {
                             runningTargets.put(TargetProfile.HEALTH, target);
                             healthRuntime = classifyState(state, target.getLoadedVersionCode());
+                        } else if (TargetProfile.HEALTH.packageName.equals(proc)) {
+                            healthMainTarget = target;
                         } else if (TargetProfile.HEALTH.isHealthDaemonProcess(proc)) {
                             daemonTarget = target;
                             daemonRuntime = classifyState(state, target.getLoadedVersionCode());

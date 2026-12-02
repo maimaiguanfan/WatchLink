@@ -7,6 +7,32 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class HealthWatchImageResolverTest {
+    @Test public void readsUtf8AcrossBufferBoundaryAndHandlesMissingFile() throws Exception {
+        var file = Files.createTempFile("wl_plugin_utf8", ".json");
+        try {
+            // The first Chinese character crosses the reader's 8 KiB buffer boundary.
+            String json = " ".repeat(8191) + "{\"name\":\"华为手表⌚\"}";
+            Files.writeString(file, json);
+            assertEquals(json, HealthWatchImageResolver.readUtf8(file.toFile()));
+        } finally {
+            Files.deleteIfExists(file);
+        }
+        assertEquals("", HealthWatchImageResolver.readUtf8(file.toFile()));
+    }
+
+    @Test public void enforcesJsonSizeCapDuringReadWithoutReturningTruncatedJson() throws Exception {
+        var file = Files.createTempFile("wl_plugin_limit", ".json");
+        try {
+            String atLimit = " ".repeat(512 * 1024);
+            Files.writeString(file, atLimit);
+            assertEquals(atLimit, HealthWatchImageResolver.readUtf8(file.toFile()));
+            Files.writeString(file, atLimit + "x");
+            assertEquals("", HealthWatchImageResolver.readUtf8(file.toFile()));
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     @Test public void prefersExactColorwayFromHomeBackgroundImageSkuArray() throws Exception {
         String json = """
                 {

@@ -15,6 +15,7 @@ import io.github.watchlink.alarm.probe.SenderVerifier
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.diagnostics.DiagnosticShare
 import io.github.watchlink.notify.SleepVideoStopPolicy
+import io.github.watchlink.setup.HealthPurificationConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
 import io.github.watchlink.ui.AppUpdateStatus
@@ -140,6 +141,7 @@ internal object WatchLinkController {
         ui = ui.copy(refreshing = true)
         try {
             refreshScope(forceScope)
+            if (!ui.purificationSaving) ui = ui.copy(purification = ModuleScope.purificationConfig())
             queryHosts()
             readChecks()
         } finally {
@@ -529,6 +531,35 @@ internal object WatchLinkController {
                 },
             )
             readChecks()
+        }
+    }
+
+    fun setPurificationSwitch(key: String, enabled: Boolean) {
+        if (!HealthPurificationConfig.SWITCH_KEYS.contains(key)) return
+        savePurification { callback -> ModuleScope.writePurificationSwitch(key, enabled, callback) }
+    }
+
+    fun setPurificationHours(key: String, hours: Int) {
+        if (!HealthPurificationConfig.isHoursKey(key) || !HealthPurificationConfig.validHours(hours)) return
+        savePurification { callback -> ModuleScope.writePurificationHours(key, hours, callback) }
+    }
+
+    private fun savePurification(write: (java.util.function.Consumer<Boolean>) -> Unit) {
+        if (ui.purificationSaving) return
+        ++switchRevision
+        ui = ui.copy(purificationSaving = true, message = null)
+        scope.launch {
+            try {
+                val saved = suspendCancellableCoroutine { continuation ->
+                    write(java.util.function.Consumer<Boolean> { ok ->
+                        if (continuation.isActive) continuation.resume(ok)
+                    })
+                }
+                ui = ui.copy(purification = ModuleScope.purificationConfig(),
+                    message = if (saved) "已保存。启动类净化需在运动健康下次启动时生效。" else "保存失败，请确认 LSPosed 远程配置可用。")
+            } finally {
+                ui = ui.copy(purificationSaving = false)
+            }
         }
     }
 

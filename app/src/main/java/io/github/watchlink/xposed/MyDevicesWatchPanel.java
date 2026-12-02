@@ -1,5 +1,6 @@
 package io.github.watchlink.xposed;
 
+import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
@@ -9,6 +10,7 @@ import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
@@ -458,9 +460,16 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             default -> null;
         };
     }
+    // MyDevices owns the permission, not the module manifest. Check its grant and handle revocation.
+    @android.annotation.SuppressLint("MissingPermission")
     private BluetoothDevice findDevice(String id) {
         if (id == null || id.isEmpty()) return null;
         try {
+            // This lookup executes under MyDevices' UID. Missing access falls back to Bluetooth settings.
+            if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                ProbeLog.info("MYDEVICES_PANEL_DEVICE_LOOKUP_FAILED reason=PERMISSION_DENIED");
+                return null;
+            }
             BluetoothManager manager = app.getSystemService(BluetoothManager.class);
             if (manager == null || manager.getAdapter() == null) return null;
             for (BluetoothDevice device : manager.getAdapter().getBondedDevices()) {

@@ -1,11 +1,13 @@
 package io.github.watchlink.xposed;
 
+import android.Manifest;
 import android.app.BroadcastOptions;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -365,10 +367,16 @@ final class HealthWifiBridge {
         syncNetworkLocked(record, pending.force(), "AUTO_1B");
     }
 
+    // Lint sees the module manifest, but Health owns this call. Its grant is checked below;
+    // the RuntimeException handler also covers revocation between the check and registration.
+    @android.annotation.SuppressLint("MissingPermission")
     private void registerAutoTriggers() {
         try {
             ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
-            if (cm != null) {
+            // Runs as Health, so check its grant rather than WatchLink's manifest.
+            if (app.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED) {
+                ProbeLog.info("WIFI_1B_CALLBACK_UNAVAILABLE reason=PERMISSION_DENIED");
+            } else if (cm != null) {
                 NetworkRequest request = new NetworkRequest.Builder()
                         .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                         .build();

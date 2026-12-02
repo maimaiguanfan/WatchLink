@@ -11,6 +11,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
+import androidx.annotation.RequiresApi;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import java.lang.reflect.Method;
@@ -20,6 +21,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Health 17.0.10.330, PhoneService defining loader. All preparation/transmission is worker-only. */
+@RequiresApi(34)
 final class HealthWechatPresentation {
     // A transport identity, not an installed package or a new Android component.
     static final String PACKAGE = BuildConfig.APPLICATION_ID + ".wechat";

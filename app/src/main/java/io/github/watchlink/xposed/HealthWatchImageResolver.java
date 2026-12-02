@@ -445,10 +445,17 @@ final class HealthWatchImageResolver {
         return out.toByteArray();
     }
 
-    private static String readUtf8(File f) {
+    static String readUtf8(File f) {
         try (FileInputStream in = new FileInputStream(f)) {
-            byte[] data = in.readAllBytes();
-            return new String(data, StandardCharsets.UTF_8);
+            // Recheck the cap while reading: a plugin can update the file after the size check.
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                if (count > MAX_JSON_BYTES - out.size()) return "";
+                out.write(buffer, 0, count);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         } catch (Exception ignored) {
             return "";
         }

@@ -59,7 +59,7 @@ public final class RootWifiConfigReader {
             errReader.join(1000L);
             int code = proc.exitValue();
             if (code != 0) {
-                String errText = stderr.toString(StandardCharsets.UTF_8);
+                String errText = new String(stderr.toByteArray(), StandardCharsets.UTF_8);
                 if (errText.contains("No such file") || errText.contains("not found")) {
                     return Result.error(Status.FILE_UNAVAILABLE);
                 }

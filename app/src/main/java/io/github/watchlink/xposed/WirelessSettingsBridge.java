@@ -1,9 +1,11 @@
 package io.github.watchlink.xposed;
 
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -179,7 +181,7 @@ final class WirelessSettingsBridge {
             return;
         }
 
-        String scanCapabilities = findScanCapabilities(wm, bssid, ssid);
+        String scanCapabilities = findScanCapabilities(app, wm, bssid, ssid);
         WifiNetworkRecord record = buildRecord(ssid, matched, currentSecType, scanCapabilities);
         if (record == null) {
             ProbeLog.info("WIFI_1B_QUERY_RESULT result=UNAVAILABLE");
@@ -216,10 +218,13 @@ final class WirelessSettingsBridge {
     }
 
     @SuppressWarnings("deprecation")
+    // WirelessSettings' grant is checked below; Lint can only inspect WatchLink's manifest.
+    @android.annotation.SuppressLint("MissingPermission")
     private static WifiInfo currentWifiInfo(Context app, WifiManager wm) {
         try {
             ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
-            if (cm != null) {
+            if (cm != null && app.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE)
+                    == PackageManager.PERMISSION_GRANTED) {
                 Network active = cm.getActiveNetwork();
                 if (active != null) {
                     NetworkCapabilities caps = cm.getNetworkCapabilities(active);
@@ -302,8 +307,16 @@ final class WirelessSettingsBridge {
     }
 
     @SuppressWarnings("deprecation")
-    private static String findScanCapabilities(WifiManager wm, String bssid, String ssid) {
+    // Optional host-owned scan read: check both grants and catch revocation below.
+    // WatchLink itself neither requests location nor calls this API under its own UID.
+    @android.annotation.SuppressLint("MissingPermission")
+    private static String findScanCapabilities(Context app, WifiManager wm, String bssid, String ssid) {
         try {
+            // Scan metadata is optional; configured-network security remains the fallback.
+            // Check WirelessSettings' existing grants, never request location for WatchLink.
+            if (app.checkSelfPermission(Manifest.permission.ACCESS_WIFI_STATE) != PackageManager.PERMISSION_GRANTED
+                    || app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
+                return null;
             List<ScanResult> results = wm.getScanResults();
             if (results == null || results.isEmpty()) return null;
             String ssidMatch = null;

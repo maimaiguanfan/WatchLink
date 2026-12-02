@@ -82,6 +82,8 @@ internal fun WatchLinkHostScreen(
         onLiveWindowEnable = WatchLinkController::setLiveWindowEnabled,
         onGameFlashbackEnable = WatchLinkController::setGameFlashbackEnabled,
         onGameFlashbackLeadSec = WatchLinkController::setGameFlashbackLeadSec,
+        onPurificationSwitch = WatchLinkController::setPurificationSwitch,
+        onPurificationHours = WatchLinkController::setPurificationHours,
         onNotifyMuteDndEnable = WatchLinkController::setNotifyMuteDndEnabled,
         onNotifySilentPushEnable = WatchLinkController::setNotifySilentPushEnabled,
         onNotifySilentFocusEnable = WatchLinkController::setNotifySilentFocusEnabled,

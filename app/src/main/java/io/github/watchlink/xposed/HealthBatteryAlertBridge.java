@@ -1,5 +1,6 @@
 package io.github.watchlink.xposed;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -364,11 +366,23 @@ final class HealthBatteryAlertBridge {
         }
     }
 
+    // Health owns both the channel and permission. The module-manifest check cannot model this;
+    // the runtime grant/app-switch checks and exception handler below remain mandatory.
+    @android.annotation.SuppressLint("NotificationPermission")
     private void postPhoneNotificationForWatch(BatteryAlertPolicy.WatchAlert alert, String watchName) {
         if (!installed) return;
         try {
+            // The notification is owned by Health; respect its runtime permission and app switch.
+            if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ProbeLog.info("HEALTH_BATTERY_ALERT_DEGRADED source=HEALTH result=PERMISSION_DENIED");
+                return;
+            }
             NotificationManager nm = app.getSystemService(NotificationManager.class);
             if (nm == null) return;
+            if (!nm.areNotificationsEnabled()) {
+                ProbeLog.info("HEALTH_BATTERY_ALERT_DEGRADED source=HEALTH result=NOTIFICATIONS_DISABLED");
+                return;
+            }
             NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
             if (existing == null) {
                 NotificationChannel channel = new NotificationChannel(
