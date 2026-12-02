@@ -48,10 +48,11 @@ public final class WatchLinkModule extends XposedModule {
         if (profile == null) return;
 
         boolean isHealthMain = profile == TargetProfile.HEALTH && profile.packageName.equals(processName);
-        boolean isHealthWidget = profile == TargetProfile.HEALTH && HealthPurificationPolicy.WIDGET_PROCESS.equals(processName);
+        boolean isHealthAuxiliary = profile == TargetProfile.HEALTH && HealthTaskRemovalRelease.isHealthProcess(processName)
+                && !isHealthMain && !HealthTaskRemovalRelease.isCore(processName);
         boolean isDaemon = profile.isHealthDaemonProcess(processName);
         boolean isMyDevicesCards = profile.isMyDevicesCardsProcess(processName);
-        if (!isHealthMain && !isHealthWidget && !isDaemon && !isMyDevicesCards && !profile.isReminderProcess(processName)) return;
+        if (!isHealthMain && !isHealthAuxiliary && !isDaemon && !isMyDevicesCards && !profile.isReminderProcess(processName)) return;
         if (!scheduled.compareAndSet(false, true)) return;
 
         ProbeLog.info("MODULE_LOADED source=" + (isDaemon ? "DAEMON" : profile) + " api=" + getApiVersion());
@@ -71,7 +72,7 @@ public final class WatchLinkModule extends XposedModule {
             HealthPurificationBridge purification = new HealthPurificationBridge(this, loader, processName, openRemotePreferences());
             purificationBridge = purification;
             purification.install(null);
-            if (isHealthMain || isHealthWidget) return;
+            if (isHealthMain || isHealthAuxiliary) return;
         }
         if (!isDaemon && !isMyDevicesCards && (profile == TargetProfile.CLOCK || profile == TargetProfile.CALENDAR
                 || profile == TargetProfile.UMS || profile == TargetProfile.HEALTH)) {
@@ -229,10 +230,11 @@ public final class WatchLinkModule extends XposedModule {
         TargetProfile profile = TargetProfile.fromPackage(pkg);
         if (profile == null) return;
         boolean isHealthMain = profile == TargetProfile.HEALTH && profile.packageName.equals(processName);
-        boolean isHealthWidget = profile == TargetProfile.HEALTH && HealthPurificationPolicy.WIDGET_PROCESS.equals(processName);
         boolean isDaemon = profile.isHealthDaemonProcess(processName);
         boolean isMyDevicesCards = profile.isMyDevicesCardsProcess(processName);
-        if (!isHealthMain && !isHealthWidget && !isDaemon && !isMyDevicesCards && !profile.isReminderProcess(processName)) return;
+        boolean isHealthAuxiliary = profile == TargetProfile.HEALTH && HealthTaskRemovalRelease.isHealthProcess(processName)
+                && !isHealthMain && !HealthTaskRemovalRelease.isCore(processName);
+        if (!isHealthMain && !isHealthAuxiliary && !isDaemon && !isMyDevicesCards && !profile.isReminderProcess(processName)) return;
 
         ApplicationInfo owner = getModuleApplicationInfo();
         if (owner == null || owner.uid < 0 || !BuildConfig.APPLICATION_ID.equals(owner.packageName)) {
@@ -249,7 +251,7 @@ public final class WatchLinkModule extends XposedModule {
             HealthPurificationBridge purification = new HealthPurificationBridge(this, savedLoader, processName, openRemotePreferences());
             purificationBridge = purification;
             purification.install(hostContext);
-            if (isHealthMain || isHealthWidget) return;
+            if (isHealthMain || isHealthAuxiliary) return;
         }
         ProbeLog.info("MODULE_HOT_RELOADED source=" + (isDaemon ? "DAEMON" : profile) + " api=" + getApiVersion());
         if (isDaemon) {

@@ -23,7 +23,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
-/** Health 17.0.10.330 only; defining PathClassLoader, main / PhoneService / DaemonService / widgetProvider.
+/** Health 17.0.10.330 only; defining PathClassLoader, main/core and minimal auxiliary-process hooks.
  * Startup hooks are armed before Application.onCreate and provider initialization. All scheduling,
  * preference mirroring, package/widget queries and cleanup run outside feature callbacks.
  */
@@ -35,6 +35,7 @@ final class HealthPurificationBridge implements AutoCloseable {
     final boolean isMain;
     final boolean isDaemon;
     final boolean isWidget;
+    final boolean isAuxiliary;
     final Handler main = new Handler(Looper.getMainLooper());
     final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, task -> {
         Thread t = new Thread(task, "WatchLink-health-purification");
@@ -56,6 +57,7 @@ final class HealthPurificationBridge implements AutoCloseable {
     private HealthMainProcessRelease release;
     private HealthPlanIdleRelease plans;
     private HealthPlanPauseBridge planPause;
+    private HealthBackgroundCoordinator background;
     private HealthTaskRemovalRelease taskRemoval;
     private HealthRemoteWorkBridge remoteWork;
     private HealthWorkPauseCoordinator workPause;
@@ -72,6 +74,7 @@ final class HealthPurificationBridge implements AutoCloseable {
         isMain = HealthPurificationPolicy.PACKAGE.equals(process);
         isDaemon = (HealthPurificationPolicy.PACKAGE + ":DaemonService").equals(process);
         isWidget = HealthPurificationPolicy.WIDGET_PROCESS.equals(process);
+        isAuxiliary = !isMain && !HealthTaskRemovalRelease.isCore(process);
         config = HealthPurificationPreferences.read(remote, null);
         worker.setRemoveOnCancelPolicy(true);
         listener = (prefs, key) -> {
@@ -102,11 +105,15 @@ final class HealthPurificationBridge implements AutoCloseable {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             failure("BOOTSTRAP", error);
         }
-        if (!isWidget) {
+        workPause = new HealthWorkPauseCoordinator(this);
+        background = new HealthBackgroundCoordinator(this);
+        background.install();
+        taskRemoval = new HealthTaskRemovalRelease(this);
+        taskRemoval.install();
+        if (!isAuxiliary) {
             installMonitors();
             installTelemetry();
             remoteWork = new HealthRemoteWorkBridge(this);
-            workPause = new HealthWorkPauseCoordinator(this);
             remoteWork.install();
             workPause.install();
             planPause = new HealthPlanPauseBridge(this);
@@ -128,11 +135,10 @@ final class HealthPurificationBridge implements AutoCloseable {
             installStartupSdks();
         }
         if (isWidget) release.installWidgetReceiver();
-        if (HealthTaskRemovalRelease.PHONE_PROCESS.equals(process)) {
-            taskRemoval = new HealthTaskRemovalRelease(this);
-            taskRemoval.install();
-        }
         if (existingContext != null) {
+            // Historical cold-start reasons cannot describe the UI state at hot-reload time.
+            // Wait for fresh Activity lifecycle evidence instead of classifying an old launch.
+            background.existingProcess();
             prepare(existingContext);
             Context app = existingContext.getApplicationContext();
             if (app instanceof Application a) start(a);
@@ -147,7 +153,8 @@ final class HealthPurificationBridge implements AutoCloseable {
             compatible = HealthPurificationPolicy.supported(info.versionName, info.getLongVersionCode())
                     && SenderVerifier.trustedReminderTarget(base, TargetProfile.HEALTH);
             // Separate per-process fallback files avoid Android multi-process SharedPreferences races.
-            String suffix = isMain ? "main" : isDaemon ? "daemon" : isWidget ? "widget" : "phone";
+            String suffix = isMain ? "main" : isDaemon ? "daemon" : isWidget ? "widget"
+                    : isAuxiliary ? "aux_" + process.substring(process.indexOf(':') + 1) : "phone";
             local = base.getSharedPreferences(BuildConfig.APPLICATION_ID + ".purification_" + suffix, Context.MODE_PRIVATE);
             config = HealthPurificationPreferences.read(remote, local);
             event(compatible ? "COMPATIBLE" : "UNSUPPORTED_HOST");
@@ -159,8 +166,9 @@ final class HealthPurificationBridge implements AutoCloseable {
         prepare(app);
         application = app;
         ready = true;
-        if (workPause != null && compatible) workPause.attachActivities();
+        if (background != null && compatible) background.attach();
         execute(() -> {
+            if (background != null && compatible) background.classifyStartup();
             if (notificationRecovery != null && compatible) notificationRecovery.start();
             if (workPause != null && compatible) workPause.start();
             applySettings();
@@ -181,9 +189,10 @@ final class HealthPurificationBridge implements AutoCloseable {
             HealthPurificationConfig previous = applied;
             if (notificationRecovery != null) notificationRecovery.configure();
             if (workPause != null) workPause.configure();
+            if (background != null) background.configure();
             if (next.equals(previous)) return;
             if (isDaemon) HealthMainProcessRelease.updateAliveAccount(this, next.releaseMain());
-            if (!isWidget && next.disableMonitors() && (previous == null || !previous.disableMonitors())) stopMonitors();
+            if (!isAuxiliary && next.disableMonitors() && (previous == null || !previous.disableMonitors())) stopMonitors();
             if (scheduling != null) scheduling.apply(previous, next);
             if (release != null) release.configure();
             applied = next;
@@ -195,10 +204,19 @@ final class HealthPurificationBridge implements AutoCloseable {
     boolean busy() { return applying.get() || taskRemoval != null && taskRemoval.busy()
             || remoteWork != null && remoteWork.busy(); }
     boolean workPaused() { return workPause != null && workPause.paused(); }
-    boolean confirmedWorkPause() { return workPause != null && workPause.confirmedPaused(); }
+    boolean confirmedWorkPause() { return workPause != null && workPause.confirmedPaused() && !foregroundActive(); }
     void planPauseChanged() { if (planPause != null) planPause.stateChanged(); }
     void pauseWorkBindings() { if (remoteWork != null) remoteWork.pause(); }
-    void pauseWorkAfterTaskRemoval(long event) { if (workPause != null) workPause.taskRemoved(event); }
+    HealthWorkPauseState pauseWorkAfterTaskRemoval(long event) { return workPause == null ? null : workPause.taskRemoved(event); }
+    boolean releaseAllowed(HealthWorkPauseState token) { return active(() -> config.releaseOnTaskRemoved()) && workPause != null && workPause.releaseAllowed(token); }
+    boolean foregroundActive() { return background != null && background.foreground(); }
+    void foregroundOpened() { if (workPause != null) workPause.open(); }
+    void foregroundLeft() { if (workPause != null) workPause.left(); }
+    boolean hasOtherForegroundOwner() { return workPause == null || workPause.hasOtherForegroundOwner(); }
+    void releaseBackground(long token) { if (taskRemoval != null) taskRemoval.background(token); }
+    boolean backgroundAccepts(long token) { return background != null && background.accepts(token); }
+    void evaluateBackground() { if (background != null) background.evaluate(); }
+    void backgroundWorkFinished() { if (background != null) background.workFinished(); }
     void captureWorkRequest(java.util.concurrent.Future<?> future) { if (scheduling != null) scheduling.capture(future); }
     void requestNotificationRecovery() {
         if (!active(() -> config.releaseMain() || config.releaseOnTaskRemoved())) return;
@@ -358,7 +376,7 @@ final class HealthPurificationBridge implements AutoCloseable {
 
     private final Set<String> loggedHits = java.util.concurrent.ConcurrentHashMap.newKeySet();
     void hit(String feature) { if (loggedHits.add(feature)) event("HIT feature=" + feature); }
-    void event(String code) { ProbeLog.info("HEALTH_PURIFY_" + code + " process=" + (isMain ? "main" : isDaemon ? "daemon" : isWidget ? "widget" : "phone")); }
+    void event(String code) { ProbeLog.info("HEALTH_PURIFY_" + code + " process=" + (isMain ? "main" : isDaemon ? "daemon" : isWidget ? "widget" : isAuxiliary ? "auxiliary" : "phone")); }
     void failure(String operation, Throwable error) {
         // Host exceptions may embed notification contents, account names or credentials: never print their messages.
         event("FAILED operation=" + operation + " error=" + error.getClass().getSimpleName());
@@ -371,6 +389,7 @@ final class HealthPurificationBridge implements AutoCloseable {
         if (release != null) release.close();
         if (plans != null) plans.close();
         if (planPause != null) planPause.close();
+        if (background != null) background.close();
         if (taskRemoval != null) taskRemoval.close();
         if (scheduling != null) scheduling.close();
         if (notificationRecovery != null) notificationRecovery.close();

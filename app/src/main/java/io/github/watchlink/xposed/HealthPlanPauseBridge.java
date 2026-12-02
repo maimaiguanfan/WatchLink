@@ -3,12 +3,11 @@ package io.github.watchlink.xposed;
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.os.Process;
 import android.os.SystemClock;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
-/** Aggressive task-removal only. Health 17.0.10.330 classes32.dex, defining host loader.
+/** Aggressive background mode only. Health 17.0.10.330 classes32.dex, defining host loader.
  * Cancels the started-service record before killing its process; no component disable or polling.
  * Ordinary idle/plan-transfer behavior remains in HealthPlanIdleRelease.
  */
@@ -59,7 +58,10 @@ final class HealthPlanPauseBridge implements AutoCloseable {
             }
             host.add(destroy, "plan.pause.destroy", chain -> {
                 try { return chain.proceed(); }
-                finally { if (service == chain.getThisObject()) service = null; }
+                finally {
+                    if (service == chain.getThisObject()) service = null;
+                    host.backgroundWorkFinished();
+                }
             }, true);
         });
     }
@@ -76,18 +78,21 @@ final class HealthPlanPauseBridge implements AutoCloseable {
         host.main.postAtTime(() -> {
             queued.set(false);
             if (!paused()) return;
-            host.attempt("PLAN_PAUSED_RELEASE", () -> stopThenRelease(this::paused,
-                    () -> stopService(host), () -> {
-                        host.event("PLAN_PAUSED_MAIN_EXIT_REQUESTED");
-                        Process.killProcess(Process.myPid());
-                    }));
+            // Suppressed work must also release its started-service record. Otherwise a cold
+            // process with unknown startup metadata can never become idle/cached for cleanup.
+            host.execute(() -> {
+                if (!paused()) return;
+                if (host.attempt("PLAN_PAUSED_STOP", () -> stopService(host))) host.backgroundWorkFinished();
+            });
         }, this, SystemClock.uptimeMillis());
     }
 
-    /** Phone's task-removal worker invokes this before its existing one-pass process release. */
+    /** Every cleanup coordinator stops the native started-service record before process release. */
     static void stopBeforeTaskRelease(HealthPurificationBridge host) {
         if (!host.active(() -> host.config.releaseOnTaskRemoved()) || host.context == null) return;
-        host.attempt("PLAN_STOP_BEFORE_RELEASE", () -> stopService(host));
+        // Let the coordinator abort on a Binder/security failure, rather than entering a
+        // kill/restart loop while Android still holds a started-service request.
+        stopService(host);
     }
 
     private static void stopService(HealthPurificationBridge host) {

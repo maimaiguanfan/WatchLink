@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class HealthTaskRemovalReleaseTest {
+    @Test public void foregroundServiceAndClientInheritedRanksAreNotUiEvidence() {
+        // Constants below are Android's public importance/reason values.
+        assertTrue(HealthTaskRemovalRelease.hasUiImportance(100, 0));
+        assertTrue(HealthTaskRemovalRelease.hasUiImportance(200, 0));
+        assertFalse(HealthTaskRemovalRelease.hasUiImportance(125, 0));
+        assertFalse(HealthTaskRemovalRelease.hasUiImportance(100, 2));
+        assertFalse(HealthTaskRemovalRelease.hasUiImportance(200, 1));
+        assertFalse(HealthTaskRemovalRelease.hasUiImportance(300, 0));
+    }
     private static boolean target(String name, int uid, int pid) {
         return HealthTaskRemovalRelease.isTarget(name, uid, pid, 10453, 100);
     }

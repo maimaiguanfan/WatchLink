@@ -1,7 +1,6 @@
 package io.github.watchlink.xposed;
 
-import android.app.Activity;
-import android.app.Application;
+import android.app.ActivityManager;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -9,7 +8,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.os.Bundle;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.AtomicFile;
@@ -26,7 +25,7 @@ import java.nio.channels.FileLock;
  * never disabled, so uninstalling the module cannot leave a disabled Android component behind.
  */
 @android.annotation.TargetApi(34)
-final class HealthWorkPauseCoordinator implements AutoCloseable, Application.ActivityLifecycleCallbacks {
+final class HealthWorkPauseCoordinator implements AutoCloseable {
     static final String JOB_SERVICE = "androidx.work.impl.background.systemjob.SystemJobService";
     private static final String ACTION = "com.huawei.health.watchlink.WORK_PAUSE_CHANGED";
     private final HealthPurificationBridge host;
@@ -38,7 +37,7 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
     private final Object journalLock = new Object();
     private volatile boolean deferredJobs;
     private volatile HealthWorkPauseState observed = HealthWorkPauseState.initial();
-    private File directory;
+    private volatile File directory;
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (!ACTION.equals(intent.getAction())) return;
@@ -47,7 +46,8 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
             int boot = intent.getIntExtra("boot", -1);
             long event = intent.getLongExtra("event", -1);
             synchronized (receiver) {
-                HealthWorkPauseState next = observed.change(boot, event, intent.getBooleanExtra("paused", false));
+                HealthWorkPauseState next = observed.change(boot, event, intent.getBooleanExtra("paused", false),
+                        intent.getIntExtra("owner", 0), intent.getLongExtra("ownerStart", 0));
                 if (next != observed) {
                     observed = next;
                     paused = next.paused();
@@ -84,10 +84,6 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
         });
     }
 
-    void attachActivities() {
-        if (host.isMain) host.application.registerActivityLifecycleCallbacks(this);
-    }
-
     void start() {
         if (registered || host.context == null) return;
         directory = host.context.getNoBackupFilesDir();
@@ -101,12 +97,73 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
     }
 
     /** Called on the task-removal executor, before the one-pass process release. */
-    void taskRemoved(long event) {
-        opened = false;
-        paused = true;
+    HealthWorkPauseState taskRemoved(long event) {
         // start() may still be queued behind startup tasks. Only public worker-side state is needed.
         if (directory == null && host.context != null) directory = host.context.getNoBackupFilesDir();
+        // Retry the existing pause without generating another receiver dispatch in this process.
+        // Re-broadcasting every idle retry could itself keep the cold coordinator non-cached.
+        synchronized (journalLock) {
+            try (RandomAccessFile file = new RandomAccessFile(new File(directory, "watchlink-work-pause.lock"), "rw");
+                 FileLock ignored = file.getChannel().lock()) {
+                HealthWorkPauseState existing = read();
+                if (existing.paused() && existing.boot() == boot()) {
+                    observe(existing);
+                    host.pauseWorkBindings();
+                    cancelJobs();
+                    return existing;
+                }
+            } catch (Exception error) { host.failure("BACKGROUND_PAUSE_REUSE", error); return null; }
+        }
         change(true, event);
+        HealthWorkPauseState token = observed;
+        return token.paused() && token.event() == event ? token : null;
+    }
+
+    /** Worker-only revalidation before stopping each component or signalling each process. */
+    boolean releaseAllowed(HealthWorkPauseState token) {
+        if (stopped || !host.config.releaseOnTaskRemoved() || opened || token == null || host.foregroundActive()) return false;
+        synchronized (journalLock) {
+            try (RandomAccessFile file = new RandomAccessFile(new File(directory, "watchlink-work-pause.lock"), "rw");
+                 FileLock ignored = file.getChannel().lock()) {
+                return token.samePause(read());
+            } catch (Exception error) { host.failure("BACKGROUND_RELEASE_STATE", error); return false; }
+        }
+    }
+
+    /** A live foreground owner prevents another Health process from treating its own cold start as app background. */
+    boolean hasOtherForegroundOwner() {
+        if (directory == null) return true;
+        HealthWorkPauseState state;
+        synchronized (journalLock) {
+            try (RandomAccessFile file = new RandomAccessFile(new File(directory, "watchlink-work-pause.lock"), "rw");
+                 FileLock ignored = file.getChannel().lock()) { state = read(); }
+            catch (Exception error) { host.failure("BACKGROUND_OWNER_STATE", error); return true; }
+        }
+        try {
+            var manager = host.context.getSystemService(ActivityManager.class);
+            var processes = manager == null ? null : manager.getRunningAppProcesses();
+            if (processes == null) return true;
+            for (var process : processes) {
+                if (process.uid != Process.myUid() || process.pid == Process.myPid()) continue;
+                if (!HealthTaskRemovalRelease.isHealthProcess(process.processName)) continue;
+                if (!state.paused() && state.boot() == boot() && state.ownerPid() == process.pid
+                        && ownerMatches(state, manager)) return true;
+                // Covers a foreground launch whose lifecycle write has not reached the journal yet.
+                if (HealthTaskRemovalRelease.hasUiImportance(process.importance, process.importanceReasonCode)
+                        && !HealthTaskRemovalRelease.isCore(process.processName)) return true;
+            }
+            return false;
+        } catch (RuntimeException error) { host.failure("BACKGROUND_OWNER_QUERY", error); return true; }
+    }
+
+    private boolean ownerMatches(HealthWorkPauseState state, ActivityManager manager) {
+        if (android.os.Build.VERSION.SDK_INT < 35 || state.ownerStart() <= 0) return true;
+        for (var start : manager.getHistoricalProcessStartReasons(32)) {
+            if (start.getPid() != state.ownerPid()) continue;
+            Long fork = start.getStartupTimestamps().get(android.app.ApplicationStartInfo.START_TIMESTAMP_FORK);
+            if (fork != null) return Math.abs(fork / 1_000_000L - state.ownerStart()) <= 10_000L;
+        }
+        return true; // Unavailable metadata does not authorize killing a potentially live UI owner.
     }
 
     private void refresh() {
@@ -159,7 +216,8 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
         try (RandomAccessFile file = new RandomAccessFile(new File(directory, "watchlink-work-pause.lock"), "rw");
              FileLock ignored = file.getChannel().lock()) {
             HealthWorkPauseState previous = read();
-            HealthWorkPauseState next = previous.change(boot(), event, close);
+            HealthWorkPauseState next = previous.change(boot(), event, close,
+                    Process.myPid(), Process.getStartUptimeMillis());
             write(next);
             observe(next);
             changed = next;
@@ -178,8 +236,7 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
     private AtomicFile journal() { return new AtomicFile(new File(directory, "watchlink-work-pause-v1")); }
     private HealthWorkPauseState read() throws java.io.IOException {
         try (DataInputStream input = new DataInputStream(journal().openRead())) {
-            if (input.readInt() != 1) throw new java.io.IOException("Unknown journal version");
-            return new HealthWorkPauseState(input.readInt(), input.readLong(), input.readBoolean(), input.readBoolean());
+            return HealthWorkPauseState.read(input);
         } catch (FileNotFoundException ignored) { return HealthWorkPauseState.initial(); }
     }
     private void write(HealthWorkPauseState state) throws java.io.IOException {
@@ -187,21 +244,24 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
         java.io.FileOutputStream stream = file.startWrite();
         try {
             DataOutputStream output = new DataOutputStream(stream);
-            output.writeInt(1); output.writeInt(state.boot()); output.writeLong(state.event());
-            output.writeBoolean(state.paused()); output.writeBoolean(state.restore()); output.flush();
+            state.write(output); output.flush();
             file.finishWrite(stream);
         } catch (java.io.IOException error) { file.failWrite(stream); throw error; }
     }
     private void observe(HealthWorkPauseState state) {
         synchronized (receiver) {
-            observed = state;
-            paused = state.paused();
+            // A broadcast can arrive while the worker was reading an older disk snapshot.
+            if (state.boot() > observed.boot() || state.boot() == observed.boot() && state.event() >= observed.event()) {
+                observed = state;
+                paused = state.paused();
+            }
             loaded = true;
         }
     }
     private void broadcast(HealthWorkPauseState state) {
         host.context.sendBroadcast(new Intent(ACTION).setPackage(HealthPurificationPolicy.PACKAGE)
-                .putExtra("boot", state.boot()).putExtra("event", state.event()).putExtra("paused", state.paused()));
+                .putExtra("boot", state.boot()).putExtra("event", state.event()).putExtra("paused", state.paused())
+                .putExtra("owner", state.ownerPid()).putExtra("ownerStart", state.ownerStart()));
     }
     private void cancelJobs() {
         try {
@@ -212,26 +272,15 @@ final class HealthWorkPauseCoordinator implements AutoCloseable, Application.Act
         } catch (RuntimeException error) { host.failure("WORK_JOBS_CANCEL", error); }
     }
 
-    @Override public void onActivityPreCreated(Activity activity, Bundle state) { open(); }
-    @Override public void onActivityResumed(Activity activity) {
-        host.requestNotificationRecovery();
-        open();
-    }
-    private void open() {
+    void open() {
         if (stopped || opened || !host.config.releaseOnTaskRemoved() && !paused) return;
         opened = true;
         long event = SystemClock.elapsedRealtimeNanos();
         host.execute(() -> change(false, event));
     }
-    @Override public void onActivityCreated(Activity activity, Bundle state) {}
-    @Override public void onActivityStarted(Activity activity) {}
-    @Override public void onActivityPaused(Activity activity) {}
-    @Override public void onActivityStopped(Activity activity) { opened = false; }
-    @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
-    @Override public void onActivityDestroyed(Activity activity) {}
+    void left() { opened = false; }
     @Override public void close() {
         stopped = true;
         if (registered) try { host.context.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
-        if (host.isMain && host.application != null) host.application.unregisterActivityLifecycleCallbacks(this);
     }
 }

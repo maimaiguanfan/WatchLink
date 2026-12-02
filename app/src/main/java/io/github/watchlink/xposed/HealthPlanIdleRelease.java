@@ -101,7 +101,7 @@ final class HealthPlanIdleRelease implements AutoCloseable {
                     state.completed(empty);
                     if (run.firstCallback != null) callbacks.remove(run.firstCallback);
                     if (run.secondCallback != null) callbacks.remove(run.secondCallback);
-                    if (empty && host.active(() -> host.config.releaseMain())) {
+                    if (empty && host.active(this::earlyFinishEnabled)) {
                         long generation = state.generation();
                         host.main.postAtTime(() -> stopEmpty(serviceObject, state, generation),
                                 this, SystemClock.uptimeMillis());
@@ -113,6 +113,7 @@ final class HealthPlanIdleRelease implements AutoCloseable {
                 if (state != null) state.destroy();
                 Object result = chain.proceed();
                 release.requestCheck(1_000L);
+                host.backgroundWorkFinished();
                 return result;
             });
         });
@@ -142,7 +143,7 @@ final class HealthPlanIdleRelease implements AutoCloseable {
     }
 
     private void stopEmpty(Object object, HealthPlanIdleState state, long generation) {
-        if (!ready || !host.active(() -> host.config.releaseMain()) || sessions.get(object) != state) return;
+        if (!ready || !host.active(this::earlyFinishEnabled) || sessions.get(object) != state) return;
         host.attempt("PLAN_EARLY_FINISH", () -> {
             int id = state.stoppableStartId(generation, ((AtomicInteger) starts.get(object)).get());
             if (id == 0) return;
@@ -153,6 +154,10 @@ final class HealthPlanIdleRelease implements AutoCloseable {
                 host.hit("plan_empty_completed");
             }
         });
+    }
+
+    private boolean earlyFinishEnabled() {
+        return host.config.releaseMain() || host.config.releaseOnTaskRemoved() && !host.foregroundActive();
     }
 
     @Override public void close() {

@@ -2823,8 +2823,8 @@ private fun LazyListScope.purificationPage(
             "暂停手机自身计步与运动三环提醒，跳过未使用的桌面组件任务，无组件时在广播处理结束、确认空闲后立即退出组件进程；保留手表数据同步，按下方间隔安排云同步与账号刷新。"),
         Triple(HealthPurificationConfig.TRIM_STARTUP_SDKS, "精简启动 SDK",
             "跳过海外推送、广告预初始化、WebView 预热与自动更新检查；网页仍可按需打开。海外推送和应用内推广可能不可用，手动更新不受拦截。"),
-        Triple(HealthPurificationConfig.RELEASE_ON_TASK_REMOVED, "划卡立即释放（激进）",
-            "独立生效。划掉运动健康后台卡片时，仅保留 PhoneService、DaemonService，停止训练计划下发服务并立即释放主进程及其他辅助进程；暂停计划服务启动、WorkManager 绑定和调度，重新打开运动健康后恢复，期间训练计划与云端任务延后，通知监听由 Daemon 独立恢复。不检查运动、升级或传输状态，可能中断任务或丢失未保存数据；WebView 沙箱由系统随所属进程退出回收。"),
+        Triple(HealthPurificationConfig.RELEASE_ON_TASK_REMOVED, "激进后台模式",
+            "独立生效。返回桌面、切换应用、锁屏或划卡后自动停止非核心服务并释放主进程及辅助进程，仅保留 PhoneService、DaemonService；不依赖 PhoneService 已启动。后台冷启动允许原生任务运行，服务结束且系统确认主进程空闲后自动收尾，不再依赖启动记录完整，正常打开页面及外部授权返回期间保留前台会话。暂停训练计划和 WorkManager 后台任务，重新打开后恢复，通知监听由 Daemon 独立恢复。不保护运动、升级或传输，可能中断任务、丢失未保存数据；沙箱由系统随所属进程退出回收。"),
     )
     switches.forEach { (key, title, summary) ->
         item(key) {
