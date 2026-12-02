@@ -20,6 +20,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.annotation.RequiresApi;
@@ -86,6 +87,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         BluetoothDevice device;
         boolean bluetoothReady;
         MyDevicesPanelData data;
+        MyDevicesPanelBattery battery;
         MyDevicesPanelData.State state;
         Session(Activity activity, String ticket, String deviceId) {
             this.activity = activity;
@@ -93,6 +95,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             this.deviceId = deviceId;
         }
         void stopData() { if (data != null) data.close(); data = null; }
+        void stopBattery() { if (battery != null) battery.close(); battery = null; }
         boolean valid() { return !closed && enabled.getAsBoolean() && sessions.get(activity) == this && !activity.isFinishing(); }
     }
 
@@ -177,7 +180,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             hooks.add(hook(baseClass.getDeclaredMethod("onDestroyView")).intercept(chain -> {
                 Session session = panels.get(chain.getThisObject());
                 if (session != null && session.panel == chain.getThisObject()) {
-                    session.stopData(); session.body = null; session.card = null; session.image = null;
+                    session.stopData(); session.stopBattery(); session.body = null; session.card = null; session.image = null;
                 }
                 return chain.proceed();
             }));
@@ -257,6 +260,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
     }
 
     private void bindBody(Session session, View body) throws ReflectiveOperationException {
+        session.stopBattery();
         session.body = body;
         session.card = body.findViewById(resource("id", "bt_device_card"));
         if (session.card == null) throw new IllegalStateException("Missing native device header");
@@ -264,6 +268,16 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         session.image = (ImageView) session.card.getClass().getField("g").get(session.card);
         call(session.card, "setDeviceName", new Class<?>[]{String.class}, "华为手表");
         if (session.image != null) session.image.setImageResource(resource("drawable", "default_watch"));
+        try {
+            // Verified in the host's devicecard_control_preference_bt XML: this ProgressBar has
+            // no charging input. Use the home card's native BatteryLottieView instead.
+            ProgressBar progress = session.card.findViewById(resource("id", "device_electricity_progress"));
+            if (progress == null) throw new IllegalStateException("Missing native battery view");
+            session.battery = new MyDevicesPanelBattery(progress, loader);
+            ProbeLog.info("MYDEVICES_PANEL_BATTERY_READY");
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            ProbeLog.failure("MYDEVICES_PANEL_BATTERY_FAILED", error);
+        }
         for (String id : new String[]{"fl_connect_layout", "panel_connect_host"}) {
             View strip = body.findViewById(resource("id", id));
             if (strip != null) strip.setVisibility(View.GONE);
@@ -308,6 +322,13 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         Class<?> connectType = connected.getClass();
         call(session.card, "setConnectStatus", new Class<?>[]{connectType}, state.fresh() && snap.connected() ? connected : disconnected);
         call(session.card, "setBatteryPower", new Class<?>[]{int.class}, state.fresh() && snap.connected() ? snap.batteryPercent() : -1);
+        if (session.battery != null) {
+            try { session.battery.render(snap, state.fresh()); }
+            catch (ReflectiveOperationException | RuntimeException error) {
+                session.stopBattery();
+                ProbeLog.failure("MYDEVICES_PANEL_BATTERY_FAILED", error);
+            }
+        }
         if (!state.fresh()) setUnknownHint(session);
         else {
             View hint = session.body.findViewById(resource("id", "device_not_connected_hint_id"));
@@ -433,6 +454,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         Session session = sessions.remove(activity);
         if (session == null) return;
         session.stopData();
+        session.stopBattery();
         requests.remove(session.ticket);
         panels.entrySet().removeIf(entry -> entry.getValue() == session);
         links.entrySet().removeIf(entry -> entry.getValue() == session);
