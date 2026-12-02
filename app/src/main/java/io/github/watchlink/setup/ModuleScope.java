@@ -547,13 +547,52 @@ public final class ModuleScope {
     private static Boolean remoteWifiAutoSyncEnabled;
     private static Boolean remoteLiveWindowEnabled;
     private static HookedTarget healthMainTarget;
+    private static volatile boolean notifyRemovalSyncEnabled;
+    public static boolean notifyRemovalSyncEnabled() { return notifyRemovalSyncEnabled; }
+    public static void writeNotifyRemovalSyncEnabled(boolean enabled, Consumer<Boolean> callback) {
+        writeRemoteBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, enabled, callback);
+    }
+
     private static volatile HealthPurificationConfig purificationConfig = HealthPurificationConfig.DEFAULT;
 
     public static HealthPurificationConfig purificationConfig() { return purificationConfig; }
 
     public static void writePurificationSwitch(String key, boolean enabled, Consumer<Boolean> callback) {
         if (!HealthPurificationConfig.SWITCH_KEYS.contains(key)) throw new IllegalArgumentException("Unknown purification switch");
-        writeRemoteBoolean(key, enabled, callback);
+        writePurificationSwitches(List.of(key), enabled, callback);
+    }
+
+    public static void writePurificationSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
+        if (keys == null || keys.isEmpty()) throw new IllegalArgumentException("Empty purification switches");
+        List<String> copy = List.copyOf(keys);
+        for (String key : copy) {
+            if (!HealthPurificationConfig.SWITCH_KEYS.contains(key))
+                throw new IllegalArgumentException("Unknown purification switch");
+        }
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    for (String key : copy) editor.putBoolean(key, enabled);
+                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
+                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
     }
 
     public static void writePurificationHours(String key, int hours, Consumer<Boolean> callback) {
@@ -786,6 +825,7 @@ public final class ModuleScope {
                     if (written) {
                         remotePrefsSupported = true;
                         purificationConfig = HealthPurificationConfig.read(prefs.getAll());
+                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
                         remoteSleepStopVideoCustomPkgs = normalized;
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
@@ -821,6 +861,7 @@ public final class ModuleScope {
                     if (written) {
                         remotePrefsSupported = true;
                         purificationConfig = HealthPurificationConfig.read(prefs.getAll());
+                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
                         remoteMyDevicesTapTarget = normalized;
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
@@ -859,6 +900,7 @@ public final class ModuleScope {
                     if (written) {
                         remotePrefsSupported = true;
                         purificationConfig = HealthPurificationConfig.read(prefs.getAll());
+                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
                         if (WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC.equals(key)) {
                             remoteGameFlashbackLeadSec = value;
                         } else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC.equals(key)) {
@@ -895,6 +937,7 @@ public final class ModuleScope {
                     if (written) {
                         remotePrefsSupported = true;
                         purificationConfig = HealthPurificationConfig.read(prefs.getAll());
+                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
                         if (WatchLinkPrefs.KEY_ENABLED.equals(key)) remoteEnabled = enabled;
                         else if (WatchLinkPrefs.timerKey(key)) timerOptions = TimerOptions.read(prefs);
                         else if (WatchLinkPrefs.KEY_CALENDAR_ENABLED.equals(key)) remoteCalendarEnabled = enabled;
@@ -1142,6 +1185,7 @@ public final class ModuleScope {
         remoteNotifySilentFocusEnabled = null;
         remoteNotifySilentGameEnabled = null;
         remoteWechatSilentTakeoverEnabled = null;
+        notifyRemovalSyncEnabled = false;
         remoteNotifyDisconnectStageEnabled = null;
         remoteNotifyBurstThrottleEnabled = null;
         remoteNotifyBurstThrottleSec = null;
@@ -1203,6 +1247,7 @@ public final class ModuleScope {
         remoteNotifySilentFocusEnabled = null;
         remoteNotifySilentGameEnabled = null;
         remoteWechatSilentTakeoverEnabled = null;
+        notifyRemovalSyncEnabled = false;
         remoteNotifyDisconnectStageEnabled = null;
         remoteNotifyBurstThrottleEnabled = null;
         remoteNotifyBurstThrottleSec = null;
@@ -1251,6 +1296,7 @@ public final class ModuleScope {
                 SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
                 remotePrefsSupported = true;
                 purificationConfig = HealthPurificationConfig.read(prefs.getAll());
+                notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
                 remoteEnabled = prefs.contains(WatchLinkPrefs.KEY_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_ENABLED, false) : null;
                 timerOptions = TimerOptions.read(prefs);

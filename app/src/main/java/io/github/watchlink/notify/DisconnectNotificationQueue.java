@@ -140,6 +140,14 @@ public final class DisconnectNotificationQueue<T> {
         return entries.remove(dedupKey) != null;
     }
 
+    /** Generation-aware cancellation: an old removal must not erase a newer replacement. */
+    public synchronized boolean removeMatching(String key, java.util.function.Predicate<T> predicate) {
+        Entry<T> entry = entries.get(key);
+        if (entry == null || !predicate.test(entry.payload())) return false;
+        entries.remove(key);
+        return true;
+    }
+
     /** Clears all staged notifications (e.g., when toggle is disabled or bridge closes). */
     public synchronized void clear() {
         entries.clear();

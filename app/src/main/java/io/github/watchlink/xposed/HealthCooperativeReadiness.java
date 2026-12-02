@@ -116,6 +116,20 @@ final class HealthCooperativeReadiness {
         return routes != null && routes.size() == 1 && key != null && key.equals(identify.invoke(routes.get(0)));
     }
 
+    /** Worker-only; require a unique route and native identity-aware notification deletion. */
+    String notificationRemovalTarget() {
+        try {
+            List<?> primary = connectedDevices(mainDevices);
+            if (primary == null || primary.size() != 1) return null;
+            Object device = primary.get(0);
+            String key = (String) identify.invoke(device);
+            if (!onlyRouteMatches(key)) return null;
+            String expanded = (String) expand.invoke(device);
+            return Boolean.TRUE.equals(capabilityBit(expanded, 94))
+                    || Boolean.TRUE.equals(capabilityBit(expanded, 120)) ? DeviceToken.of(key) : null;
+        } catch (Exception unavailable) { return null; }
+    }
+
     String connectedToken() {
         try {
             List<?> primary = connectedDevices(mainDevices);

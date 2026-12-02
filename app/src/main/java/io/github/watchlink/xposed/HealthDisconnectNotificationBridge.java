@@ -70,6 +70,31 @@ final class HealthDisconnectNotificationBridge {
         wechatReplayGuard = guard;
     }
 
+    private volatile java.util.function.Predicate<Bundle> removalGuard;
+    private volatile java.util.function.Consumer<Boolean> removalConnectionObserver;
+
+    void setRemovalConnectionObserver(java.util.function.Consumer<Boolean> observer) {
+        removalConnectionObserver = observer;
+    }
+
+    private void updateWatchConnected(boolean connected) {
+        boolean changed = watchConnected != connected;
+        watchConnected = connected;
+        java.util.function.Consumer<Boolean> observer = removalConnectionObserver;
+        if (changed && observer != null) observer.accept(connected && bluetoothEnabled);
+    }
+
+    void setRemovalGuard(java.util.function.Predicate<Bundle> guard) { removalGuard = guard; }
+
+    void cancelStaged(String key, long postTime) {
+        queue.removeMatching(key, b -> b.getLong("data_extra_noty_posttime", 0) == postTime);
+    }
+
+    private boolean removalAllows(Bundle bundle) {
+        java.util.function.Predicate<Bundle> guard = removalGuard;
+        return guard == null || guard.test(bundle);
+    }
+
     private BroadcastReceiver stateReceiver;
     private Class<?> receiverClass;
     private Method receiverOnReceive;
@@ -207,7 +232,7 @@ final class HealthDisconnectNotificationBridge {
     void onWatchConnectionObserved(boolean connected) {
         if (!installed) return;
         boolean wasConnected = watchConnected;
-        watchConnected = connected;
+        updateWatchConnected(connected);
         if (connected && !wasConnected) {
             scheduleFlushLocked();
         } else if (!connected) {
@@ -335,9 +360,9 @@ final class HealthDisconnectNotificationBridge {
                             return;
                         }
                         Bundle inflight = inflightBundle.get();
-                        if (inflight != null) {
+                        if (inflight != null && removalAllows(inflight)) {
                             inflightBundle.remove();
-                            watchConnected = false;
+                            updateWatchConnected(false);
                             stageBundle(inflight);
                         }
                     });
@@ -371,11 +396,11 @@ final class HealthDisconnectNotificationBridge {
                     if (ACTION_CONNECTION_CHANGED.equals(action)) {
                         int state = readConnectStateFromIntent(intent);
                         if (state == CONNECT_STATE_CONNECTED) {
-                            watchConnected = true;
+                            updateWatchConnected(true);
                             try { worker.execute(HealthDisconnectNotificationBridge.this::scheduleFlushLocked); }
                             catch (RuntimeException ignored) {}
                         } else if (state == CONNECT_STATE_DISCONNECTED || state == CONNECT_STATE_FAILED) {
-                            watchConnected = false;
+                            updateWatchConnected(false);
                             try { worker.execute(HealthDisconnectNotificationBridge.this::cancelPendingFlushLocked); }
                             catch (RuntimeException ignored) {}
                         } else {
@@ -386,7 +411,7 @@ final class HealthDisconnectNotificationBridge {
                         int btState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
                         if (btState == BluetoothAdapter.STATE_OFF || btState == BluetoothAdapter.STATE_TURNING_OFF) {
                             bluetoothEnabled = false;
-                            watchConnected = false;
+                            updateWatchConnected(false);
                             try { worker.execute(HealthDisconnectNotificationBridge.this::cancelPendingFlushLocked); }
                             catch (RuntimeException ignored) {}
                         } else if (btState == BluetoothAdapter.STATE_ON) {
@@ -428,7 +453,7 @@ final class HealthDisconnectNotificationBridge {
         if (readiness != null) {
             boolean connected = readiness.readWatchDeviceInfo().connected();
             boolean wasConnected = watchConnected;
-            watchConnected = connected;
+            updateWatchConnected(connected);
             if (connected && !wasConnected) {
                 scheduleFlushLocked();
             }
@@ -499,6 +524,7 @@ final class HealthDisconnectNotificationBridge {
     }
 
     private void stageBundle(Bundle extras) {
+        if (!removalAllows(extras)) return;
         try {
             Bundle copy = new Bundle(extras);
             copy.remove(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST);
@@ -544,7 +570,7 @@ final class HealthDisconnectNotificationBridge {
         if (!installed || !settings.isNotifyDisconnectStageEnabled()) return;
         if (!watchConnected || !bluetoothEnabled) return;
         if (readiness != null && !readiness.readWatchDeviceInfo().connected()) {
-            watchConnected = false;
+            updateWatchConnected(false);
             return;
         }
         WeakReference<Object> ref = receiverRef;
@@ -592,7 +618,7 @@ final class HealthDisconnectNotificationBridge {
             replay.putExtras(copy);
             replay.putExtra(EXTRA_WATCHLINK_REPLAY, true);
             boolean current = queue.takeForDelivery(item, SystemClock.elapsedRealtime());
-            if (allowed && current) {
+            if (allowed && current && removalAllows(copy)) {
                 onReceive.invoke(receiver, app, replay);
                 deliveredCount++;
             }

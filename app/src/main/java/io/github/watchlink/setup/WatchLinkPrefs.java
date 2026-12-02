@@ -2,6 +2,7 @@ package io.github.watchlink.setup;
 
 /** Shared RemotePreferences group and keys used across WatchLink UI, Clock, Calendar, and Health. */
 public final class WatchLinkPrefs {
+    public static final String KEY_NOTIFY_REMOVAL_SYNC_ENABLED = "notify_removal_sync_enabled";
     public static final String GROUP = "watchlink_settings_v1";
     public static final String KEY_TIMER_ENABLED = "countdown_enabled";
     public static final String KEY_TIMER_LIVE = "countdown_live_window_enabled";

@@ -15,6 +15,7 @@ final class HostSettings {
     private final SharedPreferences local;
     // Strong reference prevents SharedPreferences' WeakHashMap from evicting the listener.
     private final SharedPreferences.OnSharedPreferenceChangeListener remoteListener;
+    private volatile Consumer<Boolean> notifyRemovalSyncChangedCallback;
     private volatile Runnable disabledCallback;
     private volatile Runnable timerChanged;
     private volatile Runnable calendarDisabledCallback;
@@ -50,6 +51,10 @@ final class HostSettings {
         this.local = Objects.requireNonNull(local);
         if (remote != null) {
             remoteListener = (prefs, key) -> {
+                if (key == null || WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED.equals(key)) {
+                    Consumer<Boolean> callback = notifyRemovalSyncChangedCallback;
+                    if (callback != null) callback.accept(isNotifyRemovalSyncEnabled());
+                }
                 if (key == null || WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED.equals(key)) {
                     Consumer<Boolean> callback = wechatSilentTakeoverChangedCallback;
                     if (callback != null) callback.accept(isWechatSilentTakeoverEnabled());
@@ -298,6 +303,14 @@ final class HostSettings {
 
     boolean isNotifySilentGameEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED);
+    }
+
+    boolean isNotifyRemovalSyncEnabled() {
+        return readBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED);
+    }
+
+    void onNotifyRemovalSyncChanged(Consumer<Boolean> callback) {
+        notifyRemovalSyncChangedCallback = callback;
     }
 
     boolean isNotifyDisconnectStageEnabled() {
@@ -683,6 +696,7 @@ final class HostSettings {
         notifySilentFocusChangedCallback = null;
         notifySilentGameChangedCallback = null;
         wechatSilentTakeoverChangedCallback = null;
+        notifyRemovalSyncChangedCallback = null;
         notifyDisconnectStageChangedCallback = null;
         notifyBurstThrottleChangedCallback = null;
         notifyBurstThrottleSecChangedCallback = null;

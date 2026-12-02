@@ -51,6 +51,38 @@ public class HostSettingsTest {
         }
     }
 
+    @Test public void notificationRemovalDefaultsOffAndUpdatesBothHosts() {
+        MemoryPrefs remote = new MemoryPrefs();
+        MemoryPrefs local = new MemoryPrefs();
+        HostSettings phone = new HostSettings(remote, local);
+        HostSettings daemon = new HostSettings(remote, new MemoryPrefs());
+        AtomicInteger changes = new AtomicInteger();
+        phone.onNotifyRemovalSyncChanged(enabled -> changes.incrementAndGet());
+        assertFalse(phone.isNotifyRemovalSyncEnabled());
+        assertFalse(daemon.isNotifyRemovalSyncEnabled());
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, true).commit();
+        assertFalse(phone.isNotifyRemovalSyncEnabled());
+        assertEquals(0, changes.get());
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, true).commit();
+        assertTrue(phone.isNotifyRemovalSyncEnabled());
+        assertTrue(daemon.isNotifyRemovalSyncEnabled());
+        HostSettings restarted = new HostSettings(remote, new MemoryPrefs());
+        assertTrue(restarted.isNotifyRemovalSyncEnabled());
+        restarted.close();
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false).commit();
+        assertFalse(phone.isNotifyRemovalSyncEnabled());
+        assertFalse(daemon.isNotifyRemovalSyncEnabled());
+        assertEquals(2, changes.get());
+        // Remote clear broadcasts a null key on supported Android versions.
+        for (var listener : new HashSet<>(remote.listeners)) listener.onSharedPreferenceChanged(remote, null);
+        assertEquals(3, changes.get());
+        phone.close(); daemon.close();
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, true).commit();
+        assertEquals(3, changes.get());
+        local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, true).commit();
+        assertTrue(new HostSettings(null, local).isNotifyRemovalSyncEnabled());
+    }
+
     @Test public void wechatTakeoverRemainsDisabledDespiteSavedOptIn() {
         MemoryPrefs remote = new MemoryPrefs();
         MemoryPrefs local = new MemoryPrefs();

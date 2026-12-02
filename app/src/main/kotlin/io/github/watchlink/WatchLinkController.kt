@@ -141,6 +141,7 @@ internal object WatchLinkController {
         ui = ui.copy(refreshing = true)
         try {
             refreshScope(forceScope)
+            if (!ui.notifyRemovalSyncSaving) ui = ui.copy(notifyRemovalSyncEnabled = ModuleScope.notifyRemovalSyncEnabled())
             if (!ui.purificationSaving) ui = ui.copy(purification = ModuleScope.purificationConfig())
             queryHosts()
             readChecks()
@@ -378,7 +379,7 @@ internal object WatchLinkController {
         ui.saving || ui.timerSaving || ui.calendarSaving || ui.wifiAutoSaving || ui.liveWindowSaving
             || ui.gameFlashbackSaving || ui.notifyMuteDndSaving || ui.notifySilentPushSaving
             || ui.notifySilentFocusSaving || ui.notifySilentGameSaving || ui.wechatSilentTakeoverSaving
-            || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
+            || ui.notifyRemovalSyncSaving || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
             || ui.batteryPhoneFullWatchSaving || ui.batteryPhoneLowWatchSaving
             || ui.batteryWatchFullPhoneSaving || ui.batteryWatchLowPhoneSaving
             || ui.sleepAutoDndSaving || ui.wakeExitDndSaving || ui.sleepPauseMediaSaving
@@ -534,17 +535,49 @@ internal object WatchLinkController {
         }
     }
 
-    fun setPurificationSwitch(key: String, enabled: Boolean) {
-        if (!HealthPurificationConfig.SWITCH_KEYS.contains(key)) return
-        savePurification { callback -> ModuleScope.writePurificationSwitch(key, enabled, callback) }
+    fun setNotifyRemovalSyncEnabled(enabled: Boolean) {
+        if (ui.notifyRemovalSyncSaving) return
+        ++switchRevision
+        ui = ui.copy(notifyRemovalSyncSaving = true, message = null)
+        scope.launch {
+            try {
+                val saved = suspendCancellableCoroutine { continuation ->
+                    ModuleScope.writeNotifyRemovalSyncEnabled(enabled) { ok ->
+                        if (continuation.isActive) continuation.resume(ok)
+                    }
+                }
+                ui = ui.copy(notifyRemovalSyncEnabled = ModuleScope.notifyRemovalSyncEnabled(),
+                    message = if (saved) "已保存。通知清理仅对开启后同步的通知生效。" else "保存失败，请确认 LSPosed 远程配置可用。")
+            } finally {
+                ui = ui.copy(notifyRemovalSyncSaving = false)
+            }
+        }
+    }
+
+    fun setPurificationSwitches(keys: List<String>, enabled: Boolean) {
+        if (keys.isEmpty() || keys.any { !HealthPurificationConfig.SWITCH_KEYS.contains(it) }) return
+        val successMessage = when {
+            enabled && keys.size == HealthPurificationConfig.SWITCH_KEYS.size ->
+                "已开启全部净化开关。需停止华为运动健康后生效，建议重启手机一次。"
+            enabled ->
+                "已保存。开关需停止华为运动健康后生效，建议全部开启后重启手机一次。"
+            else ->
+                "已保存。需停止华为运动健康并重新启动后恢复原生状态。"
+        }
+        savePurification(successMessage) { callback ->
+            ModuleScope.writePurificationSwitches(keys, enabled, callback)
+        }
     }
 
     fun setPurificationHours(key: String, hours: Int) {
         if (!HealthPurificationConfig.isHoursKey(key) || !HealthPurificationConfig.validHours(hours)) return
-        savePurification { callback -> ModuleScope.writePurificationHours(key, hours, callback) }
+        savePurification(null) { callback -> ModuleScope.writePurificationHours(key, hours, callback) }
     }
 
-    private fun savePurification(write: (java.util.function.Consumer<Boolean>) -> Unit) {
+    private fun savePurification(
+        successMessage: String?,
+        write: (java.util.function.Consumer<Boolean>) -> Unit,
+    ) {
         if (ui.purificationSaving) return
         ++switchRevision
         ui = ui.copy(purificationSaving = true, message = null)
@@ -555,8 +588,10 @@ internal object WatchLinkController {
                         if (continuation.isActive) continuation.resume(ok)
                     })
                 }
-                ui = ui.copy(purification = ModuleScope.purificationConfig(),
-                    message = if (saved) "已保存。启动类净化需在运动健康下次启动时生效。" else "保存失败，请确认 LSPosed 远程配置可用。")
+                ui = ui.copy(
+                    purification = ModuleScope.purificationConfig(),
+                    message = if (saved) successMessage else "保存失败，请确认 LSPosed 远程配置可用。",
+                )
             } finally {
                 ui = ui.copy(purificationSaving = false)
             }

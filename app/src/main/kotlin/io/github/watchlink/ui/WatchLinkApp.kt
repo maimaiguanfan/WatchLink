@@ -110,6 +110,8 @@ internal data class WatchLinkUiState(
     val notifySilentFocusSaving: Boolean = false,
     val notifySilentGameSaving: Boolean = false,
     val wechatSilentTakeoverSaving: Boolean = false,
+    val notifyRemovalSyncEnabled: Boolean = false,
+    val notifyRemovalSyncSaving: Boolean = false,
     val notifyDisconnectStageSaving: Boolean = false,
     val notifyBurstThrottleSaving: Boolean = false,
     val batteryPhoneFullWatchSaving: Boolean = false,
@@ -398,6 +400,7 @@ internal data class WatchLinkUiState(
             effectiveNotifySilentFocusEnabled,
             effectiveNotifySilentGameEnabled,
             effectiveWechatSilentTakeoverEnabled,
+            notifyRemovalSyncEnabled,
             effectiveNotifyDisconnectStageEnabled,
             effectiveNotifyBurstThrottleEnabled,
             effectiveBatteryPhoneFullWatchEnabled,
@@ -410,7 +413,7 @@ internal data class WatchLinkUiState(
             effectiveSleepStopVideoEnabled,
             effectiveMyDevicesCardEnabled,
             effectiveWifiAutoEnabled,
-        ).count { it } + purification.enabledCount()
+        ).count { it } + purification.uiEnabledCount()
 }
 
 internal enum class WatchLinkPage(val title: String) {
@@ -440,13 +443,14 @@ internal fun WatchLinkScreen(
     onLiveWindowEnable: (Boolean) -> Unit,
     onGameFlashbackEnable: (Boolean) -> Unit,
     onGameFlashbackLeadSec: (Int) -> Unit,
-    onPurificationSwitch: (String, Boolean) -> Unit,
+    onPurificationSwitches: (List<String>, Boolean) -> Unit,
     onPurificationHours: (String, Int) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
     onWechatSilentTakeoverEnable: (Boolean) -> Unit,
+    onNotifyRemovalSyncEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleSec: (Int) -> Unit,
@@ -550,7 +554,7 @@ internal fun WatchLinkScreen(
                                 onOpenCalendar = onCalendar,
                                 onRefresh = onRefresh,
                             )
-                            WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitch, onPurificationHours)
+                            WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitches, onPurificationHours)
                             WatchLinkPage.LIVE -> livePage(
                                 state = state,
                                 onLiveWindowEnable = onLiveWindowEnable,
@@ -565,6 +569,7 @@ internal fun WatchLinkScreen(
                                 onNotifySilentFocusEnable = onNotifySilentFocusEnable,
                                 onNotifySilentGameEnable = onNotifySilentGameEnable,
                                 onWechatSilentTakeoverEnable = onWechatSilentTakeoverEnable,
+                                onNotifyRemovalSyncEnable = onNotifyRemovalSyncEnable,
                                 onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
                                 onNotifyBurstThrottleEnable = onNotifyBurstThrottleEnable,
                                 onNotifyBurstThrottleSec = onNotifyBurstThrottleSec,
@@ -657,7 +662,7 @@ private fun LazyListScope.homePage(
             HorizontalDivider()
             Menu(WatchLinkPage.MY_DEVICES.title, "在系统设备空间显示手表状态与电量") { openPage(WatchLinkPage.MY_DEVICES) }
             HorizontalDivider()
-            Menu(WatchLinkPage.PURIFICATION.title, "五项独立开关与后台同步间隔") { openPage(WatchLinkPage.PURIFICATION) }
+            Menu(WatchLinkPage.PURIFICATION.title, "后台仅留双核心进程，降低 CPU 与内存占用") { openPage(WatchLinkPage.PURIFICATION) }
             HorizontalDivider()
             Menu(WatchLinkPage.WIFI.title, "自动或批量同步手机 Wi-Fi 到手表") { openPage(WatchLinkPage.WIFI) }
         }
@@ -986,6 +991,7 @@ private fun LazyListScope.notificationsPage(
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
     onWechatSilentTakeoverEnable: (Boolean) -> Unit,
+    onNotifyRemovalSyncEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleSec: (Int) -> Unit,
@@ -1167,6 +1173,19 @@ private fun LazyListScope.notificationsPage(
                     }
                 }
             }
+        }
+    }
+
+    item("notify-removal-title") { SectionTitle("通知同步清理") }
+    item("notify-removal-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                "手机清除通知同步到手表",
+                "手机划掉、清空或应用撤回通知后，清理手表上对应通知。仅支持本次连接中已同步的通知；仅在应用内已读、手机通知仍保留时不触发。",
+                state.notifyRemovalSyncEnabled,
+                state.scope?.remotePrefsSupported() == true && !state.notifyRemovalSyncSaving,
+                onNotifyRemovalSyncEnable,
+            )
         }
     }
 
@@ -2798,70 +2817,197 @@ private val ShieldStatus = shield(false)
 
 private fun LazyListScope.purificationPage(
     state: WatchLinkUiState,
-    onSwitch: (String, Boolean) -> Unit,
+    onSwitches: (List<String>, Boolean) -> Unit,
     onHours: (String, Int) -> Unit,
 ) {
     val config = state.purification
     val canSave = state.scope?.remotePrefsSupported() == true && !state.purificationSaving
-    item("purification-intro") {
+    val healthVersion = state.checks?.healthVersion
+    val versionMismatch = healthVersion != null && healthVersion != HealthPurificationConfig.SUPPORTED_HEALTH_VERSION
+    val allEnabled = config.allSwitchesEnabled()
+    val anyEnabled = config.anySwitchEnabled()
+    val enabledGroups = config.uiEnabledCount()
+
+    item("purification-overview") {
         Card(Modifier.fillMaxWidth()) {
-            BasicComponent(title = "按需净化，默认全部关闭",
-                summary = "适配运动健康 17.0.10.330。保留手表连接、通知和 WatchLink 联动。启动类净化需在运动健康下次启动时生效；关闭后可在下次启动恢复。")
-            if (!canSave && !state.purificationSaving) {
-                BasicComponent(title = "远程配置暂不可用", summary = "请确认 LSPosed 已启用 WatchLink。")
+            BasicComponent(
+                title = when {
+                    allEnabled -> "后台净化已全部开启"
+                    anyEnabled -> "已开启 $enabledGroups / ${HealthPurificationConfig.UI_SWITCH_COUNT} 项净化"
+                    else -> "默认全部关闭，建议全部开启"
+                },
+                summary = "不影响运动健康前台正常使用、手表连接与 WatchLink 联动。全部开启后后台仅保留 :PhoneService 与 :DaemonService，主进程及其他辅助进程自动净化，降低 CPU 开销，内存占用压至约 170–280 MB。开关修改后需停止华为运动健康才能生效，建议全部开启后重启手机一次。适配官方运动健康 ${HealthPurificationConfig.SUPPORTED_HEALTH_VERSION}。",
+            )
+            if (versionMismatch) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "当前运动健康版本暂未适配",
+                    summary = "检测到 $healthVersion，净化目前仅适配 ${HealthPurificationConfig.SUPPORTED_HEALTH_VERSION}，版本不匹配时不生效。",
+                )
             }
-        }
-    }
-    val switches = listOf(
-        Triple(HealthPurificationConfig.RELEASE_MAIN, "释放闲置主进程",
-            "任务请求完成或异常断开后解除绑定，关闭保活账号同步，Daemon 独立恢复已授权的通知监听；无计划任务时提前收尾，空闲时清理界面，保留运动和正在使用的服务。健康数据可能在下次打开应用时补同步。"),
-        Triple(HealthPurificationConfig.DISABLE_MONITORS, "关闭性能与 ANR 监控",
-            "停用 APMS/DFX 的性能采集、ANR 监控与轮询。已加载的原生库不会立即释放。"),
-        Triple(HealthPurificationConfig.DISABLE_TELEMETRY, "关闭诊断日志上传",
-            "停止后台诊断日志上传任务与设备诊断触发；可能影响问题反馈的日志采集。"),
-        Triple(HealthPurificationConfig.THROTTLE_PERIODIC, "精简后台周期任务",
-            "暂停手机自身计步与运动三环提醒，跳过未使用的桌面组件任务，无组件时在广播处理结束、确认空闲后立即退出组件进程；保留手表数据同步，按下方间隔安排云同步与账号刷新。"),
-        Triple(HealthPurificationConfig.TRIM_STARTUP_SDKS, "精简启动 SDK",
-            "跳过海外推送、广告预初始化、WebView 预热与自动更新检查；网页仍可按需打开。海外推送和应用内推广可能不可用，手动更新不受拦截。"),
-        Triple(HealthPurificationConfig.RELEASE_ON_TASK_REMOVED, "激进后台模式",
-            "独立生效。返回桌面、切换应用、锁屏或划卡后自动停止非核心服务并释放主进程及辅助进程，仅保留 PhoneService、DaemonService；不依赖 PhoneService 已启动。后台冷启动允许原生任务运行，服务结束且系统确认主进程空闲后自动收尾，不再依赖启动记录完整，正常打开页面及外部授权返回期间保留前台会话。暂停训练计划和 WorkManager 后台任务，重新打开后恢复，通知监听由 Daemon 独立恢复。不保护运动、升级或传输，可能中断任务、丢失未保存数据；沙箱由系统随所属进程退出回收。"),
-    )
-    switches.forEach { (key, title, summary) ->
-        item(key) {
-            Card(Modifier.fillMaxWidth()) {
-                SwitchRow(title, summary, config.enabled(key), canSave) { onSwitch(key, it) }
-            }
-        }
-    }
-    item("purification-intervals") {
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(title = "后台周期（小时）", summary = "范围 1–168 小时。仅在「精简后台周期任务」开启时生效；系统可能因省电策略延迟执行。账号刷新间隔过长可能导致登录失效或云服务延迟，默认保留 1 小时。")
-            PurificationHoursField("后台云同步", HealthPurificationConfig.CLOUD_HOURS,
-                config.cloudHours(), canSave, onHours)
             HorizontalDivider()
-            PurificationHoursField("账号定时刷新", HealthPurificationConfig.TOKEN_HOURS,
-                config.tokenHours(), canSave, onHours)
+            if (!canSave && !state.purificationSaving) {
+                BasicComponent(
+                    title = "远程配置暂不可用",
+                    summary = "请确认 LSPosed 已启用 WatchLink 并勾选华为运动健康。",
+                )
+            } else {
+                BasicComponent(
+                    title = if (allEnabled) "已启用全部推荐净化" else "一键开启全部（推荐）",
+                    summary = if (allEnabled) {
+                        "开关需停止华为运动健康后生效，建议重启手机一次；关闭后同样需停止重启恢复"
+                    } else {
+                        "一次开启下方全部 ${HealthPurificationConfig.UI_SWITCH_COUNT} 项；开关需停止华为运动健康后生效，建议全部开启后重启手机一次"
+                    },
+                    endActions = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!allEnabled) {
+                                TextButton(
+                                    text = "全部开启",
+                                    enabled = canSave,
+                                    onClick = { onSwitches(HealthPurificationConfig.SWITCH_KEYS, true) },
+                                )
+                            }
+                            if (anyEnabled) {
+                                TextButton(
+                                    text = "全部关闭",
+                                    enabled = canSave,
+                                    onClick = { onSwitches(HealthPurificationConfig.SWITCH_KEYS, false) },
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    item("purification-process-title") { SectionTitle("核心进程净化") }
+    item("purification-process-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "释放闲置主进程",
+                summary = "关闭保活账号同步并及时解绑后台任务，由 Daemon 独立维护通知监听；主进程后台空闲时自动清理，保留进行中的运动与活跃服务。",
+                checked = config.releaseMain(),
+                enabled = canSave,
+                onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.RELEASE_MAIN), it) },
+            )
+            HorizontalDivider()
+            SwitchRow(
+                title = "退后台彻底净化",
+                summary = "返回桌面、切换应用、锁屏或划卡后，自动停止非核心服务并释放主进程与全部辅助进程，后台仅保留 :PhoneService 与 :DaemonService，重新打开自动恢复。手机运动记录、固件升级或传输时请保持前台，退后台可能中断。",
+                checked = config.releaseOnTaskRemoved(),
+                enabled = canSave,
+                onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.RELEASE_ON_TASK_REMOVED), it) },
+            )
+        }
+    }
+
+    val overheadSummary = buildString {
+        append("停用性能与 ANR 监控、诊断日志上传，跳过广告预加载、海外推送、WebView 预热及自动更新检查；网页与手动更新正常使用，停止华为运动健康后生效。")
+        if (config.overheadPartial()) append("（当前仅部分旧项生效，重新开关可同步全部）")
+    }
+
+    item("purification-background-title") { SectionTitle("后台任务与启动精简") }
+    item("purification-background-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "关闭监控、日志与启动冗余",
+                summary = overheadSummary,
+                checked = config.overheadAnyEnabled(),
+                enabled = canSave,
+                onCheckedChange = { onSwitches(HealthPurificationConfig.OVERHEAD_KEYS, it) },
+            )
+            HorizontalDivider()
+            SwitchRow(
+                title = "精简后台周期任务",
+                summary = "暂停手机自身计步与运动三环提醒，跳过未使用的桌面小组件任务并即时退出闲置组件进程；保留手表数据同步，并按下方间隔安排云同步与账号刷新。",
+                checked = config.throttlePeriodic(),
+                enabled = canSave,
+                onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.THROTTLE_PERIODIC), it) },
+            )
+            ExpandableSection(visible = config.throttlePeriodic()) {
+                HorizontalDivider()
+                PurificationHoursField(
+                    title = "后台云同步间隔（小时）",
+                    description = "当前：${config.cloudHours()} 小时（默认 ${HealthPurificationConfig.DEFAULT_CLOUD_HOURS} 小时，范围 ${HealthPurificationConfig.MIN_HOURS}–${HealthPurificationConfig.MAX_HOURS} 小时）",
+                    key = HealthPurificationConfig.CLOUD_HOURS,
+                    hours = config.cloudHours(),
+                    enabled = canSave,
+                    onSave = onHours,
+                )
+                HorizontalDivider()
+                PurificationHoursField(
+                    title = "账号定时刷新间隔（小时）",
+                    description = "当前：${config.tokenHours()} 小时（默认 ${HealthPurificationConfig.DEFAULT_TOKEN_HOURS} 小时；过长可能导致登录失效或云服务延迟）",
+                    key = HealthPurificationConfig.TOKEN_HOURS,
+                    hours = config.tokenHours(),
+                    enabled = canSave,
+                    onSave = onHours,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun PurificationHoursField(title: String, key: String, hours: Int, enabled: Boolean,
-                                  onSave: (String, Int) -> Unit) {
+private fun PurificationHoursField(
+    title: String,
+    description: String,
+    key: String,
+    hours: Int,
+    enabled: Boolean,
+    onSave: (String, Int) -> Unit,
+) {
     var input by rememberSaveable(key, hours) { mutableStateOf(hours.toString()) }
     var error by remember(key) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("$title · 已保存 $hours 小时", fontSize = 15.sp, color = InterfaceColors.onSurface)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextField(value = input, onValueChange = { input = it; error = false },
-                label = "1–168 小时", singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-            TextButton(text = "保存", enabled = enabled, onClick = {
-                val parsed = HealthPurificationConfig.parseHours(input)
-                error = parsed == null
-                if (parsed != null) onSave(key, parsed)
-            })
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = InterfaceColors.onSurface,
+        )
+        Text(
+            text = description,
+            fontSize = 12.sp,
+            color = InterfaceColors.onSurfaceVariantSummary,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextField(
+                value = input,
+                onValueChange = { raw ->
+                    input = raw.filter { it.isDigit() }.take(3)
+                    error = false
+                },
+                label = "${HealthPurificationConfig.MIN_HOURS} ~ ${HealthPurificationConfig.MAX_HOURS} 小时",
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "保存",
+                enabled = enabled && input.isNotBlank(),
+                onClick = {
+                    val parsed = HealthPurificationConfig.parseHours(input)
+                    error = parsed == null
+                    if (parsed != null) onSave(key, parsed)
+                },
+            )
         }
-        if (error) Text("请输入 1–168 之间的整数小时", color = InterfaceColors.onSurfaceVariantSummary, fontSize = 12.sp)
+        ExpandableSection(visible = error) {
+            Text(
+                text = "请输入 ${HealthPurificationConfig.MIN_HOURS} ~ ${HealthPurificationConfig.MAX_HOURS} 之间的整数小时",
+                color = InterfaceColors.error,
+                fontSize = 12.sp,
+            )
+        }
     }
 }

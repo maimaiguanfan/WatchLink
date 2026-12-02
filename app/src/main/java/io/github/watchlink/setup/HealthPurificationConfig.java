@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 public record HealthPurificationConfig(boolean releaseMain, boolean disableMonitors,
         boolean disableTelemetry, boolean throttlePeriodic, boolean trimStartupSdks,
         boolean releaseOnTaskRemoved, int cloudHours, int tokenHours) {
+    public static final String SUPPORTED_HEALTH_VERSION = "17.0.10.330";
     public static final String RELEASE_MAIN = "health_release_main";
     public static final String DISABLE_MONITORS = "health_disable_monitors";
     public static final String DISABLE_TELEMETRY = "health_disable_telemetry";
@@ -16,8 +17,11 @@ public record HealthPurificationConfig(boolean releaseMain, boolean disableMonit
     public static final String RELEASE_ON_TASK_REMOVED = "health_release_on_task_removed";
     public static final String CLOUD_HOURS = "health_cloud_interval_hours";
     public static final String TOKEN_HOURS = "health_token_interval_hours";
+    public static final List<String> OVERHEAD_KEYS = List.of(
+            DISABLE_MONITORS, DISABLE_TELEMETRY, TRIM_STARTUP_SDKS);
     public static final List<String> SWITCH_KEYS = List.of(RELEASE_MAIN, DISABLE_MONITORS,
             DISABLE_TELEMETRY, THROTTLE_PERIODIC, TRIM_STARTUP_SDKS, RELEASE_ON_TASK_REMOVED);
+    public static final int UI_SWITCH_COUNT = 4;
     public static final int MIN_HOURS = 1;
     public static final int MAX_HOURS = 168;
     public static final int DEFAULT_CLOUD_HOURS = 6;
@@ -61,6 +65,17 @@ public record HealthPurificationConfig(boolean releaseMain, boolean disableMonit
     }
 
     public int enabledCount() { return (int) SWITCH_KEYS.stream().filter(this::enabled).count(); }
+    public boolean overheadAnyEnabled() { return disableMonitors || disableTelemetry || trimStartupSdks; }
+    public boolean overheadAllEnabled() { return disableMonitors && disableTelemetry && trimStartupSdks; }
+    public boolean overheadPartial() { return overheadAnyEnabled() && !overheadAllEnabled(); }
+    public boolean anySwitchEnabled() { return enabledCount() > 0; }
+    public boolean allSwitchesEnabled() {
+        return releaseMain && releaseOnTaskRemoved && throttlePeriodic && overheadAllEnabled();
+    }
+    public int uiEnabledCount() {
+        return (releaseMain ? 1 : 0) + (releaseOnTaskRemoved ? 1 : 0)
+                + (throttlePeriodic ? 1 : 0) + (overheadAnyEnabled() ? 1 : 0);
+    }
     public long cloudIntervalMillis() { return TimeUnit.HOURS.toMillis(cloudHours); }
     public long tokenIntervalMillis() { return TimeUnit.HOURS.toMillis(tokenHours); }
 

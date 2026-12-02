@@ -69,6 +69,7 @@ final class HealthDaemonLiveBridge {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private HostSettings settings;
+    private volatile HealthNotificationRemovalBridge.Capture removalCapture;
     private volatile HealthWechatTakeover.Capture wechatCapture;
     private BroadcastReceiver syncReceiver;
     private LiveRefreshEndpoint refreshEndpoint;
@@ -132,6 +133,7 @@ final class HealthDaemonLiveBridge {
                 if (active) {
                     Object arg = chain.getArg(0);
                     if (arg instanceof StatusBarNotification sbn) {
+                        if (removalCapture != null) removalCapture.accept(sbn, false);
                         Notification n = sbn.getNotification();
                         if (TargetProfile.HEALTH.packageName.equals(sbn.getPackageName())
                                 && n != null && n.extras != null
@@ -234,6 +236,7 @@ final class HealthDaemonLiveBridge {
                 if (active) {
                     Object arg = chain.getArg(0);
                     if (arg instanceof StatusBarNotification sbn) {
+                        if (removalCapture != null) removalCapture.accept(sbn, true);
                         closeIfTracked(sbn);
                         HealthWechatTakeover.Capture capture = wechatCapture;
                         if (capture != null) capture.remove(sbn);
@@ -252,6 +255,7 @@ final class HealthDaemonLiveBridge {
                 }
             });
 
+            removalCapture = new HealthNotificationRemovalBridge.Capture(app, hostSettings, worker);
             wechatCapture = new HealthWechatTakeover.Capture(app, hostSettings, worker);
             try { wechatCapture.install(); }
             catch (RuntimeException err) { ProbeLog.failure("WECHAT_CAPTURE_UNAVAILABLE", err); }
@@ -282,6 +286,7 @@ final class HealthDaemonLiveBridge {
         if (!closed.compareAndSet(false, true)) return;
         active = false;
         if (refreshEndpoint != null) { refreshEndpoint.close(); refreshEndpoint = null; }
+        if (removalCapture != null) { removalCapture.close(); removalCapture = null; }
         if (wechatCapture != null) { wechatCapture.close(); wechatCapture = null; }
         activeKeys.clear();
         activeGameKeys.clear();

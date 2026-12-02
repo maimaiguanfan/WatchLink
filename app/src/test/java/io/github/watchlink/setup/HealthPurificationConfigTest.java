@@ -49,4 +49,37 @@ public class HealthPurificationConfigTest {
         assertFalse(HealthPurificationConfig.isHoursKey(HealthPurificationConfig.RELEASE_MAIN));
         assertFalse(c.enabled("unknown"));
     }
+
+    @Test public void mergedOverheadGroupAndAllEnabledStateTrackUnderlyingKeys() {
+        assertEquals(3, HealthPurificationConfig.OVERHEAD_KEYS.size());
+        assertFalse(HealthPurificationConfig.DEFAULT.anySwitchEnabled());
+        assertFalse(HealthPurificationConfig.DEFAULT.allSwitchesEnabled());
+        assertFalse(HealthPurificationConfig.DEFAULT.overheadAnyEnabled());
+        assertFalse(HealthPurificationConfig.DEFAULT.overheadAllEnabled());
+        assertFalse(HealthPurificationConfig.DEFAULT.overheadPartial());
+        assertEquals(0, HealthPurificationConfig.DEFAULT.uiEnabledCount());
+
+        var partial = HealthPurificationConfig.read(Map.of(HealthPurificationConfig.DISABLE_MONITORS, true));
+        assertTrue(partial.overheadAnyEnabled());
+        assertFalse(partial.overheadAllEnabled());
+        assertTrue(partial.overheadPartial());
+        assertEquals(1, partial.uiEnabledCount());
+        assertFalse(partial.allSwitchesEnabled());
+
+        var overheadAll = HealthPurificationConfig.read(Map.of(
+                HealthPurificationConfig.DISABLE_MONITORS, true,
+                HealthPurificationConfig.DISABLE_TELEMETRY, true,
+                HealthPurificationConfig.TRIM_STARTUP_SDKS, true));
+        assertTrue(overheadAll.overheadAnyEnabled());
+        assertTrue(overheadAll.overheadAllEnabled());
+        assertFalse(overheadAll.overheadPartial());
+        assertEquals(1, overheadAll.uiEnabledCount());
+
+        var allData = new HashMap<String, Object>();
+        for (String key : HealthPurificationConfig.SWITCH_KEYS) allData.put(key, true);
+        var all = HealthPurificationConfig.read(allData);
+        assertTrue(all.anySwitchEnabled());
+        assertTrue(all.allSwitchesEnabled());
+        assertEquals(HealthPurificationConfig.UI_SWITCH_COUNT, all.uiEnabledCount());
+    }
 }
