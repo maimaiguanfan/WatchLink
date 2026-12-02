@@ -41,6 +41,8 @@ public final class LiveDeliverySources {
         return DeliveryIdentity.digest(p.packageName() + '\0' +
                 (DeliveryIdentity.valid(p.deliveryIdentity()) ? "order:" + p.deliveryIdentity() : "source:" + p.stableKey()));
     }
+    public static String keyFor(LiveWindowPayload p) { return "delivery:" + identity(p); }
+    public boolean canTrack(String key) { return aliases.containsKey(key) || aliases.size() < 128; }
     public boolean contains(String key) { return aliases.containsKey(key); }
     public int groupCount() { return groups.size(); }
 

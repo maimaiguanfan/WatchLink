@@ -21,9 +21,23 @@ public final class UmsSourceState {
     }
     private final Map<String, Push> pushes = new LinkedHashMap<>();
     private final Map<String, LiveWindowPayload> decisions = new LinkedHashMap<>();
+    private record Tombstone(LiveWindowPayload removed, long until) {}
+    private final Map<String, Tombstone> tombstones = new LinkedHashMap<>();
+    private static final long DELETE_HOLD_MS = 30_000L;
+    public boolean known(String key) {
+        return tombstones.containsKey(key) || decisions.containsKey(key) || pushes.containsKey(key)
+                || pushes.values().stream().anyMatch(p -> key.equals(p.decision));
+    }
+    private static boolean sameGeneration(LiveWindowPayload a, LiveWindowPayload b) {
+        return a.packageName().equals(b.packageName()) && a.businessKind().equals(b.businessKind())
+                && a.taskIdentity().equals(b.taskIdentity()) && a.deliveryIdentity().equals(b.deliveryIdentity())
+                && a.pickupIdentity().equals(b.pickupIdentity());
+    }
     private final Set<String> retired = new HashSet<>();
 
     public LiveWindowPayload push(Selector selector, LiveWindowPayload payload, long now) {
+        // A real subsequent push is a new observation, unlike a reread of an unchanged database row.
+        tombstones.remove(payload.stableKey());
         Push p = pushes.get(payload.stableKey());
         if (p == null) {
             if (pushes.size() >= LIMIT) return null;
@@ -36,6 +50,7 @@ public final class UmsSourceState {
         // invalidate the provider snapshot. They must not create a second, uncloseable watch card.
         if (!payload.stableKey().contains("ums:push:")) p.decision = payload.stableKey();
         bind(p);
+        if (p.decision != null) tombstones.remove(p.decision);
         if (p.decision == null && !payload.isGameFlashback()) return null;
         LiveWindowPayload baseline = decisions.get(p.decision);
         p.decisionAtPush = baseline == null ? null : baseline.contentFingerprint();
@@ -66,6 +81,20 @@ public final class UmsSourceState {
         return a.stableKey().equals(b.stableKey());
     }
     public Snapshot scan(List<LiveWindowPayload> rows, Set<String> unknown, boolean complete, long now) {
+        Set<String> unknownKeys = new HashSet<>(unknown);
+        Set<String> present = new HashSet<>();
+        for (LiveWindowPayload p : rows) present.add(p.stableKey());
+        boolean authoritative = complete;
+        tombstones.entrySet().removeIf(e -> now >= e.getValue().until
+                || authoritative && !present.contains(e.getKey()) && !unknownKeys.contains(e.getKey()));
+        List<LiveWindowPayload> accepted = new ArrayList<>();
+        for (LiveWindowPayload p : rows) {
+            Tombstone t = tombstones.get(p.stableKey());
+            if (t != null && sameGeneration(t.removed, p)) { unknownKeys.remove(p.stableKey()); continue; }
+            tombstones.remove(p.stableKey()); accepted.add(p);
+        }
+        unknownKeys.removeAll(tombstones.keySet());
+        rows = accepted;
         if (complete) decisions.clear();
         for (LiveWindowPayload p : rows) {
             if (decisions.size() < LIMIT || decisions.containsKey(p.stableKey())) decisions.put(p.stableKey(), p);
@@ -80,7 +109,7 @@ public final class UmsSourceState {
             LiveWindowPayload current = decisions.get(p.decision);
             if (current != null && !sameTask(p.payload, current)) { it.remove(); continue; }
             if (now - p.seen >= LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS
-                    || (complete && p.decision != null && !result.containsKey(p.decision) && !unknown.contains(p.decision))) {
+                    || (complete && p.decision != null && !result.containsKey(p.decision) && !unknownKeys.contains(p.decision))) {
                 it.remove(); continue;
             }
             // A live push can precede the provider update. Re-reading the unchanged row is not
@@ -95,24 +124,30 @@ public final class UmsSourceState {
             }
             // A mapped push is represented by its authoritative decision row, including its removal.
             if (p.decision == null && p.payload.isGameFlashback()) result.putIfAbsent(p.payload.stableKey(), p.payload);
-            else if (p.decision != null && !result.containsKey(p.decision) && !complete) unknown.add(p.decision);
+            else if (p.decision != null && !result.containsKey(p.decision) && !complete) unknownKeys.add(p.decision);
         }
-        Set<String> retained = new HashSet<>(unknown);
+        Set<String> retained = new HashSet<>(unknownKeys);
         retained.addAll(result.keySet());
         return new Snapshot(List.copyOf(result.values()), Set.copyOf(retained), complete);
     }
-    public Set<String> remove(Selector selector) {
+    public Set<String> remove(Selector selector) { return remove(selector, 0); }
+    public Set<String> remove(Selector selector, long now) {
         List<Push> matches = new ArrayList<>();
         for (Push p : pushes.values()) if (p.selector.equals(selector)) matches.add(p);
         if (matches.size() != 1) return Set.of(); // Removal lacks cardId; a shared type/widget must be reconciled.
         Push p = matches.get(0); pushes.remove(p.payload.stableKey());
-        return Set.of(p.decision == null ? p.payload.stableKey() : p.decision);
+        String key = p.decision == null ? p.payload.stableKey() : p.decision;
+        if (tombstones.size() >= LIMIT) tombstones.remove(tombstones.keySet().iterator().next());
+        tombstones.put(key, new Tombstone(decisions.getOrDefault(key, p.payload), now + DELETE_HOLD_MS));
+        decisions.remove(key);
+        return Set.of(key);
     }
     public Set<String> takeRetired() { Set<String> keys = Set.copyOf(retired); retired.clear(); return keys; }
     public void clearGroup(boolean games) {
         pushes.values().removeIf(p -> p.payload.isGameFlashback() == games);
         decisions.values().removeIf(p -> p.isGameFlashback() == games);
+        tombstones.values().removeIf(t -> t.removed.isGameFlashback() == games);
         retired.removeIf(key -> key.startsWith(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX) == games);
     }
-    public void clear() { pushes.clear(); decisions.clear(); retired.clear(); }
+    public void clear() { pushes.clear(); decisions.clear(); tombstones.clear(); retired.clear(); }
 }

@@ -281,7 +281,8 @@ final class UmsFluidBridge {
 
     private void syncDecisionSnapshotOnWorker(String requestToken) {
         if (!installed || !anyLiveFeatureEnabled()) return;
-        io.github.watchlink.live.UmsDecisionScan collector = new io.github.watchlink.live.UmsDecisionScan(this::isPayloadEnabled);
+        io.github.watchlink.live.UmsDecisionScan collector = new io.github.watchlink.live.UmsDecisionScan(this::isPayloadEnabled,
+                key -> tracker.isActive(key) || sourcesState.known(key));
         long now = SystemClock.elapsedRealtime();
         boolean complete = false;
         try (Cursor c = app.getContentResolver().query(DECISION_SYSUI_URI, null, null, null, null)) {
@@ -300,6 +301,8 @@ final class UmsFluidBridge {
                         PantanalFluidParser.Capture capture = PantanalFluidParser.captureDecisionRow(
                                 readLong(c, service), readString(c, instance), readString(c, host),
                                 readString(c, domain), readString(c, subDomain), readString(c, business), readString(c, param));
+                        if (capture.payload() != null) capture = new PantanalFluidParser.Capture(capture.stableKey(),
+                                capture.payload().withObservation(now), capture.excluded());
                         collector.accept(capture);
                     }
                 }
@@ -344,12 +347,13 @@ final class UmsFluidBridge {
                 decoded.json, "", "");
         if (capture.excluded()) {
             closeCapturedKey(capture.stableKey());
-            for (String key : sourcesState.remove(new UmsSourceState.Selector(cardType, widgetCode))) closeCapturedKey(key);
+            for (String key : sourcesState.remove(new UmsSourceState.Selector(cardType, widgetCode), SystemClock.elapsedRealtime())) closeCapturedKey(key);
             scheduleDecisionSync(DEBOUNCE_SYNC_MS);
             return;
         }
         LiveWindowPayload parsed = capture.payload();
         if (!isPayloadEnabled(parsed)) return;
+        parsed = parsed.withObservation(SystemClock.elapsedRealtime());
         parsed = sourcesState.push(new UmsSourceState.Selector(cardType, widgetCode), parsed, SystemClock.elapsedRealtime());
         if (parsed == null) { scheduleDecisionSync(DEBOUNCE_SYNC_MS); return; }
         for (String key : sourcesState.takeRetired()) closeCapturedKey(key);
@@ -363,13 +367,13 @@ final class UmsFluidBridge {
 
     private void handleRemoveOnWorker(int cardType, String widget) {
         if (!installed) return;
-        for (String key : sourcesState.remove(new UmsSourceState.Selector(cardType, widget))) closeCapturedKey(key);
+        for (String key : sourcesState.remove(new UmsSourceState.Selector(cardType, widget), SystemClock.elapsedRealtime())) closeCapturedKey(key);
         scheduleDecisionSync(DEBOUNCE_SYNC_MS);
     }
 
     private void sendToHealth(LiveWindowPayload payload, boolean removal) {
         try {
-            LiveWindowWire.sendToHealth(app, payload);
+            LiveWindowWire.sendToHealth(app, removal ? payload.withObservation(SystemClock.elapsedRealtime()) : payload);
             ProbeLog.info((removal ? "UMS_LIVE_REMOVE" : "UMS_LIVE_FORWARD")
                     + " source=UMS live_event=" + payload.eventType());
         } catch (RuntimeException err) {

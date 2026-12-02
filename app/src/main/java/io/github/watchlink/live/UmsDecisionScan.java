@@ -9,15 +9,21 @@ public final class UmsDecisionScan {
     private final Set<String> retained = new HashSet<>();
     private final Predicate<LiveWindowPayload> enabled;
     private boolean complete = true;
-    public UmsDecisionScan(Predicate<LiveWindowPayload> enabled) { this.enabled = enabled; }
+    private final Predicate<String> known;
+    public UmsDecisionScan(Predicate<LiveWindowPayload> enabled) { this(enabled, key -> false); }
+    public UmsDecisionScan(Predicate<LiveWindowPayload> enabled, Predicate<String> known) {
+        this.enabled = enabled; this.known = known;
+    }
     public void accept(PantanalFluidParser.Capture capture) {
         if (capture.excluded()) return;
         LiveWindowPayload p = capture.payload();
         if (p == null) {
-            if (retained.size() <= 126) {
-                retained.add(capture.stableKey());
-                retained.add(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX + capture.stableKey());
-            } else complete = false;
+            for (String key : new String[]{capture.stableKey(),
+                    LiveWindowPayload.normalizeStableKey(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX + capture.stableKey())}) {
+                if (!known.test(key)) continue;
+                if (retained.size() < 128 || retained.contains(key)) retained.add(key);
+                else complete = false;
+            }
         } else if (enabled.test(p)) {
             if (rows.size() < 128) rows.add(p); else complete = false;
         }

@@ -82,12 +82,15 @@ final class HealthLiveWindowBridge {
     private volatile boolean receiving;
     // Only opaque occurrence keys survive a Health restart. A missed CLOSE can then be replayed.
     private final SharedPreferences timerLedger;
+    private final io.github.watchlink.live.LiveCardJournal cardJournal;
+    private String deliveryDevice;
     private static final String PUBLISHED = "publishedKeys";
     private final LiveWindowTracker tracker = new LiveWindowTracker();
     private final LiveWindowFlush pendingUpdates;
     private final LiveDeliveryRefresh activeDeliveryRefresh;
     private final LiveWindowDelivery delivery = new LiveWindowDelivery();
     private final LivePickupSources pickupSources = new LivePickupSources();
+    private final io.github.watchlink.live.LiveObservationOrder observationOrder = new io.github.watchlink.live.LiveObservationOrder();
     private final LiveTaskSources taskSources = new LiveTaskSources();
     private final LiveDeliverySources deliverySources = new LiveDeliverySources();
     private final Map<String, LiveRefreshSession> refreshSessions = new HashMap<>();
@@ -120,6 +123,9 @@ final class HealthLiveWindowBridge {
         this.app = app;
         this.settings = settings;
         this.timerLedger = app.getSharedPreferences(BuildConfig.APPLICATION_ID + ".timer_cards", Context.MODE_PRIVATE);
+        SharedPreferences cards = app.getSharedPreferences(BuildConfig.APPLICATION_ID + ".live_cards_v1", Context.MODE_PRIVATE);
+        this.cardJournal = new io.github.watchlink.live.LiveCardJournal(cards.getStringSet("cards", Set.of()),
+                values -> cards.edit().putStringSet("cards", values).commit());
         this.worker = worker;
         this.pendingUpdates = new LiveWindowFlush(tracker, worker, SystemClock::elapsedRealtime, payload -> {
             if (installed) dispatchTracked(payload);
@@ -156,9 +162,24 @@ final class HealthLiveWindowBridge {
                                     ? LiveWindowPayload.SOURCE_UMS : LiveWindowPayload.SOURCE_DAEMON;
                             if (!event) { handleRefreshMessage(intent, expectedSource); return; }
                             LiveWindowPayload payload = LiveWindowWire.fromIntent(intent, expectedSource);
+                            if (HealthLiveHandoff.present(intent)) {
+                                LiveAdmission admission = payload != null && LiveWindowPayload.SOURCE_DAEMON.equals(expectedSource)
+                                        ? prepareNotificationAdmission(payload) : null;
+                                boolean claimed = HealthLiveHandoff.finish(intent, admission != null);
+                                if (claimed || installed && payload != null && LiveWindowPayload.SOURCE_DAEMON.equals(expectedSource)) {
+                                    // Native fallback takes this source out of the live card immediately.
+                                    // Source ordering prevents a late rejection from closing a newer generation.
+                                    LiveWindowPayload update = claimed ? payload : payload.withOperation(LiveWindowPayload.OP_CLOSE);
+                                    LiveRefreshSession session = refreshSessions.get(expectedSource);
+                                    if (session != null) session.changed(update);
+                                    handleIncomingLocked(update);
+                                }
+                                if (!claimed && admission != null && admission.added()) cardJournal.closed(admission.identity());
+                                return;
+                            }
                             if (payload != null) {
                                 LiveRefreshSession session = refreshSessions.get(expectedSource);
-                                if (session != null) session.changed(payload.stableKey());
+                                if (session != null) session.changed(payload);
                                 startupEvents.put(payload.source() + ":" + payload.stableKey(),
                                     new PendingLive(new Intent(intent), expectedSource),
                                     intent.getLongExtra(LiveWindowWire.EXTRA_AT, 0L),
@@ -255,6 +276,7 @@ final class HealthLiveWindowBridge {
                 ProbeLog.failure("HEALTH_LIVE_DISPATCH", error);
             }
         }), System.currentTimeMillis(), SystemClock.elapsedRealtime());
+        pumpDelivery(); // Startup compensation runs even with no current source cards or a disabled toggle.
         requestSourceRefresh();
     }
 
@@ -280,6 +302,7 @@ final class HealthLiveWindowBridge {
             refreshSessions.clear(); refreshWaiting.clear();
             if (refreshFuture != null) { refreshFuture.cancel(false); refreshFuture = null; }
         } else if (changed) {
+            cardJournal.reconnect();
             // Only CLOSE may resume from memory. Opens require a fresh source event/snapshot.
             pumpDelivery();
             requestSourceRefresh();
@@ -333,11 +356,12 @@ final class HealthLiveWindowBridge {
         Set<String> present = new HashSet<>(snapshot.retained());
         present.addAll(session.changedKeys());
         for (LiveWindowPayload payload : snapshot.payloads()) present.add(payload.stableKey());
+        if (snapshot.complete()) observationOrder.snapshot(source, present, session.started());
         String prefix = LiveWindowPayload.SOURCE_UMS.equals(source) ? "ums:" : "daemon:";
         for (LiveWindowPayload close : tracker.reconcilePrefix(prefix, present, snapshot.complete())) dispatchCard(close);
         for (String key : snapshot.retained()) if (session.untouched(key)) tracker.touch(taskSources.touch(deliverySources.touch(pickupSources.touch(key, now), now), now), now);
         for (LiveWindowPayload payload : snapshot.payloads()) {
-            if (session.untouched(payload.stableKey())) handleIncomingLocked(payload);
+            if (session.mayApply(payload)) handleIncomingLocked(payload);
         }
         // Attach replacement aliases before removing missing ones, preserving a task across key changes.
         for (LiveWindowPayload change : pickupSources.reconcile(prefix, present, snapshot.complete()))
@@ -360,7 +384,14 @@ final class HealthLiveWindowBridge {
     private void scheduleDelivery() {
         if (deliveryFuture != null) { deliveryFuture.cancel(false); deliveryFuture = null; }
         if (!installed) return;
-        long delay = delivery.nextDelay(SystemClock.elapsedRealtime());
+        long now = SystemClock.elapsedRealtime();
+        String target = readiness == null ? null : readiness.connectedToken();
+        long delay = delivery.nextDelay(now);
+        long recoveryDelay = cardJournal.nextDelay(target, now);
+        if (recoveryDelay >= 0) delay = recoveryDelay;
+        // Unknown/ambiguous routing must never spin a ready queue or close another watch's card.
+        if ((target == null || "UNSUPPORTED".equals(readWatchSupport()))
+                && (delay >= 0 || cardJournal.size() > 0)) delay = 30_000L;
         if (delay >= 0) deliveryFuture = worker.schedule(this::pumpDelivery, delay, TimeUnit.MILLISECONDS);
     }
 
@@ -372,14 +403,31 @@ final class HealthLiveWindowBridge {
             onWatchConnectionObserved(false);
             return;
         }
+        String target = readiness == null ? null : readiness.connectedToken();
+        if (target == null || "UNSUPPORTED".equals(support)) { scheduleDelivery(); return; }
+        if (deliveryDevice != null && !deliveryDevice.equals(target)) {
+            cardJournal.requireRecovery(deliveryDevice);
+            // A queued close belongs to the old watch. Its durable identity will follow that watch.
+            delivery.clear();
+            tracker.closeSourceGroup(false);
+            pickupSources.clear(); deliverySources.clear(); taskSources.clear();
+            requestSourceRefresh();
+        }
+        deliveryDevice = target;
+        if (!recoverCards(target, now)) { scheduleDelivery(); return; }
         for (LiveWindowDelivery.Attempt attempt : delivery.due(now)) {
             if (attempt.payload().operation() != LiveWindowPayload.OP_CLOSE && !settings.isLiveWindowEnabled()) {
                 tracker.onRemove(attempt.key());
                 delivery.offer(attempt.payload().withOperation(LiveWindowPayload.OP_CLOSE), now);
                 continue;
             }
-            String mode = "UNSUPPORTED".equals(support) ? "FAILED" : dispatchJson(attempt.payload().toSmartEdgeJson());
+            var identity = io.github.watchlink.live.LiveCardJournal.Card.of(target, attempt.payload());
+            boolean closing = attempt.payload().operation() == LiveWindowPayload.OP_CLOSE;
+            // Persist before submitting: a crash after send still leaves the close identity on disk.
+            boolean prepared = closing || cardJournal.beforeOpen(identity);
+            String mode = prepared ? dispatchJson(attempt.payload().toSmartEdgeJson()) : "JOURNAL_BLOCKED";
             boolean submitted = isDispatchSuccess(mode);
+            if (submitted && closing) cardJournal.closed(identity);
             if (submitted && iconSync != null) iconSync.submitted(attempt.payload());
             delivery.complete(attempt, submitted, SystemClock.elapsedRealtime());
             lastDispatchMode = mode;
@@ -390,6 +438,14 @@ final class HealthLiveWindowBridge {
                     + " result=" + lastResult + " mode=" + mode);
         }
         scheduleDelivery();
+    }
+
+    private boolean recoverCards(String target, long now) {
+        return cardJournal.recover(target, now, card -> {
+            boolean sent = isDispatchSuccess(dispatchJson(card.closeJson()));
+            ProbeLog.info("HEALTH_LIVE_RECOVERY result=" + (sent ? "SUBMITTED" : "PENDING_RETRY"));
+            return sent;
+        });
     }
 
     void onSettingsFallbackChanged(boolean enabled) {
@@ -457,7 +513,7 @@ final class HealthLiveWindowBridge {
         activeDeliveryRefresh.close();
         if (deliveryFuture != null) deliveryFuture.cancel(false);
         if (refreshFuture != null) refreshFuture.cancel(false);
-        delivery.clear(); pickupSources.clear(); deliverySources.clear(); taskSources.clear(); refreshSessions.clear(); refreshWaiting.clear();
+        observationOrder.clear(); delivery.clear(); pickupSources.clear(); deliverySources.clear(); taskSources.clear(); refreshSessions.clear(); refreshWaiting.clear();
         settings.onLiveWindowChanged(null);
         settings.onGameFlashbackChanged(null);
         settings.onGameFlashbackLeadSecChanged(null);
@@ -584,7 +640,31 @@ final class HealthLiveWindowBridge {
         }
     }
 
+    private record LiveAdmission(io.github.watchlink.live.LiveCardJournal.Card identity, boolean added) {}
+    private LiveAdmission prepareNotificationAdmission(LiveWindowPayload p) {
+        if (!installed || !settings.isLiveWindowEnabled() || p.isGameFlashback()
+                || p.operation() == LiveWindowPayload.OP_CLOSE || !observationOrder.isCurrent(p)) return null;
+        String support = readWatchSupport();
+        if ("WATCH_DISCONNECTED".equals(support) || "UNSUPPORTED".equals(support)) return null;
+        pumpDelivery(); // Establish target routing before accepting ownership of this notification.
+        String target = readiness == null ? null : readiness.connectedToken();
+        if (target == null || !recoverCards(target, SystemClock.elapsedRealtime())) { scheduleDelivery(); return null; }
+        String key = LiveDeliverySources.eligible(p) ? LiveDeliverySources.keyFor(p)
+                : LivePickupSources.eligible(p) ? "pickup:" + p.pickupIdentity()
+                : LiveTaskSources.eligible(p) ? LiveTaskSources.keyFor(p) : p.stableKey();
+        boolean aliasCapacity = LiveDeliverySources.eligible(p) ? deliverySources.canTrack(p.stableKey())
+                : LivePickupSources.eligible(p) ? pickupSources.canTrack(p.stableKey())
+                : !LiveTaskSources.eligible(p) || taskSources.canTrack(p.stableKey());
+        // Reserve a card plus the two possible old-package retirement entries before claiming.
+        if (!aliasCapacity || !tracker.isActive(key) && tracker.activeCount() >= LiveWindowTracker.MAX_ACTIVE
+                || !delivery.canAdmit(key, 3, SystemClock.elapsedRealtime())) return null;
+        var identity = io.github.watchlink.live.LiveCardJournal.Card.of(target, p.withStableKey(key));
+        boolean added = !cardJournal.contains(identity);
+        return cardJournal.beforeOpen(identity) ? new LiveAdmission(identity, added) : null;
+    }
+
     private void handleIncomingLocked(LiveWindowPayload incoming) {
+        if (!observationOrder.accept(incoming)) return;
         try {
             handleSourceIncomingLocked(incoming);
         } finally {
@@ -730,6 +810,12 @@ final class HealthLiveWindowBridge {
         }
         if ("WATCH_DISCONNECTED".equals(support)) {
             onWatchConnectionObserved(false);
+            if (reliableCard(incoming)) {
+                // A disconnect can race handoff admission. Keep ownership, but require a fresh
+                // source confirmation on reconnect before replaying the queued open.
+                delivery.offer(incoming, SystemClock.elapsedRealtime());
+                delivery.requireConfirmation(incoming.stableKey());
+            }
             lastResult = "WATCH_DISCONNECTED";
             lastSource = incoming.source();
             return;
@@ -895,6 +981,7 @@ final class HealthLiveWindowBridge {
     private void expireOrphansLocked() {
         if (!installed) return;
         delivery.prune(SystemClock.elapsedRealtime());
+        pumpDelivery();
         requestSourceRefresh();
         for (LiveWindowPayload change : pickupSources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))
             handleCanonicalIncomingLocked(change);

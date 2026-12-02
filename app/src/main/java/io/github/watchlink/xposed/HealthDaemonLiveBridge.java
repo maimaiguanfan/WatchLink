@@ -78,10 +78,11 @@ final class HealthDaemonLiveBridge {
     private Method shortCriticalMethod;
     private volatile WeakReference<NotificationListenerService> listenerRef;
     private HealthListenerDiscovery listenerDiscovery;
+    private HealthLiveHandoff liveHandoff;
     private volatile long lastDndMuteLogElapsedMs;
     private volatile boolean watchSupported = true;
     private volatile boolean active;
-    private final ThreadLocal<Boolean> resumingWechat = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> resumingNativeNotification = new ThreadLocal<>();
 
     HealthDaemonLiveBridge(XposedInterface module, ClassLoader loader, Context app, SharedPreferences remotePrefs) {
         this.module = module;
@@ -104,6 +105,7 @@ final class HealthDaemonLiveBridge {
             settings = hostSettings;
 
             resolveOptionalNotificationMethods();
+            liveHandoff = new HealthLiveHandoff(app, worker);
             registerSyncReceiver(hostSettings);
             PhoneModeObserver observer = new PhoneModeObserver(app, worker);
             modeObserver = observer;
@@ -150,11 +152,12 @@ final class HealthDaemonLiveBridge {
                     () -> active && currentListener() == null);
 
             handles.add(buildHook(onPosted, "health.daemon.live.posted").intercept(chain -> {
-                if (Boolean.TRUE.equals(resumingWechat.get())) return chain.proceed();
+                if (Boolean.TRUE.equals(resumingNativeNotification.get())) return chain.proceed();
                 captureListener(chain.getThisObject());
                 if (active) {
                     Object arg = chain.getArg(0);
                     if (arg instanceof StatusBarNotification sbn) {
+                        if (liveHandoff != null) liveHandoff.cancel(sbn.getKey());
                         if (removalCapture != null) removalCapture.accept(sbn, false);
                         Notification n = sbn.getNotification();
                         if (TargetProfile.HEALTH.packageName.equals(sbn.getPackageName())
@@ -187,7 +190,7 @@ final class HealthDaemonLiveBridge {
                                     sbn.getPackageName(), category);
                             Object listener = chain.getThisObject();
                             if (capture.post(sbn, wechatQuiet,
-                                    () -> resumeWechat(onPosted, listener, sbn))) return null;
+                                    () -> resumeNativeNotification(onPosted, listener, sbn))) return null;
                         }
 
                         boolean regularEnabled = hostSettings.isLiveWindowEnabled();
@@ -206,10 +209,14 @@ final class HealthDaemonLiveBridge {
                                         } else {
                                             activeGameKeys.remove(sbn.getKey());
                                         }
-                                        forwardAsync(payload, false);
-                                        // Suppress duplicate ordinary watch notification in-place.
-                                        return null;
+                                        if (game) { forwardAsync(payload, false); return null; }
+                                        Object listener = chain.getThisObject();
+                                        if (liveHandoff != null && liveHandoff.offer(sbn.getKey(), payload,
+                                                () -> resumeNativeNotification(onPosted, listener, sbn))) return null;
+                                        // Saturation or shutdown retains the native callback immediately.
+                                        return chain.proceed();
                                     }
+                                    if (!game && liveHandoff != null) liveHandoff.nativeOnly(sbn.getKey());
                                 } else if (!holdLiveForQuiet) {
                                     closeIfTracked(sbn);
                                 }
@@ -259,6 +266,7 @@ final class HealthDaemonLiveBridge {
                 if (active) {
                     Object arg = chain.getArg(0);
                     if (arg instanceof StatusBarNotification sbn) {
+                        if (liveHandoff != null) liveHandoff.cancel(sbn.getKey());
                         if (removalCapture != null) removalCapture.accept(sbn, true);
                         closeIfTracked(sbn);
                         HealthWechatTakeover.Capture capture = wechatCapture;
@@ -269,7 +277,10 @@ final class HealthDaemonLiveBridge {
             }));
 
             hostSettings.onLiveWindowChanged(enabled -> {
-                if (!Boolean.TRUE.equals(enabled)) activeKeys.removeIf(k -> !activeGameKeys.contains(k));
+                if (!Boolean.TRUE.equals(enabled)) {
+                    activeKeys.removeIf(k -> !activeGameKeys.contains(k));
+                    if (liveHandoff != null) liveHandoff.releaseAll();
+                }
             });
             hostSettings.onGameFlashbackChanged(enabled -> {
                 if (!Boolean.TRUE.equals(enabled)) {
@@ -293,18 +304,18 @@ final class HealthDaemonLiveBridge {
     }
 
     /** Run on the notification listener's main thread; never retain or reuse an Xposed Chain. */
-    private void resumeWechat(Method posted, Object listener, StatusBarNotification original) {
+    private void resumeNativeNotification(Method posted, Object listener, StatusBarNotification original) {
         try {
             if (!(listener instanceof NotificationListenerService nls)) return;
             StatusBarNotification[] current = nls.getActiveNotifications(new String[]{original.getKey()});
             // A dismissal or newer update must not be resurrected by a delayed fallback.
             if (current == null || current.length != 1 || current[0].getPostTime() != original.getPostTime()) return;
-            resumingWechat.set(true);
+            resumingNativeNotification.set(true);
             posted.invoke(listener, original);
-            ProbeLog.info("WECHAT_CAPTURE_NATIVE_RESUMED source=DAEMON");
+            ProbeLog.info("NOTIFICATION_NATIVE_RESUMED source=DAEMON");
         } catch (Exception err) {
-            ProbeLog.failure("WECHAT_CAPTURE_NATIVE_RESUME_FAILED", err);
-        } finally { resumingWechat.remove(); }
+            ProbeLog.failure("NOTIFICATION_NATIVE_RESUME_FAILED", err);
+        } finally { resumingNativeNotification.remove(); }
     }
 
     synchronized void close() {
@@ -315,6 +326,7 @@ final class HealthDaemonLiveBridge {
         if (wechatCapture != null) { wechatCapture.close(); wechatCapture = null; }
         activeKeys.clear();
         activeGameKeys.clear();
+        if (liveHandoff != null) liveHandoff.close();
         if (listenerDiscovery != null) listenerDiscovery.close();
         listenerRef = null;
         if (modeObserver != null) {
@@ -364,7 +376,10 @@ final class HealthDaemonLiveBridge {
                         hostSettings.setLocalNotifySilentGameFallback(
                                 intent.getBooleanExtra("notifySilentGameEnabled", false));
                     }
-                    if (!enabled) activeKeys.removeIf(k -> !activeGameKeys.contains(k));
+                    if (!enabled) {
+                        if (liveHandoff != null) liveHandoff.releaseAll();
+                        activeKeys.removeIf(k -> !activeGameKeys.contains(k));
+                    }
                     if (!gameEnabled) {
                         activeKeys.removeAll(activeGameKeys);
                         activeGameKeys.clear();
@@ -435,6 +450,8 @@ final class HealthDaemonLiveBridge {
                 return;
             }
             if (settings == null || !settings.isLiveWindowEnabled()) return;
+            if (liveHandoff != null && !liveHandoff.snapshotAllowed()) return;
+            long observed = SystemClock.elapsedRealtime();
             StatusBarNotification[] current = listener.getActiveNotifications();
             if (current == null) return;
             complete = current.length <= 512;
@@ -446,6 +463,13 @@ final class HealthDaemonLiveBridge {
                 if (sbn == null) { complete = false; continue; }
                 LiveWindowPayload p = extractLivePayload(sbn);
                 if (p == null || p.isGameFlashback()) continue;
+                if (liveHandoff != null) {
+                    var route = liveHandoff.route(sbn.getKey());
+                    if (route == io.github.watchlink.live.LiveNotificationRoutes.Route.NATIVE) continue;
+                    if (route == io.github.watchlink.live.LiveNotificationRoutes.Route.PENDING) {
+                        retained.add(p.stableKey()); continue;
+                    }
+                }
                 String quiet = NotificationDndPolicy.evaluateSilentReason(
                         settings.isNotifyMuteDndEnabled(), settings.isNotifySilentFocusEnabled(), false, false,
                         dnd, focus, false, false, sbn.getPackageName(), sbn.getNotification().category);
@@ -455,7 +479,7 @@ final class HealthDaemonLiveBridge {
                     continue;
                 }
                 if (payloads.size() >= 128) { complete = false; break; }
-                payloads.add(p);
+                payloads.add(p.withObservation(observed));
                 if (activeKeys.size() < MAX_TRACKED_KEYS) activeKeys.add(sbn.getKey());
             }
         } catch (RuntimeException err) {
@@ -574,11 +598,12 @@ final class HealthDaemonLiveBridge {
     }
 
     private void forwardAsync(LiveWindowPayload payload, boolean removal) {
+        LiveWindowPayload captured = payload.withObservation(SystemClock.elapsedRealtime());
         try {
             worker.execute(() -> {
                 if (!active) return;
                 try {
-                    LiveWindowWire.sendToHealth(app, payload);
+                    LiveWindowWire.sendToHealth(app, captured);
                     ProbeLog.info((removal ? "DAEMON_LIVE_REMOVE" : "DAEMON_LIVE_FORWARD")
                             + " source=DAEMON live_event=" + payload.eventType());
                 } catch (RuntimeException err) {

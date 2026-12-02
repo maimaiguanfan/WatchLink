@@ -14,7 +14,7 @@ import io.github.watchlink.validation.DailyAlarmWire;
  * directly to com.huawei.health:PhoneService without waking WatchLink.
  */
 public final class LiveWindowWire {
-    public static final String ACTION = BuildConfig.APPLICATION_ID + ".live.EVENT_V1";
+    public static final String ACTION = BuildConfig.APPLICATION_ID + ".live.EVENT_V2";
     public static final long MAX_AGE_MS = 15_000L;
 
     private static final String EXTRA_SOURCE = "source";
@@ -55,6 +55,7 @@ public final class LiveWindowWire {
                 .putExtra("deliveryIdentity", payload.deliveryIdentity())
                 .putExtra("originPackage", payload.originPackage())
                 .putExtra("taskIdentity", payload.taskIdentity())
+                .putExtra("observed", payload.observedElapsed() >= 0 ? payload.observedElapsed() : SystemClock.elapsedRealtime())
                 .putExtra(EXTRA_AT, System.currentTimeMillis())
                 .putExtra(EXTRA_ELAPSED, SystemClock.elapsedRealtime());
     }
@@ -65,6 +66,8 @@ public final class LiveWindowWire {
         long elapsed = intent.getLongExtra(EXTRA_ELAPSED, -1L);
         if (!DailyAlarmWire.inWindow(at, elapsed, MAX_AGE_MS)) return null;
 
+        long observed = intent.getLongExtra("observed", -1L);
+        if (observed < 0 || observed > elapsed) return null;
         String key = intent.getStringExtra(EXTRA_KEY);
         if (key == null || key.trim().isEmpty()) return null;
         int op = intent.getIntExtra(EXTRA_OP, -1);
@@ -84,7 +87,7 @@ public final class LiveWindowWire {
         LiveWindowPayload payload = new LiveWindowPayload(
                 src, key, pkg, title, text, capTitle, capContent, event, progress, op,
                 intent.getStringExtra("pickupIdentity"), intent.getStringExtra("businessKind"),
-                intent.getStringExtra("deliveryIdentity"), intent.getStringExtra("originPackage"), intent.getStringExtra("taskIdentity"));
+                intent.getStringExtra("deliveryIdentity"), intent.getStringExtra("originPackage"), intent.getStringExtra("taskIdentity"), observed);
         if (op != LiveWindowPayload.OP_CLOSE && !payload.isValidForOpenOrUpdate()) return null;
         return payload;
     }

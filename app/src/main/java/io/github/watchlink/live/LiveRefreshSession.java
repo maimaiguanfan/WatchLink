@@ -16,10 +16,19 @@ public final class LiveRefreshSession {
     private final long started;
     private final Set<String> changed = new HashSet<>();
     private boolean overflow;
+    private final java.util.Map<String, Long> observations = new java.util.HashMap<>();
     public LiveRefreshSession(String token, long started) { this.token = token; this.started = started; }
+    public long started() { return started; }
     public void changed(String key) {
         if (changed.size() >= 128) overflow = true;
         else changed.add(key);
+    }
+    public void changed(LiveWindowPayload p) {
+        changed(p.stableKey());
+        if (!overflow) observations.merge(p.stableKey(), p.observedElapsed(), Math::max);
+    }
+    public boolean mayApply(LiveWindowPayload p) {
+        return untouched(p.stableKey()) || p.observedElapsed() > observations.getOrDefault(p.stableKey(), Long.MAX_VALUE);
     }
     private final java.util.Map<Integer, Snapshot> pages = new java.util.HashMap<>();
     private int expectedPages;

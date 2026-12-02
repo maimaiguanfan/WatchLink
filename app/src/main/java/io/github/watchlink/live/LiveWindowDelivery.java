@@ -132,8 +132,16 @@ public final class LiveWindowDelivery {
     }
 
     public void prune(long now) {
-        entries.values().removeIf(e -> e.desired.operation() == LiveWindowPayload.OP_CLOSE
+        entries.values().removeIf(e -> (e.desired.operation() == LiveWindowPayload.OP_CLOSE || e.needsConfirmation)
                 && now - e.seen >= RETAIN_MS);
+    }
+    public void requireConfirmation(String key) {
+        Entry e = entries.get(key);
+        if (e != null && e.desired.operation() != LiveWindowPayload.OP_CLOSE) e.needsConfirmation = true;
+    }
+    public boolean canAdmit(String key, int reserve, long now) {
+        prune(now);
+        return entries.size() + reserve - (entries.containsKey(key) ? 1 : 0) <= MAX_ENTRIES;
     }
     public int size() { return entries.size(); }
     public boolean pending(String key) { Entry e = entries.get(key); return e != null && e.pending; }

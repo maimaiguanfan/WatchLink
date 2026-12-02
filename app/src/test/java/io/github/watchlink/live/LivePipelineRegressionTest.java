@@ -139,7 +139,10 @@ public class LivePipelineRegressionTest {
     @Test public void pageReconciliationClosesOnlyTheMissingTaskAlias() {
         var tasks = new LiveTaskSources(); var a = row(1,"a","司机已到达"); var b = daemon("b","a","司机已到达");
         tasks.upsert(a,0); tasks.upsert(b,0);
-        assertTrue(tasks.reconcile("ums:",Set.of(),true).isEmpty());
+        var replacement = tasks.reconcile("ums:",Set.of(),true);
+        assertEquals(1, replacement.size());
+        assertNotEquals(LiveWindowPayload.OP_CLOSE, replacement.get(0).operation());
+        assertEquals(b.source(), replacement.get(0).source());
         assertEquals(1,tasks.reconcile("daemon:",Set.of(),true).size());
     }
     @Test public void unchangedDecisionTemplateCannotRollBackFresherPush() {

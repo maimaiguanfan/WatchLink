@@ -24,7 +24,8 @@ public record LiveWindowPayload(
         String businessKind,
         String deliveryIdentity,
         String originPackage,
-        String taskIdentity) {
+        String taskIdentity,
+        long observedElapsed) {
 
     public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
             String capsuleTitle, String capsuleContent, String eventType, int progress, int operation) {
@@ -52,25 +53,39 @@ public record LiveWindowPayload(
                 progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, "");
     }
 
+    public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
+            String capsuleTitle, String capsuleContent, String eventType, int progress, int operation,
+            String pickupIdentity, String businessKind, String deliveryIdentity, String originPackage, String taskIdentity) {
+        this(source, stableKey, packageName, title, text, capsuleTitle, capsuleContent, eventType, progress,
+                operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, -1L);
+    }
+
+    /** Capture time, not transport/flush time. Delayed sends must preserve this value. */
+    public LiveWindowPayload withObservation(long elapsed) {
+        return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind,
+                deliveryIdentity, originPackage, taskIdentity, elapsed);
+    }
+
     public LiveWindowPayload withTaskIdentity(String identity) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
                 capsuleContent, eventType, progress, operation, pickupIdentity, businessKind,
-                deliveryIdentity, originPackage, identity);
+                deliveryIdentity, originPackage, identity, observedElapsed);
     }
 
     public LiveWindowPayload withDeliveryIdentity(String identity, String origin) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, identity, origin, taskIdentity);
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, identity, origin, taskIdentity, observedElapsed);
     }
 
     public LiveWindowPayload withPackageName(String pkg) {
         return new LiveWindowPayload(source, stableKey, pkg, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, "", originPackage, "");
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, "", originPackage, "", observedElapsed);
     }
 
     public LiveWindowPayload withBusinessKind(String kind) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, kind, deliveryIdentity, originPackage, taskIdentity);
+                capsuleContent, eventType, progress, operation, pickupIdentity, kind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
     }
 
     public static final int OP_CREATE = 0;
@@ -109,7 +124,7 @@ public record LiveWindowPayload(
         deliveryIdentity = DeliveryIdentity.valid(deliveryIdentity) ? deliveryIdentity : "";
         originPackage = normalizePackage(originPackage == null ? packageName : originPackage);
         source = normalizeSource(source);
-        stableKey = sanitizeKey(stableKey);
+        stableKey = normalizeStableKey(stableKey);
         packageName = normalizePackage(packageName);
         title = sanitizeText(title, MAX_TITLE_LEN);
         text = sanitizeText(text, MAX_TEXT_LEN);
@@ -147,18 +162,18 @@ public record LiveWindowPayload(
     public LiveWindowPayload withOperation(int newOp) {
         return new LiveWindowPayload(
                 source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity);
+                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
     }
 
     public LiveWindowPayload withStableKey(String newKey) {
         return new LiveWindowPayload(
                 source, newKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity);
+                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
     }
 
     public LiveWindowPayload withPickupIdentity(String identity) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind, deliveryIdentity, originPackage, taskIdentity);
+                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
     }
 
     public int notificationId() {
@@ -188,8 +203,18 @@ public record LiveWindowPayload(
 
     /** Encodes SmartEdge JSON with an explicit {@code capsuleRemind} flag (used for game revive vibration alerts). */
     public String toSmartEdgeJson(boolean capsuleRemind) {
-        int nativeId = notificationId();
-        String key = notificationKey();
+        return encodeSmartEdge(capsuleRemind, notificationId());
+    }
+
+    /** Reuses the verified CLOSE encoder with the exact persisted native ID. */
+    public static String closeNativeCardJson(String pkg, int nativeId, String event) {
+        LiveWindowPayload close = new LiveWindowPayload(SOURCE_UMS, "", pkg, "", "", "", "",
+                event, -1, OP_CLOSE);
+        return close.encodeSmartEdge(false, nativeId);
+    }
+
+    private String encodeSmartEdge(boolean capsuleRemind, int nativeId) {
+        String key = "0|" + packageName + "|" + nativeId + "|watchlink-live|0";
         boolean hasProgress = progress >= 0;
         int liveType = hasProgress ? 3 : 1;
         // Health renders both members of each pair. Parser fallbacks can legitimately populate
@@ -306,12 +331,25 @@ public record LiveWindowPayload(
         };
     }
 
-    private static String sanitizeKey(String raw) {
+    public static String normalizeStableKey(String raw) {
         if (raw == null) return "";
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return "";
         if (trimmed.length() > MAX_KEY_LEN) {
-            return "h:" + sha256Hex(trimmed).substring(0, 32);
+            if (trimmed.startsWith(GAME_FLASHBACK_KEY_PREFIX)) {
+                String base = trimmed.substring(GAME_FLASHBACK_KEY_PREFIX.length());
+                String normalized = normalizeStableKey(base);
+                if (normalized.length() + GAME_FLASHBACK_KEY_PREFIX.length() <= MAX_KEY_LEN)
+                    return GAME_FLASHBACK_KEY_PREFIX + normalized;
+                String origin = base.startsWith("ums:") ? "ums:" : base.startsWith("daemon:") ? "daemon:" : "";
+                return GAME_FLASHBACK_KEY_PREFIX + origin + "h:" + sha256Hex(base).substring(0, 32);
+            }
+            String prefix = "";
+            for (String candidate : new String[]{"game-fb:ums:", "game-fb:daemon:", "clock-timer:",
+                    "ums:", "daemon:", "delivery:", "pickup:", "task:"}) {
+                if (trimmed.startsWith(candidate)) { prefix = candidate; break; }
+            }
+            return prefix + "h:" + sha256Hex(trimmed).substring(0, 32);
         }
         return trimmed;
     }

@@ -16,9 +16,9 @@ import io.github.watchlink.live.LiveRefreshSession.Snapshot;
 @RequiresApi(34)
 public final class LiveRefreshWire {
     // Separate actions keep an older host from treating the first page as a complete snapshot.
-    public static final String REQUEST = BuildConfig.APPLICATION_ID + ".live.REFRESH_V2";
-    public static final String SNAPSHOT = BuildConfig.APPLICATION_ID + ".live.SNAPSHOT_V2";
-    public static final String READY = BuildConfig.APPLICATION_ID + ".live.READY_V2";
+    public static final String REQUEST = BuildConfig.APPLICATION_ID + ".live.REFRESH_V3";
+    public static final String SNAPSHOT = BuildConfig.APPLICATION_ID + ".live.SNAPSHOT_V3";
+    public static final String READY = BuildConfig.APPLICATION_ID + ".live.READY_V3";
     public static final int MAX_ITEMS = 32;
     private LiveRefreshWire() {}
     private static Intent message(String action, String pkg) {

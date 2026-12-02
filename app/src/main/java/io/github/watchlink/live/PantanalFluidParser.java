@@ -24,7 +24,9 @@ public final class PantanalFluidParser {
     }
 
     /** Retain known identity even when an explicitly excluded source must close an existing card. */
-    public record Capture(String stableKey, LiveWindowPayload payload, boolean excluded) {}
+    public record Capture(String stableKey, LiveWindowPayload payload, boolean excluded) {
+        public Capture { stableKey = LiveWindowPayload.normalizeStableKey(stableKey); }
+    }
 
     private static final Set<String> SOURCE_PACKAGE_FIELDS = Set.of(
             "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
@@ -265,6 +267,29 @@ public final class PantanalFluidParser {
                     "daemon:" + sbnKey.trim(), packageName, "", config);
         }
         if (configured != null && !"DELIVERY".equals(configured.businessKind())) {
+            String currentTitle = firstNonEmptyStr(bigTitle, title);
+            String currentText = firstNonEmptyStr(bigText, text, subText, shortCriticalText);
+            SceneKind currentKind = classifyScene("", packageName, currentTitle + " " + currentText, Map.of());
+            SceneKind configKind = classifyScene("", packageName, displayEvidence(config), config);
+            if (currentKind != null && currentKind == configKind) {
+                Fields merged = new Fields(); merged.putAll(config);
+                for (String field : DELIVERY_DISPLAY_FIELDS) merged.remove(field);
+                // Preserve IDs, plates, tickets and merchants, but discard the old status presentation.
+                for (String field : List.of("waitTime", "waitText", "waitInfo", "etaText")) merged.remove(field);
+                merged.put("title", currentTitle); merged.put("text", currentText);
+                String status = currentTitle.isEmpty() ? currentText : currentText.isEmpty() || currentTitle.equals(currentText)
+                        ? currentTitle : currentTitle + " · " + currentText;
+                merged.put("statusText", status);
+                if (currentKind == SceneKind.QUEUE) merged.put("waitInfo", status);
+                // A current explicit gate wins over an older structured gate in the template.
+                if (currentKind == SceneKind.FLIGHT || currentKind == SceneKind.TRAIN) {
+                    var gate = GATE_PATTERN.matcher(status);
+                    if (gate.find()) merged.put(currentKind == SceneKind.FLIGHT ? "boardingGate" : "checkPort", gate.group(1));
+                }
+                LiveWindowPayload latest = extractFromFields(LiveWindowPayload.SOURCE_DAEMON,
+                        "daemon:" + sbnKey.trim(), packageName, "", merged);
+                if (latest != null) configured = latest;
+            }
             return deliveryMetadata(configured, config, originPackage);
         }
         if (configured != null && "DELIVERY".equals(configured.businessKind())
@@ -367,20 +392,18 @@ public final class PantanalFluidParser {
             "fluidTitle", "fluidContent", "capsuleTitle", "capsuleContent", "capsuleTextLeft", "capsuleTextRight",
             "mainContent", "subContent", "capsuleContent1", "capsuleContent2", "bigCardTitle", "smallCardTitle",
             "cardTitle", "mainTitle", "bigCardDescription", "smallCardDescription", "cardDescription", "subTitle",
-            "title", "text", "content", "statusText", "desc", "description", "primaryText", "secondaryText", "currentProgress", "totalProgress",
+            "title", "text", "content", "statusText", "desc", "description", "primaryText", "secondaryText",
+            "waitTime", "waitText", "waitInfo", "waitCount", "etaText", "currentProgress", "totalProgress",
             "progress", "progressCount", "bigCardProgress", "bigCardProgressMax", "smallCardProgress", "smallCardProgressMax");
 
     private static Fields deliveryLayers(String business, String param, String scene, String host) {
         Fields current = new Fields(); flattenJson(business, current, 0);
         Fields fallback = new Fields(); flattenJson(param, fallback, 0);
-        // Other business adapters keep their existing template/fallback semantics.
-        if (classifyScene(scene, host, displayEvidence(current), current) != SceneKind.DELIVERY
-                && classifyScene(scene, host, displayEvidence(fallback), fallback) != SceneKind.DELIVERY) {
-            flattenJson(business, fallback, 0);
-            return fallback;
+        if (classifyScene(scene, host, displayEvidence(current), current) == SceneKind.DELIVERY
+                || classifyScene(scene, host, displayEvidence(fallback), fallback) == SceneKind.DELIVERY) {
+            preferShallowDeliveryDisplay(business, current);
+            preferShallowDeliveryDisplay(param, fallback);
         }
-        preferShallowDeliveryDisplay(business, current);
-        preferShallowDeliveryDisplay(param, fallback);
         boolean hasCurrentDisplay = DELIVERY_DISPLAY_FIELDS.stream().anyMatch(k ->
                 current.get(k) instanceof String value && !value.isBlank());
         // Preserve one current presentation schema. A stale fluidTitle must not outrank a new mainContent.
@@ -641,7 +664,7 @@ public final class PantanalFluidParser {
         String queueNo = identifier(flat, "queueNo", "waitNo", "queueNumber", "tableNo");
         if (LiveWindowPayload.EVENT_QUEUE.equals(event) && !queueNo.isEmpty()) {
             String shop = firstNonEmpty(flat, "shopName", "merchantName", "appName", "title");
-            String waitInfo = firstNonEmpty(flat, "waitInfo", "waitTime", "waitCount", "content", "desc");
+            String waitInfo = firstNonEmpty(flat, "waitInfo", "waitTime", "waitCount", "statusText", "content", "text", "desc", "mainContent");
             String title = shop.isEmpty() ? "排队进度" : shop;
             String text = waitInfo.isEmpty() ? ("排号 " + queueNo) : ("排号 " + queueNo + " · " + waitInfo);
             LiveWindowPayload p = new LiveWindowPayload(

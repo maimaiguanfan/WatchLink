@@ -37,6 +37,7 @@ public final class LivePickupSources {
                 && (LiveWindowPayload.SOURCE_UMS.equals(p.source()) || LiveWindowPayload.SOURCE_DAEMON.equals(p.source()))
                 && PickupIdentity.valid(p.pickupIdentity());
     }
+    public boolean canTrack(String key) { return aliases.containsKey(key) || aliases.size() < 128; }
     public boolean contains(String rawKey) { return aliases.containsKey(rawKey); }
     public int groupCount() { return groups.size(); }
 
