@@ -59,6 +59,17 @@ public final class LiveCardJournal {
         if (!save(next)) { recovery.add(card); return false; }
         recovery.remove(card); return true;
     }
+    /** Transfer a failed close to durable recovery while this process is still alive. */
+    public boolean requireClose(Card card) {
+        if (!records.contains(card)) {
+            if (!canRecord(card)) return false;
+            Set<Card> next = new LinkedHashSet<>(records);
+            next.add(card);
+            if (!save(next)) return false;
+        }
+        recovery.add(card);
+        return true;
+    }
     public boolean blocked(String device) { return recovery.stream().anyMatch(c -> c.device().equals(device)); }
     /** Also used on an in-process watch handover: close old published identities before reuse. */
     public void requireRecovery(String device) {

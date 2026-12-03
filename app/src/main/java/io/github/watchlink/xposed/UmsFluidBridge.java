@@ -61,6 +61,7 @@ final class UmsFluidBridge {
                 if (this.installed && isPayloadEnabled(payload)) sendToHealth(payload, false);
             });
     private int incompleteSnapshotRetries;
+    private java.util.concurrent.ScheduledFuture<?> pushVisibilityCheck;
     private static final int MAX_SNAPSHOT_RETRIES = 3;
     private ContentObserver decisionObserver;
     private final LiveRefreshScheduler decisionSync = new LiveRefreshScheduler(worker,
@@ -363,6 +364,11 @@ final class UmsFluidBridge {
         }
         pendingUpdates.schedule();
         scheduleDecisionSync(DEBOUNCE_SYNC_MS);
+        if (pushVisibilityCheck != null) pushVisibilityCheck.cancel(false);
+        pushVisibilityCheck = worker.schedule(() -> {
+            pushVisibilityCheck = null;
+            if (installed && anyLiveFeatureEnabled()) syncDecisionSnapshotOnWorker();
+        }, 5_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     private void handleRemoveOnWorker(int cardType, String widget) {

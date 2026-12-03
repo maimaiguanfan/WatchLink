@@ -140,6 +140,11 @@ public final class PantanalFluidParser {
         String launchPkg = targetPackage(flat);
         String resolvedPkg = pickDisplayPackage(launchPkg, hostPackage);
         String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
+        if (safe(serviceInstanceId).isBlank() && !flat.ambiguous.contains("orderId")) {
+            String order = identifier(flat, "orderId");
+            if (!order.isEmpty() && isConcretePackage(resolvedPkg))
+                stableKey = "ums:order:" + DeliveryIdentity.digest(serviceId + "\0" + resolvedPkg + "\0" + order);
+        }
         String scene = safe(domain) + " " + safe(subDomain);
         boolean excluded = flat.excludedSource
                 || isExcludedSource(serviceId, hostPackage, launchPkg, subDomain, domain, "", flat)
@@ -293,7 +298,8 @@ public final class PantanalFluidParser {
             return deliveryMetadata(configured, config, originPackage);
         }
         if (configured != null && "DELIVERY".equals(configured.businessKind())
-                && DeliveryStage.of(configured) >= DeliveryStage.of(DeliveryStage.currentText(title, bigTitle, bigText, shortCriticalText, text, subText))) {
+                && (DeliveryStage.of(configured) > DeliveryStage.of(DeliveryStage.currentText(title, bigTitle, bigText, shortCriticalText, text, subText))
+                    || classifyScene("", packageName, safe(title) + " " + safe(bigTitle) + " " + safe(bigText) + " " + safe(text), Map.of()) != SceneKind.DELIVERY)) {
             return deliveryMetadata(configured, config, originPackage);
         }
 

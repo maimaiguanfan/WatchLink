@@ -32,7 +32,7 @@ public final class LiveTaskSources {
         aliases.put(p.stableKey(), new Alias(p, id, now, changed ? ++revision : old.changed));
         LiveWindowPayload previous = selected.get(id);
         boolean newer = previous == null || p.observedElapsed() >= 0 && p.observedElapsed() > previous.observedElapsed();
-        if (previous == null || awaitingFresh.remove(id) || changed && (old != null || newer)) {
+        if (previous == null || awaitingFresh.remove(id) || changed && (newer || p.observedElapsed() < 0 && old != null)) {
             selected.put(id, p.withStableKey("task:" + id)); owners.put(id, p.stableKey());
         }
         out.add(selected.get(id)); return out;

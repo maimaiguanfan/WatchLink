@@ -146,4 +146,101 @@ public class LiveContinuityTest {
         assertFalse(delivery.canAdmit("ums:new",3,0));
         assertTrue(delivery.canAdmit("ums:0",3,0));
     }
+
+    @Test public void sameDeliveryStageUsesCurrentEtaAndProgress() {
+        var current = PantanalFluidParser.parsePromotedNotification("eta", "com.sankuai.meituan", "美团", 2, true, "",
+                "{\"mainContent\":\"骑手正在配送\",\"subContent\":\"预计18分钟送达\"}",
+                "骑手正在配送", "预计3分钟送达", "", "", "3分钟", 90, 100, false);
+        assertNotNull(current);
+        assertFalse(current.toSmartEdgeJson().contains("18分钟"));
+        assertTrue(current.toSmartEdgeJson().contains("3分钟"));
+        assertEquals(90, current.progress());
+    }
+    @Test public void emptyServiceInstancesUseExplicitOrdersIndependently() {
+        var a = PantanalFluidParser.parseDecisionRow(507,"",PKG,"TRAVEL","taxi",
+                "{\"orderId\":\"a\",\"mainContent\":\"司机已到达\"}", "");
+        var b = PantanalFluidParser.parseDecisionRow(507,"",PKG,"TRAVEL","taxi",
+                "{\"orderId\":\"b\",\"mainContent\":\"司机已到达\"}", "");
+        assertNotEquals(a.stableKey(), b.stableKey());
+        assertEquals(2, new UmsSourceState().scan(List.of(a,b),Set.of(),true,0).payloads().size());
+    }
+    @Test public void crossSourceDelayedChangeDoesNotReplaceNewerTask() {
+        var tasks = new LiveTaskSources();
+        var a = row("shared","司机还有5分钟到达").withStableKey("daemon:a").withObservation(100);
+        var b = row("shared","司机已到达").withObservation(300);
+        tasks.upsert(a,100);
+        tasks.upsert(b,300);
+        assertEquals(b.title(),tasks.upsert(a.withObservation(200).withOperation(1),400).get(0).title());
+        var delayed = new LiveWindowPayload("DAEMON","daemon:a",PKG,"司机还有3分钟到达","","","","TAXI",-1,0)
+                .withTaskIdentity(a.taskIdentity()).withObservation(200);
+        assertEquals(b.title(),tasks.upsert(delayed,400).get(0).title());
+    }
+    @Test public void newPushSurvivesProviderLagButEventuallyReconciles() {
+        var state = new UmsSourceState();
+        var card = row("order","司机已到达");
+        var selector = new UmsSourceState.Selector(1,"taxi");
+        assertNotNull(state.push(selector,card,100));
+        assertEquals(1,state.scan(List.of(),Set.of(),true,380).payloads().size());
+        assertTrue(state.scan(List.of(),Set.of(),true,5100).payloads().isEmpty());
+        assertFalse(state.known(card.stableKey()));
+    }
+    @Test public void repeatedUnparseableRowsKeepSnapshotOnlyIdentity() {
+        var state = new UmsSourceState();
+        var card = row("order","司机已到达");
+        state.scan(List.of(card),Set.of(),true,0);
+        for (int i=1; i<=3; i++) {
+            var scan = new UmsDecisionScan(v -> true,state::known);
+            scan.accept(new PantanalFluidParser.Capture(card.stableKey(),null,false));
+            var captured = scan.finish(true);
+            var result = state.scan(captured.payloads(),captured.retained(),true,i);
+            assertTrue(result.retained().contains(card.stableKey()));
+            assertTrue(result.payloads().isEmpty());
+        }
+        state.scan(List.of(),Set.of(),true,4);
+        assertFalse(state.known(card.stableKey()));
+    }
+    @Test public void exhaustedCloseTransfersToJournalAndRetriesWithoutRestart() {
+        var delivery = new LiveWindowDelivery();
+        var card = row("order","司机已到达");
+        String device = "a".repeat(64);
+        var journal = new LiveCardJournal(Set.of(), values -> true);
+        var identity = LiveCardJournal.Card.of(device,card);
+        assertTrue(journal.beforeOpen(identity));
+        delivery.offer(card.withOperation(2),0);
+        for (long now : new long[]{0,1000,3000,7000}) delivery.complete(delivery.due(now).get(0),false,now);
+        var close = delivery.exhaustedClosures().get(0);
+        assertTrue(journal.requireClose(identity));
+        delivery.complete(close,true,7000);
+        assertEquals(0,delivery.size());
+        assertFalse(journal.recover(device,7000,c -> false));
+        assertEquals(1000,journal.nextDelay(device,7000));
+        assertTrue(journal.recover(device,8000,c -> true));
+        assertEquals(0,journal.size());
+    }
+
+    @Test public void exhaustedCloseSurvivesJournalWriteFailureAndPruning() {
+        var delivery = new LiveWindowDelivery();
+        var card = row("order","司机已到达");
+        delivery.offer(card.withOperation(2),0);
+        for (long now : new long[]{0,1000,3000,7000}) delivery.complete(delivery.due(now).get(0),false,now);
+        var journal = new LiveCardJournal(Set.of(),values -> false);
+        assertFalse(journal.requireClose(LiveCardJournal.Card.of("a".repeat(64),card)));
+        delivery.prune(3_600_000);
+        assertEquals(1,delivery.exhaustedClosures().size());
+        assertEquals(300_000,delivery.nextDelay(3_600_000));
+    }
+    @Test public void completionAlertIdentityClosesOnDisableAndAfterRestart() {
+        String device = "a".repeat(64);
+        var done = p("game-fb:ums:fixture:done","复活完成",100);
+        var identity = LiveCardJournal.Card.of(device,done);
+        var saved = new HashSet<String>();
+        var journal = new LiveCardJournal(Set.of(),values -> { saved.clear(); saved.addAll(values); return true; });
+        assertTrue(journal.beforeOpen(identity));
+        var restarted = new LiveCardJournal(saved,values -> true);
+        assertTrue(restarted.blocked(device));
+        assertTrue(restarted.recover(device,200,c -> c.id() == done.notificationId()));
+        assertTrue(journal.requireClose(identity));
+        assertTrue(journal.recover(device,200,c -> c.equals(identity)));
+        assertTrue(saved.isEmpty());
+    }
 }

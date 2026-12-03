@@ -128,12 +128,14 @@ public final class LiveWindowDelivery {
             if (e.pending && !e.needsConfirmation && e.attempts < MAX_ATTEMPTS)
                 delay = Math.min(delay, Math.max(0, e.due - now));
         }
+        // A failed journal handoff must remain eligible for another attempt.
+        if (delay == Long.MAX_VALUE && !exhaustedClosures().isEmpty()) return 300_000L;
         return delay == Long.MAX_VALUE ? -1 : delay;
     }
 
     public void prune(long now) {
         entries.values().removeIf(e -> (e.desired.operation() == LiveWindowPayload.OP_CLOSE || e.needsConfirmation)
-                && now - e.seen >= RETAIN_MS);
+                && e.attempts < MAX_ATTEMPTS && now - e.seen >= RETAIN_MS);
     }
     public void requireConfirmation(String key) {
         Entry e = entries.get(key);
@@ -145,5 +147,14 @@ public final class LiveWindowDelivery {
     }
     public int size() { return entries.size(); }
     public boolean pending(String key) { Entry e = entries.get(key); return e != null && e.pending; }
+    public List<Attempt> exhaustedClosures() {
+        List<Attempt> result = new ArrayList<>();
+        for (var item : entries.entrySet()) {
+            Entry e = item.getValue();
+            if (e.pending && e.desired.operation() == LiveWindowPayload.OP_CLOSE && e.attempts >= MAX_ATTEMPTS)
+                result.add(new Attempt(item.getKey(), e.revision, e.desired));
+        }
+        return result;
+    }
     public void clear() { entries.clear(); }
 }

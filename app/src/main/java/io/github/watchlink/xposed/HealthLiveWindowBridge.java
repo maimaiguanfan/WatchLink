@@ -103,6 +103,10 @@ final class HealthLiveWindowBridge {
     private final GameReviveCoordinator gameRevive = new GameReviveCoordinator();
     private final Map<String, ScheduledFuture<?>> reviveTimers = new HashMap<>();
     private final Map<String, ScheduledFuture<?>> doneCloseTimers = new HashMap<>();
+    private final Map<String, io.github.watchlink.live.LiveCardJournal.Card> doneCards = new HashMap<>();
+    private record DaemonState(boolean enabled, boolean game, boolean supported,
+                               boolean dnd, boolean silent, boolean focus, boolean gameSilent) {}
+    private DaemonState lastDaemonState;
 
     private BroadcastReceiver wireReceiver;
     private Method liveMgrSingleton;
@@ -298,6 +302,7 @@ final class HealthLiveWindowBridge {
                     settings.isNotifySilentFocusEnabled(), settings.isNotifySilentGameEnabled());
         }
         if (!connected) {
+            lastDaemonState = null;
             pickupSources.disconnected(); deliverySources.disconnected(); taskSources.disconnected();
             refreshSessions.clear(); refreshWaiting.clear();
             if (refreshFuture != null) { refreshFuture.cancel(false); refreshFuture = null; }
@@ -340,6 +345,10 @@ final class HealthLiveWindowBridge {
         if (!installed || !LiveRefreshWire.fresh(intent)) return;
         long now = SystemClock.elapsedRealtime();
         if (LiveRefreshWire.READY.equals(intent.getAction())) {
+            if (LiveWindowPayload.SOURCE_DAEMON.equals(source)) {
+                lastDaemonState = null;
+                syncDaemonCurrent();
+            }
             if (now - lastReadyRefresh >= 2_000L) { lastReadyRefresh = now; syncDaemonCurrent(); requestSourceRefresh(); }
             return;
         }
@@ -436,6 +445,10 @@ final class HealthLiveWindowBridge {
             ProbeLog.info("HEALTH_LIVE_SUBMISSION source=" + lastSource
                     + " live_op=" + LiveWindowPayload.opName(attempt.payload().operation())
                     + " result=" + lastResult + " mode=" + mode);
+        }
+        for (LiveWindowDelivery.Attempt close : delivery.exhaustedClosures()) {
+            var identity = io.github.watchlink.live.LiveCardJournal.Card.of(target, close.payload());
+            if (cardJournal.requireClose(identity)) delivery.complete(close, true, now);
         }
         scheduleDelivery();
     }
@@ -941,6 +954,13 @@ final class HealthLiveWindowBridge {
         LiveWindowPayload payload = useStandalone
                 ? alert.toStandaloneCompletionPayload(source)
                 : alert.toInPlaceRemindPayload(source);
+        io.github.watchlink.live.LiveCardJournal.Card doneIdentity = null;
+        if (useStandalone) {
+            String target = readiness == null ? null : readiness.connectedToken();
+            if (target == null || !recoverCards(target, SystemClock.elapsedRealtime())) return;
+            doneIdentity = io.github.watchlink.live.LiveCardJournal.Card.of(target, payload);
+            if (!cardJournal.beforeOpen(doneIdentity)) return;
+        }
         String mode = dispatchJson(payload.toSmartEdgeJson(true));
         lastDispatchMode = mode;
         lastSource = source;
@@ -949,14 +969,19 @@ final class HealthLiveWindowBridge {
                 + " standalone=" + useStandalone
                 + " mode=" + mode);
 
-        if (useStandalone && isDispatchSuccess(mode)) {
+        if (useStandalone) {
             String doneKey = payload.stableKey();
+            var previousIdentity = doneCards.put(doneKey, doneIdentity);
+            if (previousIdentity != null && !previousIdentity.equals(doneIdentity))
+                cardJournal.requireClose(previousIdentity);
             ScheduledFuture<?> oldDone = doneCloseTimers.remove(doneKey);
             if (oldDone != null) oldDone.cancel(false);
             ScheduledFuture<?> closeDone = worker.schedule(() -> {
                 doneCloseTimers.remove(doneKey);
                 if (!installed) return;
-                dispatchJson(payload.withOperation(LiveWindowPayload.OP_CLOSE).toSmartEdgeJson(false));
+                var identity = doneCards.remove(doneKey);
+                if (identity != null) cardJournal.requireClose(identity);
+                pumpDelivery();
             }, GAME_DONE_ALERT_CLOSE_MS, TimeUnit.MILLISECONDS);
             doneCloseTimers.put(doneKey, closeDone);
         }
@@ -976,6 +1001,9 @@ final class HealthLiveWindowBridge {
             future.cancel(false);
         }
         doneCloseTimers.clear();
+        for (var identity : doneCards.values()) cardJournal.requireClose(identity);
+        doneCards.clear();
+        if (installed) pumpDelivery();
     }
 
     private void expireOrphansLocked() {
@@ -1159,6 +1187,9 @@ final class HealthLiveWindowBridge {
                                    boolean notifySilentPushEnabled,
                                    boolean notifySilentFocusEnabled,
                                    boolean notifySilentGameEnabled) {
+        DaemonState state = new DaemonState(enabled, gameFlashbackEnabled, watchSupported,
+                notifyMuteDndEnabled, notifySilentPushEnabled, notifySilentFocusEnabled, notifySilentGameEnabled);
+        if (state.equals(lastDaemonState)) return;
         try {
             Intent sync = new Intent(DAEMON_SYNC_ACTION)
                     .setPackage(TargetProfile.HEALTH.packageName)
@@ -1171,6 +1202,7 @@ final class HealthLiveWindowBridge {
                     .putExtra("notifySilentFocusEnabled", notifySilentFocusEnabled)
                     .putExtra("notifySilentGameEnabled", notifySilentGameEnabled);
             app.sendBroadcast(sync);
+            lastDaemonState = state;
         } catch (RuntimeException ignored) {}
     }
 }

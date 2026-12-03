@@ -15,6 +15,7 @@ public final class UmsSourceState {
         String decision;
         String decisionAtPush;
         long seen;
+        boolean observedInDecision;
         Push(Selector selector, LiveWindowPayload payload, long now) {
             this.selector = selector; this.payload = payload; seen = now;
         }
@@ -23,6 +24,7 @@ public final class UmsSourceState {
     private final Map<String, LiveWindowPayload> decisions = new LinkedHashMap<>();
     private record Tombstone(LiveWindowPayload removed, long until) {}
     private final Map<String, Tombstone> tombstones = new LinkedHashMap<>();
+    private static final long PUSH_VISIBILITY_GRACE_MS = 5_000L;
     private static final long DELETE_HOLD_MS = 30_000L;
     public boolean known(String key) {
         return tombstones.containsKey(key) || decisions.containsKey(key) || pushes.containsKey(key)
@@ -53,6 +55,7 @@ public final class UmsSourceState {
         if (p.decision != null) tombstones.remove(p.decision);
         if (p.decision == null && !payload.isGameFlashback()) return null;
         LiveWindowPayload baseline = decisions.get(p.decision);
+        p.observedInDecision = baseline != null;
         p.decisionAtPush = baseline == null ? null : baseline.contentFingerprint();
         return payload.withStableKey(p.decision == null ? payload.stableKey() : p.decision);
     }
@@ -95,7 +98,7 @@ public final class UmsSourceState {
         }
         unknownKeys.removeAll(tombstones.keySet());
         rows = accepted;
-        if (complete) decisions.clear();
+        if (complete) decisions.keySet().removeIf(key -> !unknownKeys.contains(key));
         for (LiveWindowPayload p : rows) {
             if (decisions.size() < LIMIT || decisions.containsKey(p.stableKey())) decisions.put(p.stableKey(), p);
             else complete = false;
@@ -107,6 +110,13 @@ public final class UmsSourceState {
         while (it.hasNext()) {
             Push p = it.next(); bind(p);
             LiveWindowPayload current = decisions.get(p.decision);
+            if (result.containsKey(p.decision)) p.observedInDecision = true;
+            if (complete && p.decision != null && !result.containsKey(p.decision)
+                    && !unknownKeys.contains(p.decision) && !p.observedInDecision
+                    && now - p.seen < PUSH_VISIBILITY_GRACE_MS) {
+                result.put(p.decision, p.payload.withStableKey(p.decision));
+                continue;
+            }
             if (current != null && !sameTask(p.payload, current)) { it.remove(); continue; }
             if (now - p.seen >= LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS
                     || (complete && p.decision != null && !result.containsKey(p.decision) && !unknownKeys.contains(p.decision))) {
