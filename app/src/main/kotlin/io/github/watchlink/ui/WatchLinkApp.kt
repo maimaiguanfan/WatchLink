@@ -2818,7 +2818,7 @@ private fun LazyListScope.purificationPage(
     val config = state.purification
     val canSave = state.scope?.remotePrefsSupported() == true && !state.purificationSaving
     val healthVersion = state.checks?.healthVersion
-    val versionMismatch = healthVersion != null && healthVersion != HealthPurificationConfig.SUPPORTED_HEALTH_VERSION
+    val versionMismatch = healthVersion != null && healthVersion != HealthPurificationConfig.VERIFIED_HEALTH_VERSION
     val allEnabled = config.allSwitchesEnabled()
     val anyEnabled = config.anySwitchEnabled()
     val enabledGroups = config.uiEnabledCount()
@@ -2831,13 +2831,13 @@ private fun LazyListScope.purificationPage(
                     anyEnabled -> "已开启 $enabledGroups / ${HealthPurificationConfig.UI_SWITCH_COUNT} 项净化"
                     else -> "默认全部关闭，建议全部开启"
                 },
-                summary = "不影响运动健康前台正常使用、手表连接与 WatchLink 联动。全部开启后后台仅保留 :PhoneService 与 :DaemonService，主进程及其他辅助进程自动净化，降低 CPU 开销，内存占用压至约 170–280 MB。开关修改后需停止华为运动健康才能生效，建议全部开启后重启手机一次。适配官方运动健康 ${HealthPurificationConfig.SUPPORTED_HEALTH_VERSION}。",
+                summary = "不影响运动健康前台正常使用、手表连接与 WatchLink 联动。全部开启后后台仅保留 :PhoneService 与 :DaemonService，主进程及其他辅助进程自动净化，降低 CPU 开销，内存占用压至约 170–280 MB。开关修改后需停止华为运动健康才能生效，建议全部开启后重启手机一次。实测基线为官方运动健康 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION}，其他版本按实际接口逐项检查兼容性。",
             )
             if (versionMismatch) {
                 HorizontalDivider()
                 BasicComponent(
-                    title = "当前运动健康版本暂未适配",
-                    summary = "检测到 $healthVersion，净化目前仅适配 ${HealthPurificationConfig.SUPPORTED_HEALTH_VERSION}，版本不匹配时不生效。",
+                    title = "当前版本与实测基线不同",
+                    summary = "检测到 $healthVersion，实测基线为 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION}。不会仅因版本号不同停用净化；接口不兼容的项目会单独跳过并记录诊断。",
                 )
             }
             HorizontalDivider()

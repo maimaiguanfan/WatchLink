@@ -12,6 +12,7 @@ import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.BuildConfig;
+import io.github.watchlink.compat.HostContract;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
@@ -211,18 +212,21 @@ final class MyDevicesBridge {
      */
     private void installControlCenterRoute() {
         try {
-            if (!"17.25.15".equals(app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName)) {
-                ProbeLog.info("MYDEVICES_CONTROL_CENTER_UNAVAILABLE reason=HOST_VERSION");
-                return;
-            }
             Class<?> device = loadClass(IDEVICE_CLASS);
-            Method getId = device.getMethod("getMyDeviceId");
-            Method getPkg = device.getMethod("getDeviceAppPackage");
+            Method getId = HostContract.instance(device, "getMyDeviceId", String.class);
+            Method getPkg = HostContract.instance(device, "getDeviceAppPackage", String.class);
             MyDevicesControlCenterRoute route = new MyDevicesControlCenterRoute(
                     loadClass("com.oplus.mydevices.domain.entities.plugin.ClickEvent"));
-            Method build = loadClass("aa.Bg").getDeclaredMethod("buildDetailPanelClickEvent", device);
-            if (build.getReturnType() != List.class) throw new NoSuchMethodException("Click event ABI changed");
-            Method caller = loadClass("aa.Ag").getDeclaredMethod("e", device, boolean.class);
+            Method build = HostContract.declaredInstance(loadClass("aa.Bg"),
+                    "buildDetailPanelClickEvent", List.class, device);
+            Method caller = HostContract.declaredInstance(loadClass("aa.Ag"), "e",
+                    loadClass("com.oplus.mydevices.domain.entities.plugin.PanelDevice"), device, boolean.class);
+            if (build.getDeclaringClass().getClassLoader() != loader
+                    || caller.getDeclaringClass().getClassLoader() != loader) {
+                throw new NoSuchMethodException("Click event defining loader changed");
+            }
+            // No host-version gate: validate the observed native ABI before registering a hook.
+            module.deoptimize(caller);
             XposedInterface.HookBuilder builder = module.hook(build);
             if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.control.center.route");
             XposedInterface.HookHandle handle = builder.intercept(chain -> {
@@ -241,7 +245,6 @@ final class MyDevicesBridge {
                 }
             });
             synchronized (handles) { handles.add(handle); }
-            module.deoptimize(caller);
             ProbeLog.info("MYDEVICES_CONTROL_CENTER_HOOK_READY");
         } catch (Throwable error) {
             ProbeLog.failure("MYDEVICES_CONTROL_CENTER_HOOK_FAILED", error);

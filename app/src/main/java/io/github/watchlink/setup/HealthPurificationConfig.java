@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit;
 public record HealthPurificationConfig(boolean releaseMain, boolean disableMonitors,
         boolean disableTelemetry, boolean throttlePeriodic, boolean trimStartupSdks,
         boolean releaseOnTaskRemoved, int cloudHours, int tokenHours) {
-    public static final String SUPPORTED_HEALTH_VERSION = "17.0.10.330";
+    public static final String VERIFIED_HEALTH_VERSION = "17.0.10.330";
     public static final String RELEASE_MAIN = "health_release_main";
     public static final String DISABLE_MONITORS = "health_disable_monitors";
     public static final String DISABLE_TELEMETRY = "health_disable_telemetry";

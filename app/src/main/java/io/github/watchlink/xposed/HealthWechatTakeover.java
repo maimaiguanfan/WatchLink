@@ -82,15 +82,10 @@ final class HealthWechatTakeover {
         this.presentation = new HealthWechatPresentation(app, settings);
     }
 
-    static boolean supported(Context context) {
-        try {
-            return context.getPackageManager().getPackageInfo(HEALTH, 0).getLongVersionCode() == 1700010330L;
-        } catch (Exception ignored) { return false; }
-    }
-
     void install(AlarmObserverInstaller installer) {
-        String unavailable = !supported(app) ? "HOST_VERSION"
-                : !transport.isSyntheticReady() ? "TRANSPORT"
+        // The owning installer verifies the host signer. Resolve this feature's own
+        // exact method contracts below instead of rejecting a different version number.
+        String unavailable = !transport.isSyntheticReady() ? "TRANSPORT"
                 : !quietPolicy.isSilentPushReady() ? "SILENT_HOOK" : null;
         if (unavailable != null) {
             ProbeLog.info("WECHAT_TAKEOVER_UNSUPPORTED source=HEALTH reason=" + unavailable);
@@ -556,7 +551,8 @@ final class HealthWechatTakeover {
             this.app = app; this.settings = settings; this.worker = worker;
         }
         void install() {
-            if (!supported(app)) return;
+            // Capture uses Android APIs; native takeover is negotiated with the
+            // PhoneService peer only after its transport and method checks succeed.
             receiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
                     if (closed || intent == null || getSentFromUid() != Process.myUid()

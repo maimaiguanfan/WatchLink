@@ -26,6 +26,7 @@ import android.widget.Toast;
 import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.BuildConfig;
+import io.github.watchlink.compat.HostContract;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
@@ -105,9 +106,6 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         this.app = app;
         this.enabled = enabled;
         try {
-            if (!"17.25.15".equals(app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName)) {
-                throw new IllegalStateException("Unsupported native panel version");
-            }
             Class<?> host = load(HOST);
             baseClass = load(BASE);
             linksClass = load(LINKS);
@@ -118,8 +116,16 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             Class<?> state = load("com.oplus.mydevices.domain.entities.device.ConnectState");
             connected = state.getField("CONNECTED").get(null);
             disconnected = state.getField("DISCONNECTED").get(null);
-            Class<?> provider = load("aa.eE");
-            hooks.add(hook(host.getDeclaredMethod("d0")).intercept(chain -> {
+            // Derive the obfuscated provider interface from the native getter instead
+            // of requiring its old class name. Check the complete panel ABI first.
+            Method providerGetter = host.getDeclaredMethod("d0");
+            Class<?> provider = providerGetter.getReturnType();
+            if (!provider.isInterface() || provider.getClassLoader() != loader) {
+                throw new NoSuchMethodException("Native panel provider contract changed");
+            }
+            HostContract.instance(provider, "createFragment", baseClass);
+            verifyPanelContract(host, provider, state);
+            hooks.add(hook(providerGetter).intercept(chain -> {
                 Activity activity = (Activity) chain.getThisObject();
                 Session session = sessionFor(activity);
                 if (session == null) return chain.proceed();
@@ -204,10 +210,58 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             startIdentityUpdates();
             ProbeLog.info("MYDEVICES_NATIVE_PANEL_HOOK_READY");
         } catch (Throwable error) {
-            for (XposedInterface.HookHandle hook : hooks) hook.unhook();
+            ready = false;
+            for (XposedInterface.HookHandle hook : hooks) {
+                try { hook.unhook(); } catch (RuntimeException ignored) {}
+            }
             hooks.clear();
             ProbeLog.failure("MYDEVICES_NATIVE_PANEL_HOOK_FAILED", error);
         }
+    }
+
+    /** Validate all mandatory view/link contracts before replacing any native callbacks. */
+    private void verifyPanelContract(Class<?> host, Class<?> provider, Class<?> state)
+            throws ReflectiveOperationException {
+        if (!Activity.class.isAssignableFrom(host)) throw new NoSuchMethodException("Native panel host changed");
+        HostContract.declaredInstance(host, "d0", provider);
+        HostContract.declaredInstance(host, "S", void.class);
+        HostContract.declaredInstance(host, "e0", void.class, boolean.class);
+        for (String name : new String[]{"onStart", "onStop", "onDestroy"})
+            HostContract.declaredInstance(host, name, void.class);
+        baseClass.getConstructor();
+        linksClass.getConstructor();
+        jumpClass.getConstructor(Context.class);
+        HostContract.declaredInstance(baseClass, "panelLayoutRes", int.class);
+        HostContract.declaredInstance(baseClass, "shouldShowRemoveMenuItem", boolean.class);
+        HostContract.declaredInstance(baseClass, "createLinksPreferenceFragment", load("androidx.fragment.app.Fragment"));
+        for (String name : new String[]{"bindDeviceHeader", "bindDeviceStateContainer", "onPanelContentReloaded", "onDestroyView"})
+            HostContract.declaredInstance(baseClass, name, void.class);
+        for (String name : new String[]{"bindPanelBodyViews", "initView"})
+            HostContract.declaredInstance(baseClass, name, void.class, View.class);
+        HostContract.declaredInstance(linksClass, "onCreatePreferences", void.class, Bundle.class, String.class);
+        for (Method method : new Method[]{
+                HostContract.declaredInstance(linksClass, "onCreate", void.class, Bundle.class),
+                HostContract.declaredInstance(linksClass, "onViewCreated", void.class, View.class, Bundle.class),
+                HostContract.declaredInstance(linksClass, "onConfigurationChanged", void.class, Configuration.class)}) {
+            HostContract.instance(linksClass.getSuperclass(), method.getName(), void.class, method.getParameterTypes());
+        }
+        HostContract.instance(preferenceClass, "D0", void.class, String.class);
+        HostContract.instance(preferenceClass, "O0", void.class, CharSequence.class);
+        HostContract.instance(preferenceClass, "H0", void.class, clickClass);
+        HostContract.instance(preferenceClass, "x0", void.class, boolean.class);
+        if (!clickClass.isInterface()) throw new NoSuchMethodException("Native preference listener changed");
+        HostContract.instance(groupClass, "e1", void.class);
+        HostContract.instance(groupClass, "W0", boolean.class, preferenceClass);
+        Class<?> card = load("com.oplus.mydevices.bluetooth.BlueToothCardView");
+        if (!View.class.isAssignableFrom(card) || !ImageView.class.isAssignableFrom(card.getField("g").getType()))
+            throw new NoSuchMethodException("Native device header changed");
+        HostContract.instance(card, "setDeviceName", void.class, String.class);
+        HostContract.instance(card, "setConnectStatus", void.class, state);
+        HostContract.instance(card, "setBatteryPower", void.class, int.class);
+        resource("layout", "fragment_bluetooth_device_detail_page");
+        resource("xml", "preference_bt_detail_links");
+        resource("id", "bt_device_card");
+        resource("drawable", "default_watch");
     }
 
     private void installLinks() throws ReflectiveOperationException {
@@ -347,7 +401,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
     }
 
     private Session sessionFor(Activity activity) {
-        if (closed || !enabled.getAsBoolean()) return null;
+        if (!ready || closed || !enabled.getAsBoolean()) return null;
         Intent intent = activity.getIntent();
         String ticket = intent == null ? null : intent.getStringExtra(TICKET);
         if (ticket == null && intent != null) {
@@ -460,7 +514,11 @@ final class MyDevicesWatchPanel implements AutoCloseable {
         links.entrySet().removeIf(entry -> entry.getValue() == session);
     }
 
-    private Class<?> load(String name) throws ClassNotFoundException { return Class.forName(name, false, loader); }
+    private Class<?> load(String name) throws ClassNotFoundException {
+        Class<?> type = Class.forName(name, false, loader);
+        if (type.getClassLoader() != loader) throw new ClassNotFoundException("Native panel defining loader changed");
+        return type;
+    }
     private int resource(String type, String name) {
         int id = app.getResources().getIdentifier(name, type, app.getPackageName());
         if (id == 0) throw new IllegalStateException("Missing native panel resource");

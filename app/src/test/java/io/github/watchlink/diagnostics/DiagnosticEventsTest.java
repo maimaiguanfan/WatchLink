@@ -5,6 +5,25 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class DiagnosticEventsTest {
+    @Test public void hostContractFailuresAndPanelRoutingSurviveExportWithoutPrivateData() {
+        for (String event : new String[]{"MYDEVICES_CONTROL_CENTER_HOOK_READY",
+                "MYDEVICES_CONTROL_CENTER_ROUTE_APPLIED", "MYDEVICES_NATIVE_PANEL_HOOK_READY",
+                "MYDEVICES_NATIVE_PANEL_SHOWN"}) {
+            assertEquals(event, DiagnosticEvents.event(event + " device=private"));
+        }
+        for (String event : new String[]{"MYDEVICES_CONTROL_CENTER_HOOK_FAILED",
+                "MYDEVICES_NATIVE_PANEL_HOOK_FAILED", "HEALTH_PURIFY_FAILED"}) {
+            String safe = event + " type=NoSuchMethodException";
+            assertEquals(safe, DiagnosticEvents.event(safe + " message=private"));
+            assertEquals("1700000000000 " + safe,
+                    DiagnosticEvents.read("1700000000000 " + safe + " device=private").getFirst());
+        }
+        assertEquals("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE source=PHONE reason=CONTRACT",
+                DiagnosticEvents.event("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE source=PHONE reason=CONTRACT"));
+        String purification = "HEALTH_PURIFY_FAILED operation=TELEMETRY_ENQUEUE type=NoSuchMethodException process=main";
+        assertEquals(purification, DiagnosticEvents.event(purification + " operation=private"));
+    }
+
     @Test public void liveDeliveryDiagnosticsKeepOnlyBoundedStatusFields() {
         assertEquals("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED",
                 DiagnosticEvents.event("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED text=secret"));

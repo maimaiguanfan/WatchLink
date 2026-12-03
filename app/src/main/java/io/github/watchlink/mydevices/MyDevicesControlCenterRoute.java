@@ -3,6 +3,7 @@ package io.github.watchlink.mydevices;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import io.github.watchlink.compat.HostContract;
 
 /** MyDevices 17.25.15 ClickEvent ABI. Copy only our activity destination; keep OEM extras/statistics. */
 public final class MyDevicesControlCenterRoute {
@@ -11,14 +12,14 @@ public final class MyDevicesControlCenterRoute {
     private final Method type, pkg, flags, dataUri, uri, method, params, copy;
 
     public MyDevicesControlCenterRoute(Class<?> event) throws NoSuchMethodException {
-        type = event.getMethod("getType");
-        pkg = event.getMethod("getPackageName");
-        flags = event.getMethod("getFlags");
-        dataUri = event.getMethod("getDataUri");
-        uri = event.getMethod("getUri");
-        method = event.getMethod("getMethod");
-        params = event.getMethod("getParams");
-        copy = event.getMethod("copy", String.class, String.class, String.class, int.class,
+        type = HostContract.instance(event, "getType", String.class);
+        pkg = HostContract.instance(event, "getPackageName", String.class);
+        flags = HostContract.instance(event, "getFlags", int.class);
+        dataUri = HostContract.instance(event, "getDataUri", String.class);
+        uri = HostContract.instance(event, "getUri", String.class);
+        method = HostContract.instance(event, "getMethod", String.class);
+        params = HostContract.instance(event, "getParams", List.class);
+        copy = HostContract.instance(event, "copy", event, String.class, String.class, String.class, int.class,
                 String.class, String.class, String.class, List.class);
     }
 

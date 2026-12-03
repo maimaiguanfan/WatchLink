@@ -23,13 +23,6 @@ public class HealthPurificationPolicyTest {
         return new HealthPurificationConfig(true, true, true, true, true, false, 6, 3);
     }
 
-    @Test public void unknownHostVersionsFailClosed() {
-        assertTrue(HealthPurificationPolicy.supported("17.0.10.330", 1700010330));
-        assertFalse(HealthPurificationPolicy.supported("17.0.10.331", 1700010330));
-        assertFalse(HealthPurificationPolicy.supported("17.0.10.330", 1700010331));
-        assertFalse(HealthPurificationPolicy.supported(null, 1700010330));
-    }
-
     @Test public void bindingChangesRequireExactComponentSessionAndDefiningLoader() {
         String pkg = HealthPurificationPolicy.PACKAGE;
         String svc = HealthPurificationPolicy.REMOTE_SERVICE;

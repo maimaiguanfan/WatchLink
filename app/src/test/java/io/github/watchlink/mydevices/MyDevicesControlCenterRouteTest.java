@@ -5,6 +5,19 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class MyDevicesControlCenterRouteTest {
+    public static class WrongReturn {
+        public Object getType() { return "activity"; }
+    }
+    public static class WrongStatic {
+        public static String getType() { return "activity"; }
+    }
+
+    @Test public void changedEventAbiIsRejectedBeforeAnyRedirect() {
+        assertThrows(NoSuchMethodException.class, () -> new MyDevicesControlCenterRoute(WrongReturn.class));
+        assertThrows(NoSuchMethodException.class, () -> new MyDevicesControlCenterRoute(WrongStatic.class));
+        assertThrows(NoSuchMethodException.class, () -> new MyDevicesControlCenterRoute(Object.class));
+    }
+
     private static final String MODULE = "io.github.maimaiguanfan.watchlink";
     private static final String ID = MyDevicesCardCodec.syntheticDeviceId("AA:BB:CC:DD:EE:01", null);
 

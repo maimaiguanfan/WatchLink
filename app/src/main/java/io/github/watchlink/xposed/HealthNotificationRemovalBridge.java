@@ -58,10 +58,9 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
         // Evidence: Health 17.0.10.330 (1700010330), APK fingerprint in local RE notes.
-        // Do not reuse these obfuscated signatures on unverified host versions.
-        if (!HealthWechatTakeover.supported(app) || symbols == null || readiness == null
-                || !"ocp".equals(symbols.notifySendDataClass())) {
-            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE source=PHONE reason=HOST_VERSION");
+        // Resolve and validate the deletion contract independently of WeChat takeover.
+        if (symbols == null || readiness == null || symbols.notifySendDataClass() == null) {
+            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE source=PHONE reason=CONTRACT");
             return;
         }
         try {
@@ -73,6 +72,11 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
             deleteIdentity = installer.method(owner, "b", command, false, Bundle.class, command);
             send = installer.method(owner, "b", boolean.class, false, command, int.class);
             Method post = installer.method(owner, "c", command, false, Bundle.class, int.class, command);
+            Class<?> integrated = installer.target("com.huawei.hwdevice.phoneprocess.receiver.IntegratedServicesReceiver");
+            Method nativeMessage = installer.method(integrated, "a", void.class, true,
+                    Bundle.class, boolean.class, boolean.class);
+            Method nativeDelete = installer.method(integrated, "c", void.class, true,
+                    java.util.List.class, Intent.class);
             installer.intercept("health.notify.removal.post", post, chain -> {
                 Object result = chain.proceed();
                 String current = freshTarget();
@@ -130,9 +134,8 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
             // Prevent inlining from bypassing the encoder/send observation on warmed host code.
             installer.deoptimize(post);
             installer.deoptimize(deleteIdentity);
-            Class<?> integrated = installer.target("com.huawei.hwdevice.phoneprocess.receiver.IntegratedServicesReceiver");
-            installer.deoptimize(installer.method(integrated, "a", void.class, true, Bundle.class, boolean.class, boolean.class));
-            installer.deoptimize(installer.method(integrated, "c", void.class, true, java.util.List.class, Intent.class));
+            installer.deoptimize(nativeMessage);
+            installer.deoptimize(nativeDelete);
             receiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
                     if (!enabled() || intent == null || !EVENT.equals(intent.getAction())
@@ -154,7 +157,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
             });
             execute(this::configure);
             ProbeLog.info("HEALTH_NOTIFY_REMOVAL_READY source=PHONE");
-        } catch (ReflectiveOperationException | RuntimeException err) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError err) {
             close();
             ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE", err);
         }
@@ -311,13 +314,11 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         private final ScheduledExecutorService worker;
         private final long session = now();
         private volatile boolean closed;
-        private final boolean supported;
         Capture(Context app, HostSettings settings, ScheduledExecutorService worker) {
             this.app = app; this.settings = settings; this.worker = worker;
-            supported = HealthWechatTakeover.supported(app);
         }
         void accept(StatusBarNotification sbn, boolean removed) {
-            if (closed || !supported || !settings.isNotifyRemovalSyncEnabled() || sbn == null
+            if (closed || !settings.isNotifyRemovalSyncEnabled() || sbn == null
                     || !Process.myUserHandle().equals(sbn.getUser())) return;
             Notification n = sbn.getNotification();
             if (n == null || "call".equals(n.category) || "imcall".equals(n.category)

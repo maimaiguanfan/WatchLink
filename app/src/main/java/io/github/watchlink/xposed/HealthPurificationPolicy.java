@@ -7,8 +7,6 @@ import java.util.Set;
 /** Pure, exact-match policy. Never matches arbitrary services, packages or WorkManager workers. */
 final class HealthPurificationPolicy {
     static final String PACKAGE = "com.huawei.health";
-    static final String VERSION = "17.0.10.330";
-    static final long VERSION_CODE = 1700010330L;
     static final String REMOTE_SERVICE = "androidx.work.multiprocess.RemoteWorkManagerService";
     static final String REMOTE_SESSION = "androidx.work.multiprocess.RemoteWorkManagerClient$Session";
     static final String CLOUD_MANAGER = "com.huawei.hihealthservice.manager.SyncCloudInitWorkManager";
@@ -26,8 +24,6 @@ final class HealthPurificationPolicy {
             "com.huawei.health.ui.notification.utils.MenstrualWidgetWorkManager$MenstrualWidgetRefreshWorker", "com.huawei.health.ui.widget.MenstrualCycleWidgetProvider",
             "com.huawei.health.ui.notification.utils.DietRecordWidgetWorkManager$DietRecordWidgetRefreshWorker", "com.huawei.health.ui.widget.DietRecordWidgetProvider",
             "com.huawei.health.util.DrinkWaterWidgetWorkManager$DrinkWaterWidgetRefreshWorker", "com.huawei.health.ui.widget.DrinkWaterWidgetProvider");
-
-    static boolean supported(String version, long code) { return VERSION.equals(version) && code == VERSION_CODE; }
 
     static boolean waiveBinding(String pkg, String service, String connectionClass, boolean definingLoaderMatches) {
         return PACKAGE.equals(pkg) && REMOTE_SERVICE.equals(service) && REMOTE_SESSION.equals(connectionClass)

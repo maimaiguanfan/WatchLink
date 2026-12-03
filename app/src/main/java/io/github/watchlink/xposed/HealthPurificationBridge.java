@@ -4,7 +4,6 @@ import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
 import android.os.Handler;
 import android.os.Looper;
 import io.github.libxposed.api.XposedInterface;
@@ -23,7 +22,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
-/** Health 17.0.10.330 only; defining PathClassLoader, main/core and minimal auxiliary-process hooks.
+/** Contracts verified on Health 17.0.10.330; defining PathClassLoader, main/core and minimal auxiliary-process hooks.
  * Startup hooks are armed before Application.onCreate and provider initialization. All scheduling,
  * preference mirroring, package/widget queries and cleanup run outside feature callbacks.
  */
@@ -89,7 +88,8 @@ final class HealthPurificationBridge implements AutoCloseable {
         try {
             if (remote != null) remote.registerOnSharedPreferenceChangeListener(listener);
         } catch (RuntimeException error) { failure("PREFS_LISTENER", error); }
-        // This bootstrap is intentionally not behind compatible: it establishes the version gate.
+        // This bootstrap is intentionally not behind compatible: it establishes host identity.
+        // Each feature independently validates its defining loader and exact method signature.
         try {
             Method attach = method("com.huawei.health.HealthApplication", "attachBaseContext", void.class, Context.class);
             add(attach, "bootstrap.attach", chain -> {
@@ -149,8 +149,7 @@ final class HealthPurificationBridge implements AutoCloseable {
         if (closed || context != null || base == null) return;
         context = base;
         try {
-            PackageInfo info = base.getPackageManager().getPackageInfo(HealthPurificationPolicy.PACKAGE, 0);
-            compatible = HealthPurificationPolicy.supported(info.versionName, info.getLongVersionCode())
+            compatible = HealthPurificationPolicy.PACKAGE.equals(base.getPackageName())
                     && SenderVerifier.trustedReminderTarget(base, TargetProfile.HEALTH);
             // Separate per-process fallback files avoid Android multi-process SharedPreferences races.
             String suffix = isMain ? "main" : isDaemon ? "daemon" : isWidget ? "widget"
@@ -379,7 +378,7 @@ final class HealthPurificationBridge implements AutoCloseable {
     void event(String code) { ProbeLog.info("HEALTH_PURIFY_" + code + " process=" + (isMain ? "main" : isDaemon ? "daemon" : isWidget ? "widget" : isAuxiliary ? "auxiliary" : "phone")); }
     void failure(String operation, Throwable error) {
         // Host exceptions may embed notification contents, account names or credentials: never print their messages.
-        event("FAILED operation=" + operation + " error=" + error.getClass().getSimpleName());
+        event("FAILED operation=" + operation + " type=" + error.getClass().getSimpleName());
     }
 
     @Override public synchronized void close() {
