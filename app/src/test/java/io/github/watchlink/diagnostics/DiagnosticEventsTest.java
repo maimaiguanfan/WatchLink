@@ -5,6 +5,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class DiagnosticEventsTest {
+    @Test public void notificationRemovalStagesIdentifyDingTalkWithoutExportingNotificationIdentity() {
+        for (String event : new String[]{"HEALTH_NOTIFY_REMOVAL_CAPTURED", "HEALTH_NOTIFY_REMOVAL_SOURCE_REMOVED",
+                "HEALTH_NOTIFY_REMOVAL_SUBMITTED"}) {
+            String safe = event + " source=PHONE source_app=DINGTALK";
+            assertEquals(safe, DiagnosticEvents.event(safe + " key=private text=private"));
+        }
+    }
+
     @Test public void hostContractFailuresAndPanelRoutingSurviveExportWithoutPrivateData() {
         for (String event : new String[]{"MYDEVICES_CONTROL_CENTER_HOOK_READY",
                 "MYDEVICES_CONTROL_CENTER_ROUTE_APPLIED", "MYDEVICES_NATIVE_PANEL_HOOK_READY",

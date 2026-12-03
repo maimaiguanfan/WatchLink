@@ -12,6 +12,7 @@ import android.service.notification.StatusBarNotification;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.alarm.probe.DeviceToken;
 import io.github.watchlink.notify.NotificationRemovalLedger;
 import io.github.watchlink.notify.NotificationDeleteFrame;
 import io.github.watchlink.notify.NotificationRemovalLedger.Identity;
@@ -36,18 +37,20 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private final HealthCooperativeReadiness readiness;
     private final HealthDisconnectNotificationBridge transport;
     private final NotificationRemovalLedger ledger = new NotificationRemovalLedger();
-    private record Command(Identity identity, String target, boolean delete, int type, long sourceGeneration) {
-        Command(Identity identity, String target, boolean delete, int type) { this(identity, target, delete, type, 0); }
+    private record Command(Identity identity, String target, boolean delete, int type,
+                           long sourceGeneration, long submissionRevision) {
+        Command(Identity identity, String target, boolean delete, int type) { this(identity, target, delete, type, 0, -1); }
     }
     private final Map<Object, Command> commands = new IdentityHashMap<>();
     private final ThreadLocal<Command> fallback = new ThreadLocal<>();
+    private final ThreadLocal<Command> inFlight = new ThreadLocal<>();
     private BroadcastReceiver receiver;
     private ScheduledFuture<?> poll;
     private Method factory, deleteCommand, deleteIdentity, send, dataContent;
     private volatile boolean installed;
     private volatile String device, target;
     private volatile long refreshed;
-    private long epoch, sourceSession;
+    private long epoch;
     private volatile long acceptEventsAfter;
 
     HealthNotificationRemovalBridge(Context app, HostSettings settings, ScheduledExecutorService worker,
@@ -77,17 +80,23 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                     Bundle.class, boolean.class, boolean.class);
             Method nativeDelete = installer.method(integrated, "c", void.class, true,
                     java.util.List.class, Intent.class);
+            // Health 17.0.10.330 classes2.dex: b(command,int) selects DeviceInfo,
+            // then d(int,command,DeviceInfo) submits via HwDeviceMgrInterface.
+            Class<?> deviceInfo = installer.target("com.huawei.health.devicemgr.business.entity.DeviceInfo");
+            Method nativeSend = installer.method(owner, "d", boolean.class, true, int.class, command, deviceInfo);
+            Method identifyDevice = installer.method(deviceInfo, "getDeviceIdentify", String.class, false);
             installer.intercept("health.notify.removal.post", post, chain -> {
                 Object result = chain.proceed();
-                String current = freshTarget();
-                if (current != null && chain.getArg(0) instanceof Bundle bundle) {
+                if (enabled() && chain.getArg(0) instanceof Bundle bundle) {
                     Identity identity = identity(bundle, (Integer) chain.getArg(1));
                     if (identity != null) {
                         // Phone's native encoder can beat the Daemon broadcast. Invalidate old deletion
                         // leases before the new command is sent, while retaining the last real delivery.
                         ledger.source(identity.key(), identity.id(), identity.postTime(), false, now());
-                        remember(result, new Command(identity, current, false, identity.type()));
-                    }
+                        remember(result, new Command(identity, null, false, identity.type(), 0,
+                                ledger.submissionRevision()));
+                    } else ProbeLog.info("HEALTH_NOTIFY_REMOVAL_CAPTURE_SKIPPED source=PHONE reason=MISSING_ID "
+                            + sourceApp(bundle.getString("packagename")));
                 }
                 return result;
             });
@@ -114,20 +123,34 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                         || !ledger.canDelete(requested.identity(), requested.sourceGeneration(), requested.target(), now()))) return false;
                 if (tracked != null && !tracked.delete() && enabled()
                         && ledger.removed(tracked.identity().key(), tracked.identity().postTime())) return false;
-                Object result = chain.proceed();
-                if (Boolean.TRUE.equals(result) && tracked != null && tracked.identity() != null
-                        && Objects.equals(tracked.target(), freshTarget())) {
-                    if (tracked.delete()) {
+                Command previous = inFlight.get();
+                inFlight.set(tracked);
+                try {
+                    Object result = chain.proceed();
+                    if (Boolean.TRUE.equals(result) && tracked != null && tracked.delete()
+                            && tracked.identity() != null && Objects.equals(tracked.target(), freshTarget())) {
                         // ocp returns true immediately after void sendDeviceData; this is not an ACK.
                         if (requested == null) execute(() -> ProbeLog.info("HEALTH_NOTIFY_REMOVAL_NATIVE_SUBMITTED source=PHONE"));
-                    } else {
-                        ledger.submitted(tracked.identity(), tracked.target(), now());
-                        long removedGeneration = ledger.removedGeneration(tracked.identity().key());
-                        if (removedGeneration > 0) {
-                            // The source may be updated/removed while the original native send is in progress.
-                            execute(() -> remove(tracked.identity().key(), removedGeneration, tracked.target()));
-                        }
                     }
+                    return result;
+                } finally {
+                    if (previous == null) inFlight.remove(); else inFlight.set(previous);
+                }
+            });
+            installer.intercept("health.notify.removal.native_send", nativeSend, chain -> {
+                Command tracked = inFlight.get();
+                // Read only this already-selected object's in-memory identity in the callback.
+                String rawDevice = null;
+                if (enabled() && tracked != null && !tracked.delete() && tracked.identity() != null) {
+                    try { rawDevice = (String) identifyDevice.invoke(chain.getArg(2)); }
+                    catch (ReflectiveOperationException | RuntimeException error) {
+                        ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_CAPTURE_FAILED", error);
+                    }
+                }
+                Object result = chain.proceed();
+                if (Boolean.TRUE.equals(result) && rawDevice != null && !rawDevice.isEmpty()) {
+                    String selected = rawDevice;
+                    execute(() -> submitted(tracked, selected));
                 }
                 return result;
             });
@@ -136,6 +159,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
             installer.deoptimize(deleteIdentity);
             installer.deoptimize(nativeMessage);
             installer.deoptimize(nativeDelete);
+            installer.deoptimize(send);
             receiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
                     if (!enabled() || intent == null || !EVENT.equals(intent.getAction())
@@ -166,7 +190,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private boolean enabled() { return installed && settings.isNotifyRemovalSyncEnabled(); }
     private static long now() { return SystemClock.elapsedRealtime(); }
     private String freshTarget() {
-        return enabled() && now() - refreshed < FRESH_MS && transport.isWatchConnected() ? target : null;
+        return enabled() && refreshed > 0 && now() - refreshed < FRESH_MS && transport.isWatchConnected() ? target : null;
     }
     private synchronized void remember(Object key, Command value) {
         if (key == null) return;
@@ -184,16 +208,26 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     }
     void onConnectionChanged(boolean connected) {
         if (!connected) disconnect();
-        else execute(this::refresh);
+        else execute(this::reconcile);
     }
     private void configure() {
         synchronized (this) {
             if (poll != null) { poll.cancel(false); poll = null; }
         }
         if (!enabled()) return;
-        refresh();
+        reconcile();
         synchronized (this) {
-            if (enabled()) poll = worker.scheduleWithFixedDelay(this::refresh, 5, 5, TimeUnit.SECONDS);
+            if (enabled()) poll = worker.scheduleWithFixedDelay(this::reconcile, 5, 5, TimeUnit.SECONDS);
+        }
+    }
+    private void reconcile() {
+        refresh();
+        String current = freshTarget();
+        if (current == null) return;
+        // A source removal that raced temporary catalog unavailability must not
+        // be lost forever. Real disconnects have already invalidated its sends.
+        for (var pending : ledger.pendingRemovals(current, now()).entrySet()) {
+            remove(pending.getKey(), pending.getValue(), current);
         }
     }
     private void refresh() {
@@ -204,7 +238,13 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         String next = readiness.notificationRemovalTarget();
         synchronized (this) {
             if (before != epoch || !enabled()) return;
-            if (next == null || !transport.isWatchConnected()) { disconnect(); return; }
+            if (!transport.isWatchConnected()) { disconnect(); return; }
+            if (next == null) {
+                // A temporarily unavailable/ambiguous catalog is not a disconnect.
+                // Suspend deletion until it recovers; keep the witnessed deliveries.
+                refreshed = 0;
+                return;
+            }
             if (!next.equals(device)) {
                 device = next;
                 target = next + ':' + (++epoch);
@@ -217,25 +257,65 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         return !enabled() || !ledger.removed(bundle.getString("data_extra_noty_key"),
                 bundle.getLong("data_extra_noty_posttime", 0));
     }
+    /** Record an actual native submission even when the periodic capability snapshot was stale. */
+    private void submitted(Command sent, String rawDevice) {
+        try { recordSubmission(sent, DeviceToken.of(rawDevice), 0); }
+        catch (Exception error) { ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_CAPTURE_FAILED", error); }
+    }
+
+    private void recordSubmission(Command sent, String selected, int retry) {
+        if (!enabled() || sent.submissionRevision() != ledger.submissionRevision()) return;
+        refresh();
+        String current = freshTarget();
+        if (current == null) {
+            // The first successful native send may race catalog initialization.
+            // Only metadata is retained, with the original disconnect/config fence.
+            if (retry < 2 && enabled() && sent.submissionRevision() == ledger.submissionRevision()) {
+                worker.schedule(() -> recordSubmission(sent, selected, retry + 1), 1_000, TimeUnit.MILLISECONDS);
+            } else ProbeLog.info("HEALTH_NOTIFY_REMOVAL_CAPTURE_SKIPPED source=PHONE reason=NO_FRESH_TARGET");
+            return;
+        }
+        if (!Objects.equals(selected, device)
+                || !ledger.submitted(sent.identity(), current, sent.submissionRevision(), now())) {
+            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_CAPTURE_SKIPPED source=PHONE reason=TARGET_CHANGED");
+            return;
+        }
+        ProbeLog.info("HEALTH_NOTIFY_REMOVAL_CAPTURED source=PHONE " + sourceApp(sent.identity().pkg()));
+        long removedGeneration = ledger.removedGeneration(sent.identity().key());
+        if (removedGeneration > 0) {
+            // Source removal can reach the worker before the successful native send returns.
+            remove(sent.identity().key(), removedGeneration, current);
+        }
+    }
+
+    private static String sourceApp(String pkg) {
+        return "source_app=" + (isDingTalk(pkg) ? "DINGTALK" : "OTHER");
+    }
+
+    private static boolean isDingTalk(String pkg) {
+        return "com.alibaba.android.rimet".equals(pkg) || "com.alibaba.android.rimet.aliding".equals(pkg);
+    }
+
     private void source(Intent intent) {
         if (!enabled() || intent.getLongExtra("elapsed", 0) < acceptEventsAfter
                 || now() - intent.getLongExtra("elapsed", 0) >= FRESH_MS) return;
         long session = intent.getLongExtra("session", 0);
-        if (session <= 0 || session < sourceSession) return;
-        if (sourceSession != 0 && session != sourceSession) { invalidate(); refresh(); }
-        sourceSession = session;
+        if (!ledger.sourceSession(session)) return;
         String key = intent.getStringExtra("key");
         long postTime = intent.getLongExtra("post", 0);
         boolean removed = intent.getBooleanExtra("removed", false);
         if (!ledger.source(key, intent.getIntExtra("id", 0), postTime, removed, now()) || !removed) return;
+        String sourceApp = "source_app=" + (intent.getBooleanExtra("dingTalk", false) ? "DINGTALK" : "OTHER");
+        ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SOURCE_REMOVED source=PHONE " + sourceApp);
         transport.cancelStaged(key, postTime);
+        refresh(); // Notification activity can resume before the periodic worker after deep sleep.
         String current = freshTarget();
         if (current == null) {
-            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SKIPPED source=PHONE reason=NO_FRESH_TARGET");
+            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SKIPPED source=PHONE reason=NO_FRESH_TARGET " + sourceApp);
             return; // Never queue remote deletion across reconnects.
         }
         if (ledger.pending(key, postTime, current, now()).isEmpty()) {
-            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SKIPPED source=PHONE reason=NO_DELIVERY_RECORD");
+            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SKIPPED source=PHONE reason=NO_DELIVERY_RECORD " + sourceApp);
         }
         // Native submission alone does not confirm deletion; perform a precise bounded fallback.
         worker.schedule(() -> remove(key, postTime, current), 200, TimeUnit.MILLISECONDS);
@@ -256,7 +336,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                 bundle.putInt("data_noty_id", identity.id());
                 bundle.putString("data_channel_id", identity.channel());
                 bundle.putString("data_category", identity.category());
-                fallback.set(new Command(identity, expectedTarget, true, identity.type(), postTime));
+                fallback.set(new Command(identity, expectedTarget, true, identity.type(), postTime, -1));
                 Object command = deleteCommand.invoke(sender, identity.type());
                 command = deleteIdentity.invoke(sender, bundle, command);
                 if (!ledger.canDelete(identity, postTime, expectedTarget, now())) continue;
@@ -266,7 +346,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                     continue;
                 }
                 if (Boolean.TRUE.equals(send.invoke(sender, command, 2))) {
-                    ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SUBMITTED source=PHONE");
+                    ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SUBMITTED source=PHONE " + sourceApp(identity.pkg()));
                 } else ProbeLog.info("HEALTH_NOTIFY_REMOVAL_FAILED source=PHONE");
             } catch (ReflectiveOperationException | RuntimeException err) {
                 ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_FAILED", err);
@@ -325,6 +405,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                     || "alarm".equals(n.category)) return;
             Intent intent = DailyAlarmWire.route(EVENT, HEALTH)
                     .putExtra("session", session).putExtra("elapsed", now())
+                    .putExtra("dingTalk", isDingTalk(sbn.getPackageName()))
                     .putExtra("key", sbn.getKey()).putExtra("id", sbn.getId())
                     .putExtra("post", sbn.getPostTime()).putExtra("removed", removed);
             try { worker.execute(() -> {

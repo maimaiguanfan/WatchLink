@@ -5,6 +5,90 @@ import static org.junit.Assert.*;
 import io.github.watchlink.notify.NotificationRemovalLedger.Identity;
 
 public class NotificationRemovalLedgerTest {
+    @Test public void catalogRecoveryReconcilesOnlyRemovedDeliveriesWithRemainingBudget() {
+        var ledger = connected(); var sent = id("A", 100, 127);
+        ledger.submitted(sent, "watch:1", 1);
+        assertTrue(ledger.pendingRemovals("watch:1", 2).isEmpty());
+        ledger.source("A", 1, 100, true, 3);
+        // A temporary catalog miss does not call target(null); the recovered same route remains valid.
+        ledger.target("watch:1");
+        assertEquals(java.util.Map.of("A", 100L), ledger.pendingRemovals("watch:1", 4));
+        assertTrue(ledger.pendingRemovals("other", 4).isEmpty());
+        ledger.beginAttempt(sent, 100, "watch:1", 4);
+        ledger.beginAttempt(sent, 100, "watch:1", 5);
+        assertTrue(ledger.pendingRemovals("watch:1", 6).isEmpty());
+        ledger.source("A", 1, 101, false, 7);
+        assertTrue(ledger.pendingRemovals("watch:1", 8).isEmpty());
+        ledger.source("A", 1, 101, true, 9);
+        assertEquals(java.util.Map.of("A", 101L), ledger.pendingRemovals("watch:1", 10));
+        assertTrue(ledger.pendingRemovals("watch:1", 86_400_010).isEmpty());
+        ledger.target(null); ledger.target("watch:2");
+        assertTrue(ledger.pendingRemovals("watch:2", 11).isEmpty());
+    }
+
+    @Test public void firstNativeSubmissionCanPrecedeCatalogDiscovery() {
+        var ledger = new NotificationRemovalLedger();
+        var sent = id("A", 100, 127);
+        long captured = ledger.submissionRevision();
+        ledger.source("A", 1, 100, true, 1); // removal wins the worker race
+        ledger.target("watch:1");
+        assertTrue(ledger.submitted(sent, "watch:1", captured, 2));
+        assertTrue(ledger.canDelete(sent, "watch:1", 2));
+    }
+
+    @Test public void delayedNativeSubmissionSurvivesSameTargetRefresh() {
+        var ledger = connected(); var sent = id("A", 100, 127);
+        long captured = ledger.submissionRevision();
+        ledger.target("watch:1");
+        // A delayed worker, rather than a disconnected device, must not lose a real send.
+        assertTrue(ledger.submitted(sent, "watch:1", captured, 60_000));
+        ledger.source("A", 1, 100, true, 60_001);
+        assertTrue(ledger.canDelete(sent, "watch:1", 60_001));
+    }
+
+    @Test public void disconnectBeforeFirstDiscoveryFencesOutPendingSubmission() {
+        var ledger = new NotificationRemovalLedger(); var sent = id("A", 100, 127);
+        long captured = ledger.submissionRevision();
+        ledger.target(null);
+        ledger.target("watch:1");
+        assertFalse(ledger.submitted(sent, "watch:1", captured, 1));
+    }
+
+    @Test public void disconnectSwitchAndDisableRejectPendingOldSubmissions() {
+        var sent = id("A", 100, 127);
+        for (int scenario = 0; scenario < 3; scenario++) {
+            var ledger = connected(); long captured = ledger.submissionRevision();
+            if (scenario == 0) ledger.target(null);
+            if (scenario == 1) ledger.target("other:1");
+            if (scenario == 2) ledger.clear();
+            ledger.target("watch:2");
+            assertFalse(ledger.submitted(sent, "watch:2", captured, 1));
+        }
+    }
+
+    @Test public void daemonRestartKeepsPhoneWitnessedDeliveryAndRejectsOldSourceSession() {
+        var ledger = connected(); var sent = id("A", 100, 127);
+        assertTrue(ledger.sourceSession(10));
+        ledger.submitted(sent, "watch:1", 1);
+        assertTrue(ledger.sourceSession(20));
+        ledger.source("A", 1, 100, true, 2);
+        assertTrue(ledger.canDelete(sent, "watch:1", 2));
+        assertFalse(ledger.sourceSession(10));
+        assertFalse(ledger.sourceSession(0));
+    }
+
+    @Test public void sourceRestartDoesNotReviveRemovedGenerationOrBypassNewPost() {
+        var ledger = connected(); var sent = id("A", 100, 127);
+        ledger.sourceSession(10); ledger.submitted(sent, "watch:1", 1);
+        ledger.source("A", 1, 100, true, 2);
+        ledger.sourceSession(20); ledger.source("A", 1, 100, false, 3);
+        assertTrue(ledger.removed("A", 100));
+        ledger.source("A", 1, 101, false, 4);
+        assertFalse(ledger.canDelete(sent, 100, "watch:1", 4));
+        ledger.source("A", 1, 101, true, 5);
+        assertTrue(ledger.canDelete(sent, 101, "watch:1", 5));
+    }
+
     private Identity id(String key, long post, int type) {
         return new Identity(key, "app", 1, post, type, "channel", "msg");
     }

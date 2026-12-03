@@ -25,13 +25,34 @@ public final class NotificationRemovalLedger {
     }
     private final Map<String, State> states = new LinkedHashMap<>();
     private String target;
+    private long submissionRevision;
+    private long sourceSession;
 
     /** Connection epochs deliberately invalidate deliveries even when reconnecting to the same watch. */
     public synchronized void target(String next) {
+        // Initial discovery may finish after the first native send. It is safe to
+        // adopt that send; an observed disconnect or switch must fence it out.
+        if (next == null || target != null && !java.util.Objects.equals(target, next)) submissionRevision++;
         if (!java.util.Objects.equals(target, next)) {
             target = next;
             for (State state : states.values()) { state.submitted.clear(); state.attempts.clear(); }
         }
+    }
+    public synchronized long submissionRevision() { return submissionRevision; }
+
+    /** Daemon restarts don't invalidate sends witnessed by this still-running PhoneService. */
+    public synchronized boolean sourceSession(long session) {
+        if (session <= 0 || session < sourceSession) return false;
+        sourceSession = session;
+        return true;
+    }
+
+    /** Worker-side adoption after validating the actual native destination. */
+    public synchronized boolean submitted(Identity identity, String device, long revision, long now) {
+        if (revision != submissionRevision || device == null || !device.equals(target)) return false;
+        submitted(identity, device, now);
+        State state = states.get(identity.key());
+        return state != null && identity.equals(state.submitted.get(identity.type()));
     }
     private State state(String key, int id, long postTime, long now) {
         states.entrySet().removeIf(e -> now - e.getValue().touched >= TTL);
@@ -98,6 +119,22 @@ public final class NotificationRemovalLedger {
         State state = states.get(key);
         return state != null && state.removed ? state.postTime : 0;
     }
+    /** Retry only witnessed removals with budget left in the same connection. */
+    public synchronized Map<String, Long> pendingRemovals(String device, long now) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        if (device == null || !device.equals(target)) return result;
+        for (var entry : states.entrySet()) {
+            State state = entry.getValue();
+            if (!state.removed || now - state.touched >= TTL) continue;
+            for (int type : state.submitted.keySet()) {
+                if (state.attempts.getOrDefault(type, 0) < 2) {
+                    result.put(entry.getKey(), state.postTime);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
     /** At most two precise submissions per source generation and route, including failures. */
     public synchronized boolean beginAttempt(Identity identity, long sourceGeneration, String device, long now) {
         if (!canDelete(identity, sourceGeneration, device, now)) return false;
@@ -107,6 +144,6 @@ public final class NotificationRemovalLedger {
         state.attempts.put(identity.type(), count + 1);
         return true;
     }
-    public synchronized void clear() { states.clear(); target = null; }
+    public synchronized void clear() { states.clear(); target = null; submissionRevision++; }
     public synchronized int size() { return states.size(); }
 }
