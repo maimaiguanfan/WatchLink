@@ -381,4 +381,87 @@ public class BatteryAlertPolicyTest {
         assertNotNull(afterCharge);
         assertEquals(78, afterCharge.level());
     }
+
+    @Test
+    public void customChargeTargetsFireAtOrAboveEveryAllowedThreshold() {
+        for (int target = 60; target < 100; target++) {
+            BatteryAlertPolicy policy = new BatteryAlertPolicy();
+            assertNull(policy.onWatchSample(true, target - 1, true, 1000, true, true, 20, target));
+            var alert = policy.onWatchSample(true, target, true, 2000, true, true, 20, target);
+            assertNotNull(alert);
+            assertTrue(alert.fullAlert());
+            assertEquals(target, alert.chargeThreshold());
+            assertEquals(target, alert.level());
+        }
+        BatteryAlertPolicy skippedPercentage = new BatteryAlertPolicy();
+        assertNull(skippedPercentage.onWatchSample(true, 78, true, 1000, true, false, 20, 80));
+        var alert = skippedPercentage.onWatchSample(true, 82, true, 2000, true, false, 20, 80);
+        assertNotNull(alert);
+        assertEquals(82, alert.level());
+        assertEquals(80, alert.chargeThreshold());
+    }
+
+    @Test
+    public void customChargeIsOncePerSessionDespiteDipsAndReconnect() {
+        BatteryAlertPolicy policy = new BatteryAlertPolicy();
+        assertNull(policy.onWatchSample(true, 70, true, 1000, true, false, 20, 80));
+        assertNotNull(policy.onWatchSample(true, 80, true, 2000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 77, true, 3000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 80, true, 4000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(false, 0, false, 5000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 82, true, 6000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 70, false, 7000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 79, true, 8000, true, false, 20, 80));
+        assertNotNull(policy.onWatchSample(true, 80, true, 9000, true, false, 20, 80));
+    }
+
+    @Test
+    public void customChargeSuppressesColdStartAndDisabledCrossing() {
+        BatteryAlertPolicy policy = new BatteryAlertPolicy();
+        assertNull(policy.onWatchSample(true, 85, true, 1000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 79, true, 2000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 80, true, 3000, true, false, 20, 80));
+        policy.resetAll();
+        assertNull(policy.onWatchSample(true, 79, true, 4000, false, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 80, true, 5000, false, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 81, true, 6000, true, false, 20, 80));
+    }
+
+    @Test
+    public void customChargeRequiresChargingAndKeepsLowAlertIndependent() {
+        BatteryAlertPolicy policy = new BatteryAlertPolicy();
+        assertNull(policy.onWatchSample(true, 79, true, 1000, true, true, 20, 80));
+        assertNull(policy.onWatchSample(true, 80, false, 2000, true, true, 20, 80));
+        var low = policy.onWatchSample(true, 20, false, 3000, true, true, 20, 80);
+        assertNotNull(low);
+        assertFalse(low.fullAlert());
+        // Changing charge settings must not re-arm an already sent low battery alert.
+        assertNull(policy.onWatchSample(true, 19, false, 4000, true, true, 20, 90));
+        assertNull(policy.onWatchSample(true, 80, true, 5000, true, true, 20, 90));
+        assertNotNull(policy.onWatchSample(true, 90, true, 6000, true, true, 20, 90));
+    }
+
+    @Test
+    public void changingChargeTargetSeedsBaselineWithoutRetroactiveNotification() {
+        BatteryAlertPolicy policy = new BatteryAlertPolicy();
+        assertNull(policy.onWatchSample(true, 85, true, 1000, true, false, 20, 100));
+        assertNull(policy.onWatchSample(true, 85, true, 2000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 86, true, 3000, true, false, 20, 80));
+        assertNull(policy.onWatchSample(true, 86, true, 4000, true, false, 20, 90));
+        assertNotNull(policy.onWatchSample(true, 90, true, 5000, true, false, 20, 90));
+    }
+
+    @Test
+    public void explicitHundredKeepsStopAtFullNativeDedupAndRechargeBehavior() {
+        BatteryAlertPolicy policy = new BatteryAlertPolicy();
+        assertNull(policy.onWatchSample(true, 99, true, 1000, true, false, 20, 100));
+        var full = policy.onWatchSample(true, 100, false, 2000, true, false, 20, 100);
+        assertNotNull(full);
+        assertEquals(100, full.chargeThreshold());
+        assertNull(policy.onWatchSample(true, 98, true, 3000, true, false, 20, 100));
+        policy.markNativeWatchFullNotified(4000);
+        assertNull(policy.onWatchSample(true, 100, true, 5000, true, false, 20, 100));
+        assertNull(policy.onWatchSample(true, 98, true, 65000, true, false, 20, 100));
+        assertNotNull(policy.onWatchSample(true, 100, true, 66000, true, false, 20, 100));
+    }
 }

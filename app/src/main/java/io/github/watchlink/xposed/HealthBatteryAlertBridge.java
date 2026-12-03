@@ -137,7 +137,8 @@ final class HealthBatteryAlertBridge {
                 SystemClock.elapsedRealtime(),
                 settings.isBatteryWatchFullPhoneEnabled(),
                 settings.isBatteryWatchLowPhoneEnabled(),
-                settings.batteryWatchLowThreshold());
+                settings.batteryWatchLowThreshold(),
+                settings.batteryWatchChargeThreshold());
         if (alert != null) {
             postPhoneNotificationForWatch(alert, snap.watchName());
         }
@@ -387,7 +388,7 @@ final class HealthBatteryAlertBridge {
             if (existing == null) {
                 NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
-                channel.setDescription("WatchLink 手表充满与低电量提醒");
+                channel.setDescription("WatchLink 手表充电与低电量提醒");
                 nm.createNotificationChannel(channel);
             }
             String displayName = (watchName != null && !watchName.trim().isEmpty())
@@ -397,10 +398,10 @@ final class HealthBatteryAlertBridge {
             int notifyId;
             String eventTag;
             if (alert.fullAlert()) {
-                title = "手表已充满";
+                title = alert.chargeThreshold() == 100 ? "手表已充满" : "手表已达到充电提醒电量";
                 text = displayName + " 电量已达 " + alert.level() + "%";
                 notifyId = NOTIFY_ID_WATCH_FULL;
-                eventTag = "WATCH_FULL";
+                eventTag = alert.chargeThreshold() == 100 ? "WATCH_FULL" : "WATCH_CHARGE";
             } else {
                 title = "手表电量较低";
                 text = displayName + " 当前电量 " + alert.level() + "%，请及时充电";

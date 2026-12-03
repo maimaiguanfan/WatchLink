@@ -163,4 +163,22 @@ public class HealthHostControlTest {
         assertEquals(0L, poisoned.sleepLastFallAsleepAt());
         assertEquals(0L, poisoned.sleepLastWakeUpAt());
     }
+
+    @Test public void watchChargeThresholdCommandsEnforceRangeAndOlderRepliesDefaultToFull() {
+        for (int target : new int[]{60, 80, 99, 100}) {
+            assertEquals(target, HealthHostControl.parseBatteryWatchChargeThresholdCommand(
+                    HealthHostControl.setBatteryWatchChargeThresholdCommand(target)));
+        }
+        for (String value : new String[]{"59", "101", "-1", "80.5", "", "80:extra"}) {
+            assertEquals(-1, HealthHostControl.parseBatteryWatchChargeThresholdCommand(
+                    HealthHostControl.SET_BATTERY_WATCH_CHARGE_THRESHOLD_PREFIX + value));
+        }
+        assertEquals(-1, HealthHostControl.parseBatteryWatchChargeThresholdCommand(null));
+        assertEquals(100, HealthHostControl.unavailable().batteryWatchChargeThreshold());
+        var olderReply = new HealthHostControl.Reply(
+                true, true, true, true, true, "DEX_SCAN",
+                "READY_SUPPORTED_ON", "START_SERVICE", "SDK_AND_INTENT",
+                "SNOOZE", "DIRECT_SDK", "INTENT_ONLY");
+        assertEquals(100, olderReply.batteryWatchChargeThreshold());
+    }
 }

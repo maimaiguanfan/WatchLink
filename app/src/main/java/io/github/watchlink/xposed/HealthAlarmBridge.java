@@ -935,9 +935,14 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                             if (watchLow >= 0) {
                                 settings.setLocalBatteryWatchLowThresholdFallback(watchLow);
                             } else {
-                                String customPkgs = HealthHostControl.parseSleepStopVideoCustomPkgsCommand(command);
-                                if (customPkgs != null) {
-                                    settings.setLocalSleepStopVideoCustomPkgsFallback(customPkgs);
+                                int watchCharge = HealthHostControl.parseBatteryWatchChargeThresholdCommand(command);
+                                if (watchCharge >= 0) {
+                                    settings.setLocalBatteryWatchChargeThresholdFallback(watchCharge);
+                                } else {
+                                    String customPkgs = HealthHostControl.parseSleepStopVideoCustomPkgsCommand(command);
+                                    if (customPkgs != null) {
+                                        settings.setLocalSleepStopVideoCustomPkgsFallback(customPkgs);
+                                    }
                                 }
                             }
                         }
@@ -1027,7 +1032,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 settings.batteryPhoneLowThreshold(),
                 settings.isBatteryWatchFullPhoneEnabled(),
                 settings.isBatteryWatchLowPhoneEnabled(),
-                settings.batteryWatchLowThreshold());
+                settings.batteryWatchLowThreshold(),
+                settings.batteryWatchChargeThreshold());
     }
 
     private void startManualTestLocked() {

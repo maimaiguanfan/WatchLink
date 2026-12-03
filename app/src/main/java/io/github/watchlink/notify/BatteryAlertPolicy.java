@@ -1,5 +1,7 @@
 package io.github.watchlink.notify;
 
+import io.github.watchlink.setup.WatchLinkPrefs;
+
 /**
  * Pure-Java state machine for bidirectional phone <-> watch battery and charging alerts.
  *
@@ -15,8 +17,9 @@ package io.github.watchlink.notify;
  *       bypass charging ({@code bypass_charge_state > 0}), and battery overheat.</li>
  *   <li>Phone -> Watch low alert: fires once when unplugged battery drops to {@code <= threshold}
  *       (1..80%, default 20%), resetting on plug-in or recovery to {@code min(100, threshold + 5)}.</li>
- *   <li>Watch -> Phone full alert: fires once per watch charging session when connected &amp; charging
- *       reaches 100%, with native Health full-battery deduplication and cold-start suppression.</li>
+ *   <li>Watch -> Phone charge alert: configurable 60..100% (default 100%). Custom targets fire
+ *       once per observed charging session; 100% retains native full-battery deduplication,
+ *       recharge handling and stop-at-full behavior. Cold starts above the target are suppressed.</li>
  *   <li>Watch -> Phone low alert: fires once when connected &amp; not charging drops to
  *       {@code <= threshold} (1..80%, default 20%), resetting on charge or recovery to
  *       {@code min(100, threshold + 5)}.</li>
@@ -67,7 +70,15 @@ public final class BatteryAlertPolicy {
         }
     }
 
-    public record WatchAlert(boolean fullAlert, int level) {
+    public record WatchAlert(boolean fullAlert, int level, int chargeThreshold) {
+        public WatchAlert(boolean fullAlert, int level) {
+            this(fullAlert, level, WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD);
+        }
+
+        public static WatchAlert charged(int level, int threshold) {
+            return new WatchAlert(true, level, threshold);
+        }
+
         public static WatchAlert full(int level) {
             return new WatchAlert(true, level);
         }
@@ -90,6 +101,7 @@ public final class BatteryAlertPolicy {
 
     // Watch state
     private boolean watchSeeded;
+    private int watchChargeThreshold = WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD;
     private boolean watchWasCharging;
     private boolean watchSawBelowFullInChargeSession;
     private boolean watchFullNotifiedForCharge;
@@ -107,6 +119,7 @@ public final class BatteryAlertPolicy {
         genericNotChargingSinceMs = -1L;
         phoneLowNotified = false;
         watchSeeded = false;
+        watchChargeThreshold = WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD;
         watchWasCharging = false;
         watchSawBelowFullInChargeSession = false;
         watchFullNotifiedForCharge = false;
@@ -116,7 +129,7 @@ public final class BatteryAlertPolicy {
 
     public synchronized void markNativeWatchFullNotified(long nowElapsedMs) {
         lastNativeWatchFullElapsedMs = nowElapsedMs;
-        watchFullNotifiedForCharge = true;
+        if (watchChargeThreshold == 100) watchFullNotifiedForCharge = true;
     }
 
     public static int hysteresisResetLevel(int threshold) {
@@ -229,16 +242,38 @@ public final class BatteryAlertPolicy {
             boolean fullAlertEnabled,
             boolean lowAlertEnabled,
             int lowThreshold) {
+        return onWatchSample(connected, level, charging, nowElapsedMs,
+                fullAlertEnabled, lowAlertEnabled, lowThreshold,
+                WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD);
+    }
+
+    public synchronized WatchAlert onWatchSample(
+            boolean connected,
+            int level,
+            boolean charging,
+            long nowElapsedMs,
+            boolean fullAlertEnabled,
+            boolean lowAlertEnabled,
+            int lowThreshold,
+            int chargeThreshold) {
         if (!connected || level < 0 || level > 100) {
             return null;
         }
         int resetLowAt = hysteresisResetLevel(lowThreshold);
+        int target = WatchLinkPrefs.clampBatteryChargeThreshold(chargeThreshold);
+        if (watchChargeThreshold != target) {
+            // Treat a settings change as a fresh baseline, not a battery crossing. Keep low state.
+            watchChargeThreshold = target;
+            watchWasCharging = charging;
+            watchFullNotifiedForCharge = charging && level >= target;
+            watchSawBelowFullInChargeSession = charging && level < target;
+        }
 
         if (!watchSeeded) {
             watchSeeded = true;
             watchWasCharging = charging;
-            watchFullNotifiedForCharge = charging && level >= 100;
-            watchSawBelowFullInChargeSession = charging && level < 100;
+            watchFullNotifiedForCharge = charging && level >= target;
+            watchSawBelowFullInChargeSession = charging && level < target;
             watchLowNotified = !charging && level <= lowThreshold;
             return null;
         }
@@ -247,44 +282,44 @@ public final class BatteryAlertPolicy {
             if (!watchWasCharging) {
                 watchWasCharging = true;
                 watchFullNotifiedForCharge = false;
-                watchSawBelowFullInChargeSession = level < 100;
+                watchSawBelowFullInChargeSession = level < target;
             }
             watchLowNotified = false;
-            if (level < 100) {
+            if (level < target) {
                 watchSawBelowFullInChargeSession = true;
-                if (level <= 98) {
+                if (target == 100 && level <= 98) {
                     watchFullNotifiedForCharge = false;
                 }
                 return null;
             }
-            // level >= 100 while charging
-            boolean suppressedByNative = lastNativeWatchFullElapsedMs >= 0L
+            // At or above the selected target while charging. Custom targets never rearm on dips.
+            boolean suppressedByNative = target == 100 && lastNativeWatchFullElapsedMs >= 0L
                     && nowElapsedMs >= lastNativeWatchFullElapsedMs
                     && (nowElapsedMs - lastNativeWatchFullElapsedMs) < NATIVE_WATCH_FULL_DEDUP_MS;
             if (!watchFullNotifiedForCharge && watchSawBelowFullInChargeSession && !suppressedByNative) {
                 watchFullNotifiedForCharge = true;
                 if (fullAlertEnabled) {
-                    return WatchAlert.full(level);
+                    return WatchAlert.charged(level, target);
                 }
             }
             return null;
         } else {
-            boolean justFinishedChargingAtFull = watchWasCharging
+            boolean justFinishedChargingAtFull = target == 100 && watchWasCharging
                     && watchSawBelowFullInChargeSession
                     && level >= 100
                     && !watchFullNotifiedForCharge;
             watchWasCharging = false;
             watchSawBelowFullInChargeSession = false;
             if (justFinishedChargingAtFull) {
-                boolean suppressedByNative = lastNativeWatchFullElapsedMs >= 0L
+                boolean suppressedByNative = target == 100 && lastNativeWatchFullElapsedMs >= 0L
                         && nowElapsedMs >= lastNativeWatchFullElapsedMs
                         && (nowElapsedMs - lastNativeWatchFullElapsedMs) < NATIVE_WATCH_FULL_DEDUP_MS;
                 watchFullNotifiedForCharge = true;
                 if (!suppressedByNative && fullAlertEnabled) {
-                    return WatchAlert.full(level);
+                    return WatchAlert.charged(level, target);
                 }
             }
-            if (level <= 98) {
+            if (target == 100 && level <= 98) {
                 watchFullNotifiedForCharge = false;
             }
             if (level >= resetLowAt) {

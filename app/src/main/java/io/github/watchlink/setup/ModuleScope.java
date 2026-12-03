@@ -89,7 +89,8 @@ public final class ModuleScope {
                        Boolean remoteBatteryPhoneFullWatchEnabled, Boolean remoteBatteryPhoneLowWatchEnabled,
                        Integer remoteBatteryPhoneLowThreshold,
                        Boolean remoteBatteryWatchFullPhoneEnabled, Boolean remoteBatteryWatchLowPhoneEnabled,
-                       Integer remoteBatteryWatchLowThreshold, Boolean remoteWechatSilentTakeoverEnabled) {
+                       Integer remoteBatteryWatchLowThreshold, Boolean remoteWechatSilentTakeoverEnabled,
+                       Integer remoteBatteryWatchChargeThreshold) {
         public View(boolean frameworkConnected,
                     String frameworkName,
                     String frameworkVersion,
@@ -130,7 +131,7 @@ public final class ModuleScope {
                     remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
                     remoteSleepStopVideoEnabled, remoteSleepStopVideoCustomPkgs,
                     remoteNotifyDisconnectStageEnabled,
-                    null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null);
         }
         public View(boolean frameworkConnected,
                     String frameworkName,
@@ -622,6 +623,7 @@ public final class ModuleScope {
     private static Boolean remoteBatteryWatchFullPhoneEnabled;
     private static Boolean remoteBatteryWatchLowPhoneEnabled;
     private static Integer remoteBatteryWatchLowThreshold;
+    private static Integer remoteBatteryWatchChargeThreshold;
     private static Boolean remoteMyDevicesCardEnabled;
     private static String remoteMyDevicesTapTarget;
     private static Boolean remoteRawCommandDebugEnabled;
@@ -787,6 +789,12 @@ public final class ModuleScope {
                 WatchLinkPrefs.clampBatteryLowThreshold(percent), callback);
     }
 
+    /** Persists the watch charging alert threshold (60..100%, default 100%). */
+    public static void writeRemoteBatteryWatchChargeThreshold(int percent, Consumer<Boolean> callback) {
+        writeRemoteInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD,
+                WatchLinkPrefs.clampBatteryChargeThreshold(percent), callback);
+    }
+
     /** Persists the watch-sleep auto phone DND toggle to LSPosed RemotePreferences. */
     public static void writeRemoteSleepAutoDndEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED, enabled, callback);
@@ -909,6 +917,8 @@ public final class ModuleScope {
                             remoteBatteryPhoneLowThreshold = value;
                         } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD.equals(key)) {
                             remoteBatteryWatchLowThreshold = value;
+                        } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD.equals(key)) {
+                            remoteBatteryWatchChargeThreshold = value;
                         }
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
@@ -1195,6 +1205,7 @@ public final class ModuleScope {
         remoteBatteryWatchFullPhoneEnabled = null;
         remoteBatteryWatchLowPhoneEnabled = null;
         remoteBatteryWatchLowThreshold = null;
+        remoteBatteryWatchChargeThreshold = null;
         remoteSleepAutoDndEnabled = null;
         remoteWakeExitDndEnabled = null;
         remoteSleepPauseMediaEnabled = null;
@@ -1257,6 +1268,7 @@ public final class ModuleScope {
         remoteBatteryWatchFullPhoneEnabled = null;
         remoteBatteryWatchLowPhoneEnabled = null;
         remoteBatteryWatchLowThreshold = null;
+        remoteBatteryWatchChargeThreshold = null;
         remoteSleepAutoDndEnabled = null;
         remoteWakeExitDndEnabled = null;
         remoteSleepPauseMediaEnabled = null;
@@ -1345,6 +1357,10 @@ public final class ModuleScope {
                         ? WatchLinkPrefs.clampBatteryLowThreshold(
                                 prefs.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD,
                                         WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD)) : null;
+                remoteBatteryWatchChargeThreshold = prefs.contains(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD)
+                        ? WatchLinkPrefs.clampBatteryChargeThreshold(
+                                prefs.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD,
+                                        WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD)) : null;
                 remoteSleepAutoDndEnabled = prefs.contains(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED)
                         ? prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED, false) : null;
                 remoteWakeExitDndEnabled = prefs.contains(WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED)
@@ -1510,7 +1526,7 @@ public final class ModuleScope {
                 remoteBatteryPhoneFullWatchEnabled, remoteBatteryPhoneLowWatchEnabled,
                 remoteBatteryPhoneLowThreshold,
                 remoteBatteryWatchFullPhoneEnabled, remoteBatteryWatchLowPhoneEnabled,
-                remoteBatteryWatchLowThreshold, remoteWechatSilentTakeoverEnabled);
+                remoteBatteryWatchLowThreshold, remoteWechatSilentTakeoverEnabled, remoteBatteryWatchChargeThreshold);
     }
 
     private ModuleScope() {}

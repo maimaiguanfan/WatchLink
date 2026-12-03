@@ -312,6 +312,11 @@ internal data class WatchLinkUiState(
             ?: healthHost?.takeIf { it.reachable() }?.batteryWatchLowThreshold()
             ?: WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD
 
+    val effectiveBatteryWatchChargeThreshold: Int
+        get() = scope?.remoteBatteryWatchChargeThreshold()
+            ?: healthHost?.takeIf { it.reachable() }?.batteryWatchChargeThreshold()
+            ?: WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD
+
     val canToggleBatteryWatchLowPhone: Boolean
         get() = canWriteHealth
 
@@ -460,6 +465,7 @@ internal fun WatchLinkScreen(
     onBatteryWatchFullPhoneEnable: (Boolean) -> Unit,
     onBatteryWatchLowPhoneEnable: (Boolean) -> Unit,
     onBatteryWatchLowThreshold: (Int) -> Unit,
+    onBatteryWatchChargeThreshold: (Int) -> Unit,
     onSleepAutoDndEnable: (Boolean) -> Unit,
     onWakeExitDndEnable: (Boolean) -> Unit,
     onSleepPauseMediaEnable: (Boolean) -> Unit,
@@ -589,6 +595,7 @@ internal fun WatchLinkScreen(
                                 onBatteryWatchFullPhoneEnable = onBatteryWatchFullPhoneEnable,
                                 onBatteryWatchLowPhoneEnable = onBatteryWatchLowPhoneEnable,
                                 onBatteryWatchLowThreshold = onBatteryWatchLowThreshold,
+                                onBatteryWatchChargeThreshold = onBatteryWatchChargeThreshold,
                             )
                             WatchLinkPage.MY_DEVICES -> myDevicesPage(
                                 state = state,
@@ -658,7 +665,7 @@ private fun LazyListScope.homePage(
             HorizontalDivider()
             Menu(WatchLinkPage.NOTIFICATIONS.title, "静默推送、防轰炸、断连暂存与入睡联动") { openPage(WatchLinkPage.NOTIFICATIONS) }
             HorizontalDivider()
-            Menu(WatchLinkPage.BATTERY.title, "手机与手表充满及低电量双向提醒") { openPage(WatchLinkPage.BATTERY) }
+            Menu(WatchLinkPage.BATTERY.title, "手机与手表充电及低电量双向提醒") { openPage(WatchLinkPage.BATTERY) }
             HorizontalDivider()
             Menu(WatchLinkPage.MY_DEVICES.title, "在系统设备空间显示手表状态与电量") { openPage(WatchLinkPage.MY_DEVICES) }
             HorizontalDivider()
@@ -1354,11 +1361,13 @@ private fun LazyListScope.batteryPage(
     onBatteryWatchFullPhoneEnable: (Boolean) -> Unit,
     onBatteryWatchLowPhoneEnable: (Boolean) -> Unit,
     onBatteryWatchLowThreshold: (Int) -> Unit,
+    onBatteryWatchChargeThreshold: (Int) -> Unit,
 ) {
     val phoneFullEnabled = state.effectiveBatteryPhoneFullWatchEnabled
     val phoneLowEnabled = state.effectiveBatteryPhoneLowWatchEnabled
     val phoneLowThreshold = state.effectiveBatteryPhoneLowThreshold
     val watchFullEnabled = state.effectiveBatteryWatchFullPhoneEnabled
+    val watchChargeThreshold = state.effectiveBatteryWatchChargeThreshold
     val watchLowEnabled = state.effectiveBatteryWatchLowPhoneEnabled
     val watchLowThreshold = state.effectiveBatteryWatchLowThreshold
 
@@ -1372,7 +1381,8 @@ private fun LazyListScope.batteryPage(
     }
     val watchFullSummary = when {
         !state.canToggleBatteryWatchFullPhone -> "请先启用模块或打开运动健康"
-        else -> "手表充电至 100% 时在手机弹出通知（自动过滤防回声）"
+        watchChargeThreshold == 100 -> "手表充满时在手机弹出通知（自动过滤防回声）"
+        else -> "手表充电达到 $watchChargeThreshold% 时在手机弹出通知"
     }
     val watchLowSummary = when {
         !state.canToggleBatteryWatchLowPhone -> "请先启用模块或打开运动健康"
@@ -1466,12 +1476,73 @@ private fun LazyListScope.batteryPage(
     item("battery-watch-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "手表充满提醒手机",
+                "手表充电提醒手机",
                 watchFullSummary,
                 watchFullEnabled,
                 state.canToggleBatteryWatchFullPhone,
                 onBatteryWatchFullPhoneEnable,
             )
+            ExpandableSection(visible = watchFullEnabled) {
+                HorizontalDivider()
+                var watchChargeInput by rememberSaveable(watchChargeThreshold) { mutableStateOf(watchChargeThreshold.toString()) }
+                var watchChargeError by remember { mutableStateOf<String?>(null) }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "手表充电提醒阈值（%）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = InterfaceColors.onSurface,
+                    )
+                    Text(
+                        text = "当前：$watchChargeThreshold%；60–99% 在充电达到阈值时提醒一次，100% 按充满提醒执行",
+                        fontSize = 12.sp,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextField(
+                            value = watchChargeInput,
+                            onValueChange = { raw ->
+                                watchChargeInput = raw.filter { it.isDigit() }.take(3)
+                                watchChargeError = null
+                            },
+                            label = "${WatchLinkPrefs.MIN_BATTERY_CHARGE_THRESHOLD} ~ ${WatchLinkPrefs.MAX_BATTERY_CHARGE_THRESHOLD}%",
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            text = "保存",
+                            enabled = state.canToggleBatteryWatchFullPhone && watchChargeInput.isNotBlank(),
+                            onClick = {
+                                val parsed = watchChargeInput.toIntOrNull()
+                                if (parsed == null || parsed < WatchLinkPrefs.MIN_BATTERY_CHARGE_THRESHOLD
+                                    || parsed > WatchLinkPrefs.MAX_BATTERY_CHARGE_THRESHOLD) {
+                                    watchChargeError = "请输入 ${WatchLinkPrefs.MIN_BATTERY_CHARGE_THRESHOLD} ~ ${WatchLinkPrefs.MAX_BATTERY_CHARGE_THRESHOLD} 之间的整数"
+                                } else {
+                                    watchChargeError = null
+                                    onBatteryWatchChargeThreshold(parsed)
+                                }
+                            },
+                        )
+                    }
+                    ExpandableSection(visible = watchChargeError != null) {
+                        watchChargeError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 12.sp,
+                                color = InterfaceColors.error,
+                            )
+                        }
+                    }
+                }
+            }
             HorizontalDivider()
             SwitchRow(
                 "手表低电量提醒手机",
@@ -2123,8 +2194,8 @@ private fun LazyListScope.guidePage(
             HorizontalDivider()
             BasicComponent(
                 title = "充电与电量提醒（基础作用域）",
-                summary = "仅需勾选「华为运动健康」，提供手机充满提醒手表、手机低电量提醒手表、手表充满提醒手机、手表低电量提醒手机四项独立开关。\n" +
-                    "手机充满支持 100% 充满以及 ColorOS 充电上限（如 80%/85%/90%/95%），自动排除夜间智能充电保护暂缓与旁路供电；手机与手表低电量均支持 1–80% 自定义阈值（默认 20%，+5% 迟滞防抖）。\n" +
+                summary = "仅需勾选「华为运动健康」，提供手机充满提醒手表、手机低电量提醒手表、手表充电提醒手机、手表低电量提醒手机四项独立开关。\n" +
+                    "手机充满支持 100% 充满以及 ColorOS 充电上限（如 80%/85%/90%/95%），自动排除夜间智能充电保护暂缓与旁路供电；手表充电提醒支持 60–100% 自定义阈值（默认 100%，按原充满逻辑执行）；手机与手表低电量均支持 1–80% 自定义阈值（默认 20%，+5% 迟滞防抖）。\n" +
                     "手机发往手表的电量提醒会遵循「手表静默推送」中已开启的静默规则。"
             )
             HorizontalDivider()

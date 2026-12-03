@@ -99,6 +99,7 @@ internal fun WatchLinkHostScreen(
         onBatteryWatchFullPhoneEnable = WatchLinkController::setBatteryWatchFullPhoneEnabled,
         onBatteryWatchLowPhoneEnable = WatchLinkController::setBatteryWatchLowPhoneEnabled,
         onBatteryWatchLowThreshold = WatchLinkController::setBatteryWatchLowThreshold,
+        onBatteryWatchChargeThreshold = WatchLinkController::setBatteryWatchChargeThreshold,
         onSleepAutoDndEnable = WatchLinkController::setSleepAutoDndEnabled,
         onWakeExitDndEnable = WatchLinkController::setWakeExitDndEnabled,
         onSleepPauseMediaEnable = WatchLinkController::setSleepPauseMediaEnabled,

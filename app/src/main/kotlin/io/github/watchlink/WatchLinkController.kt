@@ -305,6 +305,13 @@ internal object WatchLinkController {
             }
         }
 
+    private suspend fun writeRemoteBatteryWatchChargeThreshold(percent: Int): Boolean =
+        suspendCancellableCoroutine { continuation ->
+            ModuleScope.writeRemoteBatteryWatchChargeThreshold(percent) { ok ->
+                if (continuation.isActive) continuation.resume(ok)
+            }
+        }
+
     private suspend fun writeRemoteSleepAutoDndEnabled(enabled: Boolean): Boolean =
         suspendCancellableCoroutine { continuation ->
             ModuleScope.writeRemoteSleepAutoDndEnabled(enabled) { ok ->
@@ -942,7 +949,7 @@ internal object WatchLinkController {
                 healthHost = healthReply,
                 batteryWatchFullPhoneSaving = false,
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED,
-                message = if (!saved) "未能保存手表充满提醒手机开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
+                message = if (!saved) "未能保存手表充电提醒手机开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
         }
@@ -989,6 +996,26 @@ internal object WatchLinkController {
                 healthHost = healthReply,
                 batteryWatchLowPhoneSaving = false,
                 message = if (!saved) "未能保存手表低电量阈值。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
+            )
+            readChecks()
+        }
+    }
+
+    fun setBatteryWatchChargeThreshold(percent: Int) {
+        if (ui.batteryWatchFullPhoneSaving) return
+        val clamped = WatchLinkPrefs.clampBatteryChargeThreshold(percent)
+        ++switchRevision
+        ui = ui.copy(batteryWatchFullPhoneSaving = true, message = null)
+        scope.launch {
+            val remoteOk = writeRemoteBatteryWatchChargeThreshold(clamped)
+            val healthReply = healthCommand(HealthHostControl.setBatteryWatchChargeThresholdCommand(clamped))
+            val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
+            val saved = remoteOk || (healthReply.reachable() && healthReply.batteryWatchChargeThreshold() == clamped)
+            ui = ui.copy(
+                scope = scopeNow,
+                healthHost = healthReply,
+                batteryWatchFullPhoneSaving = false,
+                message = if (!saved) "未能保存手表充电提醒阈值。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
         }

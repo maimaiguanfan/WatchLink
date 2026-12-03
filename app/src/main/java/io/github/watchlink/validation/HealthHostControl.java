@@ -46,6 +46,7 @@ public final class HealthHostControl {
             ENABLE_BATTERY_WATCH_FULL_PHONE = "ENABLE_BATTERY_WATCH_FULL_PHONE", DISABLE_BATTERY_WATCH_FULL_PHONE = "DISABLE_BATTERY_WATCH_FULL_PHONE",
             ENABLE_BATTERY_WATCH_LOW_PHONE = "ENABLE_BATTERY_WATCH_LOW_PHONE", DISABLE_BATTERY_WATCH_LOW_PHONE = "DISABLE_BATTERY_WATCH_LOW_PHONE",
             SET_BATTERY_WATCH_LOW_THRESHOLD_PREFIX = "SET_BATTERY_WATCH_LOW_THRESHOLD:",
+            SET_BATTERY_WATCH_CHARGE_THRESHOLD_PREFIX = "SET_BATTERY_WATCH_CHARGE_THRESHOLD:",
             ENABLE_SLEEP_AUTO_DND = "ENABLE_SLEEP_AUTO_DND", DISABLE_SLEEP_AUTO_DND = "DISABLE_SLEEP_AUTO_DND",
             ENABLE_WAKE_EXIT_DND = "ENABLE_WAKE_EXIT_DND", DISABLE_WAKE_EXIT_DND = "DISABLE_WAKE_EXIT_DND",
             ENABLE_SLEEP_PAUSE_MEDIA = "ENABLE_SLEEP_PAUSE_MEDIA", DISABLE_SLEEP_PAUSE_MEDIA = "DISABLE_SLEEP_PAUSE_MEDIA",
@@ -114,6 +115,15 @@ public final class HealthHostControl {
     public static int parseBatteryWatchLowThresholdCommand(String command) {
         return parseBoundedIntCommand(command, SET_BATTERY_WATCH_LOW_THRESHOLD_PREFIX,
                 WatchLinkPrefs.MIN_BATTERY_LOW_THRESHOLD, WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD);
+    }
+
+    public static String setBatteryWatchChargeThresholdCommand(int percent) {
+        return SET_BATTERY_WATCH_CHARGE_THRESHOLD_PREFIX + WatchLinkPrefs.clampBatteryChargeThreshold(percent);
+    }
+
+    public static int parseBatteryWatchChargeThresholdCommand(String command) {
+        return parseBoundedIntCommand(command, SET_BATTERY_WATCH_CHARGE_THRESHOLD_PREFIX,
+                WatchLinkPrefs.MIN_BATTERY_CHARGE_THRESHOLD, WatchLinkPrefs.MAX_BATTERY_CHARGE_THRESHOLD);
     }
 
     private static int parseBoundedIntCommand(String command, String prefix, int min, int max) {
@@ -197,7 +207,7 @@ public final class HealthHostControl {
                         boolean batteryPhoneFullWatchEnabled, boolean batteryPhoneLowWatchEnabled,
                         int batteryPhoneLowThreshold,
                         boolean batteryWatchFullPhoneEnabled, boolean batteryWatchLowPhoneEnabled,
-                        int batteryWatchLowThreshold) {
+                        int batteryWatchLowThreshold, int batteryWatchChargeThreshold) {
         public Reply(boolean reachable, boolean enabled, boolean calendarEnabled, boolean remotePrefs,
                      boolean serviceWitness, boolean sdkObserver, String symbolSource,
                      String watchState, String lastDispatchMode, String lastActionSource,
@@ -239,7 +249,8 @@ public final class HealthHostControl {
                     notifyDisconnectStageEnabled,
                     false, WatchLinkPrefs.DEFAULT_NOTIFY_BURST_THROTTLE_SEC,
                     false, false, WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD,
-                    false, false, WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD);
+                    false, false, WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD,
+                    WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD);
         }
         public Reply(boolean reachable, boolean enabled, boolean calendarEnabled, boolean remotePrefs,
                      boolean serviceWitness, boolean sdkObserver, String symbolSource,
@@ -676,6 +687,9 @@ public final class HealthHostControl {
             batteryWatchLowThreshold = reachable
                     ? WatchLinkPrefs.clampBatteryLowThreshold(batteryWatchLowThreshold)
                     : WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD;
+            batteryWatchChargeThreshold = reachable
+                    ? WatchLinkPrefs.clampBatteryChargeThreshold(batteryWatchChargeThreshold)
+                    : WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD;
         }
 
         private static String sanitizeWatchName(String raw) {
@@ -712,6 +726,7 @@ public final class HealthHostControl {
                 || ENABLE_BATTERY_WATCH_FULL_PHONE.equals(value) || DISABLE_BATTERY_WATCH_FULL_PHONE.equals(value)
                 || ENABLE_BATTERY_WATCH_LOW_PHONE.equals(value) || DISABLE_BATTERY_WATCH_LOW_PHONE.equals(value)
                 || parseBatteryWatchLowThresholdCommand(value) >= 0
+                || parseBatteryWatchChargeThresholdCommand(value) >= 0
                 || ENABLE_SLEEP_AUTO_DND.equals(value) || DISABLE_SLEEP_AUTO_DND.equals(value)
                 || ENABLE_WAKE_EXIT_DND.equals(value) || DISABLE_WAKE_EXIT_DND.equals(value)
                 || ENABLE_SLEEP_PAUSE_MEDIA.equals(value) || DISABLE_SLEEP_PAUSE_MEDIA.equals(value)
@@ -817,6 +832,7 @@ public final class HealthHostControl {
                             details.putBoolean("batteryWatchFullPhoneEnabled", reply.batteryWatchFullPhoneEnabled());
                             details.putBoolean("batteryWatchLowPhoneEnabled", reply.batteryWatchLowPhoneEnabled());
                             details.putInt("batteryWatchLowThreshold", reply.batteryWatchLowThreshold());
+                            details.putInt("batteryWatchChargeThreshold", reply.batteryWatchChargeThreshold());
                             pending.setResult(ACK, null, details);
                         } catch (RuntimeException e) {
                             ProbeLog.failure("HEALTH_HOST_CONTROL_FAILED", e);
@@ -926,7 +942,8 @@ public final class HealthHostControl {
                                         data.getInt("batteryPhoneLowThreshold", WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD),
                                         data.getBoolean("batteryWatchFullPhoneEnabled", false),
                                         data.getBoolean("batteryWatchLowPhoneEnabled", false),
-                                        data.getInt("batteryWatchLowThreshold", WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD)));
+                                        data.getInt("batteryWatchLowThreshold", WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD),
+                                        data.getInt("batteryWatchChargeThreshold", WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD)));
                             } else callback.accept(unavailable());
                         }
                     }, main, 0, null, null);

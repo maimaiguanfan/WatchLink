@@ -103,4 +103,9 @@ public final class DiagnosticEventsTest {
         assertEquals((1700000000000L + DiagnosticEvents.LIMIT) + " DAILY_HEALTH_OUTBOUND", rows.getLast());
         assertTrue(DiagnosticEvents.read("x".repeat(DiagnosticEvents.MAX_TEXT + 1)).isEmpty());
     }
+
+    @Test public void customChargeEventExportsWithoutWatchNameOrRawLevel() {
+        assertEquals("HEALTH_BATTERY_WATCH_ALERT source=HEALTH battery_event=WATCH_CHARGE",
+                DiagnosticEvents.event("HEALTH_BATTERY_WATCH_ALERT source=HEALTH battery_event=WATCH_CHARGE name=private level=80"));
+    }
 }

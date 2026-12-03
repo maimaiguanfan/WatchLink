@@ -382,6 +382,21 @@ final class HostSettings {
                         WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD));
     }
 
+    int batteryWatchChargeThreshold() {
+        if (remote != null) {
+            try {
+                if (remote.contains(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD)) {
+                    return WatchLinkPrefs.clampBatteryChargeThreshold(
+                            remote.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD,
+                                    WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD));
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        return WatchLinkPrefs.clampBatteryChargeThreshold(
+                local.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD,
+                        WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD));
+    }
+
     boolean isSleepAutoDndEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED);
     }
@@ -537,6 +552,11 @@ final class HostSettings {
     boolean setLocalBatteryWatchLowThresholdFallback(int percent) {
         return local.edit().putInt(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD,
                 WatchLinkPrefs.clampBatteryLowThreshold(percent)).commit();
+    }
+
+    boolean setLocalBatteryWatchChargeThresholdFallback(int percent) {
+        return local.edit().putInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD,
+                WatchLinkPrefs.clampBatteryChargeThreshold(percent)).commit();
     }
 
     boolean setLocalSleepAutoDndFallback(boolean enabled) {

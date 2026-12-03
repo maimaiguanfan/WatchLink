@@ -75,5 +75,14 @@ public final class WatchLinkPrefs {
         return Math.max(MIN_BATTERY_LOW_THRESHOLD, Math.min(MAX_BATTERY_LOW_THRESHOLD, percent));
     }
 
+    public static final String KEY_BATTERY_WATCH_CHARGE_THRESHOLD = "battery_watch_charge_threshold";
+    public static final int DEFAULT_BATTERY_CHARGE_THRESHOLD = 100;
+    public static final int MIN_BATTERY_CHARGE_THRESHOLD = 60;
+    public static final int MAX_BATTERY_CHARGE_THRESHOLD = 100;
+
+    public static int clampBatteryChargeThreshold(int percent) {
+        return Math.max(MIN_BATTERY_CHARGE_THRESHOLD, Math.min(MAX_BATTERY_CHARGE_THRESHOLD, percent));
+    }
+
     private WatchLinkPrefs() {}
 }

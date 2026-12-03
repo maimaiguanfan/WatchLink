@@ -426,4 +426,23 @@ public class HostSettingsTest {
         assertEquals(WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD, settings.batteryWatchLowThreshold());
         assertEquals(WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD, watchLow.get());
     }
+
+    @Test public void watchChargeThresholdDefaultsToFullAndSupportsRemoteAndLocalFallback() {
+        var remote = new MemoryPrefs();
+        var local = new MemoryPrefs();
+        var settings = new HostSettings(remote, local);
+        assertEquals(100, settings.batteryWatchChargeThreshold());
+        assertFalse(settings.isBatteryWatchFullPhoneEnabled());
+        assertTrue(settings.setLocalBatteryWatchChargeThresholdFallback(85));
+        assertEquals(85, settings.batteryWatchChargeThreshold());
+        assertEquals(85, new HostSettings(null, local).batteryWatchChargeThreshold());
+        remote.edit().putInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD, 90).commit();
+        assertEquals(90, settings.batteryWatchChargeThreshold());
+        remote.edit().putInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD, 59).commit();
+        assertEquals(60, settings.batteryWatchChargeThreshold());
+        remote.edit().putInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD, 101).commit();
+        assertEquals(100, settings.batteryWatchChargeThreshold());
+        assertTrue(settings.setLocalBatteryWatchChargeThresholdFallback(0));
+        assertEquals(60, new HostSettings(null, local).batteryWatchChargeThreshold());
+    }
 }
