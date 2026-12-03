@@ -2129,13 +2129,8 @@ private fun LazyListScope.guidePage(
             )
             HorizontalDivider()
             BasicComponent(
-                title = "快捷设置磁贴（基础作用域）",
-                summary = "可在系统下拉控制中心添加「WatchLink 手表状态」磁贴，直接显示手表当前电量与充电状态；单击磁贴立即向手表刷新电量，长按磁贴进入 WatchLink。磁贴按需查询，不常驻后台。"
-            )
-            HorizontalDivider()
-            BasicComponent(
                 title = "设备空间卡片（需勾选设备空间）",
-                summary = "需额外勾选「我的设备 / 设备空间（com.heytap.mydevices）」，不依赖 OPPO 健康，也无需 WatchLink 常驻后台。运动健康会自动同步手表图标、连接状态与电量到设备空间；点击卡片或桌面卡片会先打开手表面板，可选择华为运动健康、WatchLink 或蓝牙设置。"
+                summary = "需额外勾选「我的设备 / 设备空间（com.heytap.mydevices）」，不依赖 OPPO 健康，也无需 WatchLink 常驻后台。运动健康会自动同步手表图标、连接状态与电量到设备空间；点击设备空间卡片、桌面卡片或控制中心的手表磁贴会先打开手表面板，可选择华为运动健康、WatchLink 或蓝牙设置。"
             )
             HorizontalDivider()
             BasicComponent(

@@ -235,7 +235,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
             groupClass.getMethod("e1").invoke(screen); // removeAll: omit speaker disconnect/connect controls
             groupClass.getMethod("e1").invoke(category);
             groupClass.getMethod("W0", preferenceClass).invoke(screen, category); // addPreference
-            addPreference(category, "进入华为运动健康", "watchlink_health", session, 1);
+            addPreference(category, "华为运动健康", "watchlink_health", session, 1);
             addPreference(category, "WatchLink", "watchlink_app", session, 2);
             session.bluetoothPreference = addPreference(category, "系统蓝牙", "watchlink_bluetooth", session, 0);
             preferenceClass.getMethod("x0", boolean.class).invoke(session.bluetoothPreference, session.bluetoothReady);

@@ -16,6 +16,7 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import io.github.watchlink.mydevices.MyDevicesControlCenterRoute;
 import io.github.watchlink.mydevices.MyDevicesIconCache;
 import io.github.watchlink.mydevices.MyDevicesWire;
 import io.github.watchlink.setup.WatchLinkPrefs;
@@ -137,6 +138,7 @@ final class MyDevicesBridge {
         if (!active) return;
         this.app = hostContext.getApplicationContext();
         this.settings = hostSettings;
+        installControlCenterRoute();
         this.cachePrefs = this.app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
         restoreCachedIconFile();
         if (latestSnapshot == null) {
@@ -201,6 +203,49 @@ final class MyDevicesBridge {
             handles.clear();
         }
         worker.shutdownNow();
+    }
+
+    /** 17.25.15 classes.dex, main process, PackageReady loader: Ag.e -> Bg.buildDetailPanelClickEvent.
+     * The OEM producer targets IDevice.getDeviceAppPackage(), which is WatchLink for our virtual
+     * watch. Only its activity event must instead target the existing :cards host panel.
+     */
+    private void installControlCenterRoute() {
+        try {
+            if (!"17.25.15".equals(app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName)) {
+                ProbeLog.info("MYDEVICES_CONTROL_CENTER_UNAVAILABLE reason=HOST_VERSION");
+                return;
+            }
+            Class<?> device = loadClass(IDEVICE_CLASS);
+            Method getId = device.getMethod("getMyDeviceId");
+            Method getPkg = device.getMethod("getDeviceAppPackage");
+            MyDevicesControlCenterRoute route = new MyDevicesControlCenterRoute(
+                    loadClass("com.oplus.mydevices.domain.entities.plugin.ClickEvent"));
+            Method build = loadClass("aa.Bg").getDeclaredMethod("buildDetailPanelClickEvent", device);
+            if (build.getReturnType() != List.class) throw new NoSuchMethodException("Click event ABI changed");
+            Method caller = loadClass("aa.Ag").getDeclaredMethod("e", device, boolean.class);
+            XposedInterface.HookBuilder builder = module.hook(build);
+            if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.control.center.route");
+            XposedInterface.HookHandle handle = builder.intercept(chain -> {
+                Object result = chain.proceed();
+                if (!active || !isCardEnabled() || !(result instanceof List<?> events)
+                        || chain.getArg(0) == null) return result;
+                try {
+                    Object value = chain.getArg(0);
+                    List<?> redirected = route.redirect((String) getId.invoke(value),
+                            (String) getPkg.invoke(value), VIRTUAL_PKG, events);
+                    if (redirected != events) ProbeLog.info("MYDEVICES_CONTROL_CENTER_ROUTE_APPLIED");
+                    return redirected;
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    ProbeLog.failure("MYDEVICES_CONTROL_CENTER_ROUTE_FAILED", error);
+                    return result;
+                }
+            });
+            synchronized (handles) { handles.add(handle); }
+            module.deoptimize(caller);
+            ProbeLog.info("MYDEVICES_CONTROL_CENTER_HOOK_READY");
+        } catch (Throwable error) {
+            ProbeLog.failure("MYDEVICES_CONTROL_CENTER_HOOK_FAILED", error);
+        }
     }
 
     private boolean isCardEnabled() {
