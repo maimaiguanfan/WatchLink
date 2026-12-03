@@ -15,6 +15,7 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.DeviceToken;
 import io.github.watchlink.notify.NotificationRemovalLedger;
 import io.github.watchlink.notify.NotificationDeleteFrame;
+import io.github.watchlink.notify.NotificationWireIdentity;
 import io.github.watchlink.notify.NotificationRemovalLedger.Identity;
 import io.github.watchlink.validation.DailyAlarmWire;
 import java.lang.reflect.Method;
@@ -48,6 +49,23 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private ScheduledFuture<?> poll;
     private Method factory, deleteCommand, deleteIdentity, send, dataContent;
     private volatile boolean installed;
+    private volatile long responseUntil;
+    private final Map<Identity, NotificationWireIdentity> wireIdentities = new java.util.LinkedHashMap<>();
+    private String lastCapabilities;
+
+    boolean isAwaitingResponse() { return enabled() && now() < responseUntil; }
+
+    void observeSdkFrame(boolean received, String rawDevice, byte[] frame) {
+        if (!isAwaitingResponse() || frame == null || frame.length < 2 || frame[0] != 2 || frame[1] != 6) return;
+        // A response has no demonstrated per-notification correlation contract: never call it deletion success.
+        execute(() -> {
+            try {
+                if (!isAwaitingResponse() || rawDevice == null || !Objects.equals(DeviceToken.of(rawDevice), device)) return;
+            } catch (Exception invalidDevice) { return; }
+            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_WIRE source=PHONE result=" + (received ? "RX_OBSERVED" : "SDK_OUTBOUND"));
+        });
+    }
+
     private volatile String device, target;
     private volatile long refreshed;
     private long epoch;
@@ -147,10 +165,26 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                         ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_CAPTURE_FAILED", error);
                     }
                 }
+                byte[] payload = null;
+                if (rawDevice != null) {
+                    byte[] content = (byte[]) dataContent.invoke(chain.getArg(1));
+                    if (content != null && content.length <= 8192) payload = content.clone();
+                }
                 Object result = chain.proceed();
                 if (Boolean.TRUE.equals(result) && rawDevice != null && !rawDevice.isEmpty()) {
                     String selected = rawDevice;
-                    execute(() -> submitted(tracked, selected));
+                    byte[] snapshot = payload;
+                    execute(() -> {
+                        NotificationWireIdentity wire = NotificationWireIdentity.posted(snapshot);
+                        synchronized (this) {
+                            if (enabled() && tracked.submissionRevision() == ledger.submissionRevision() && wire != null) {
+                                wireIdentities.put(tracked.identity(), wire);
+                                while (wireIdentities.size() > NotificationRemovalLedger.LIMIT)
+                                    wireIdentities.remove(wireIdentities.keySet().iterator().next());
+                            }
+                        }
+                        submitted(tracked, selected);
+                    });
                 }
                 return result;
             });
@@ -200,11 +234,11 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private synchronized Command take(Object key) { return commands.remove(key); }
     private synchronized void invalidate() {
         target = null; device = null; refreshed = 0;
-        ledger.clear(); commands.clear(); epoch++; acceptEventsAfter = now();
+        ledger.clear(); commands.clear(); wireIdentities.clear(); responseUntil = 0; epoch++; acceptEventsAfter = now();
     }
     private synchronized void disconnect() {
         target = null; device = null; refreshed = 0;
-        ledger.target(null); commands.clear(); epoch++;
+        ledger.target(null); commands.clear(); wireIdentities.clear(); responseUntil = 0; epoch++;
     }
     void onConnectionChanged(boolean connected) {
         if (!connected) disconnect();
@@ -236,6 +270,11 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         if (!enabled() || !transport.isWatchConnected()) { disconnect(); return; }
         // Do not hold the hook-side command-map lock while consulting the native catalog.
         String next = readiness.notificationRemovalTarget();
+        String capabilities = readiness.notificationRemovalCapabilities();
+        if (!Objects.equals(lastCapabilities, capabilities)) {
+            lastCapabilities = capabilities;
+            ProbeLog.info("HEALTH_NOTIFY_REMOVAL_CAPABILITY source=PHONE " + capabilities);
+        }
         synchronized (this) {
             if (before != epoch || !enabled()) return;
             if (!transport.isWatchConnected()) { disconnect(); return; }
@@ -345,6 +384,12 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                     ProbeLog.info("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE source=PHONE reason=MISSING_ID");
                     continue;
                 }
+                NotificationWireIdentity posted;
+                synchronized (this) { posted = wireIdentities.get(identity); }
+                String match = posted == null ? "UNKNOWN" : posted.comparison(
+                        NotificationWireIdentity.deleted((byte[]) dataContent.invoke(command)));
+                ProbeLog.info("HEALTH_NOTIFY_REMOVAL_IDENTITY source=PHONE " + sourceApp(identity.pkg()) + " result=" + match);
+                responseUntil = now() + FRESH_MS;
                 if (Boolean.TRUE.equals(send.invoke(sender, command, 2))) {
                     ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SUBMITTED source=PHONE " + sourceApp(identity.pkg()));
                 } else ProbeLog.info("HEALTH_NOTIFY_REMOVAL_FAILED source=PHONE");

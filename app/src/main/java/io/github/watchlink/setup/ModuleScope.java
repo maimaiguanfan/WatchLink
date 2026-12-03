@@ -1092,6 +1092,16 @@ public final class ModuleScope {
         requestPackages(owner, List.of(TargetProfile.MY_DEVICES.packageName));
     }
 
+    public static void requestTarget(Context owner, TargetProfile target) {
+        requestPackages(owner, List.of(target.packageName));
+    }
+
+    public static void requestAll(Context owner) {
+        List<String> packages = new ArrayList<>(REQUIRED_PACKAGES);
+        packages.addAll(OPTIONAL_PACKAGES);
+        requestPackages(owner, packages);
+    }
+
     private static void requestPackages(Context owner, List<String> wanted) {
         refresh(owner, true);
         worker.execute(() -> {

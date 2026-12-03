@@ -1,6 +1,12 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val xposedMetadata = Properties().apply {
+    file("src/main/resources/META-INF/xposed/module.prop").inputStream().use { load(it) }
 }
 
 android {
@@ -11,8 +17,10 @@ android {
         applicationId = "io.github.maimaiguanfan.watchlink"
         minSdk = 26
         targetSdk = 37
-        versionCode = 165
-        versionName = "0.76.0"
+        versionCode = 166
+        versionName = "0.76.1"
+        buildConfigField("int", "XPOSED_MIN_API", xposedMetadata.getProperty("minApiVersion"))
+        buildConfigField("int", "XPOSED_TARGET_API", xposedMetadata.getProperty("targetApiVersion"))
     }
 
     compileOptions {

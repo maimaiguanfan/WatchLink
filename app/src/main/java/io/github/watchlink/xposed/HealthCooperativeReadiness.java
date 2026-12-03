@@ -117,6 +117,17 @@ final class HealthCooperativeReadiness {
     }
 
     /** Worker-only; require a unique route and native identity-aware notification deletion. */
+    String notificationRemovalCapabilities() {
+        try {
+            List<?> devices = connectedDevices(mainDevices);
+            if (devices == null || devices.size() != 1) return "result=UNKNOWN";
+            String expanded = (String) expand.invoke(devices.get(0));
+            Boolean repeated = capabilityBit(expanded, 94), single = capabilityBit(expanded, 120);
+            if (repeated == null || single == null) return "result=UNKNOWN";
+            return "repeat_cap=" + repeated + " single_delete_cap=" + single;
+        } catch (Exception unavailable) { return "result=UNKNOWN"; }
+    }
+
     String notificationRemovalTarget() {
         try {
             List<?> primary = connectedDevices(mainDevices);

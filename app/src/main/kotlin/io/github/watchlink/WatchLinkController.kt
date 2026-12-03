@@ -472,6 +472,26 @@ internal object WatchLinkController {
         }
     }
 
+    fun requestHostScope(target: TargetProfile) {
+        scope.launch {
+            val scopeView = withContext(Dispatchers.IO) {
+                ModuleScope.requestTarget(appContext, target)
+                ModuleScope.inspect()
+            }
+            ui = ui.copy(scope = scopeView)
+        }
+    }
+
+    fun requestAllScopes() {
+        scope.launch {
+            val scopeView = withContext(Dispatchers.IO) {
+                ModuleScope.requestAll(appContext)
+                ModuleScope.inspect()
+            }
+            ui = ui.copy(scope = scopeView)
+        }
+    }
+
     fun requestCalendarScope() {
         scope.launch {
             val scopeView = withContext(Dispatchers.IO) {

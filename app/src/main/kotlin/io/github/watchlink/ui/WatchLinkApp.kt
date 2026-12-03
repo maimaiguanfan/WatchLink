@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.watchlink.BuildConfig
 import io.github.watchlink.alarm.probe.TargetProfile
+import io.github.watchlink.notify.DisconnectNotificationQueue
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
 import io.github.watchlink.setup.ModuleScope
@@ -48,6 +49,7 @@ import io.github.watchlink.update.ReleaseUpdateModel
 import io.github.watchlink.validation.CalendarHostControl
 import io.github.watchlink.validation.ClockHostControl
 import io.github.watchlink.validation.HealthHostControl
+import io.github.watchlink.validation.HuaweiReminderService
 import io.github.watchlink.wifi.WifiNetworkRecord
 import java.text.DateFormat
 import java.util.Date
@@ -424,16 +426,19 @@ internal data class WatchLinkUiState(
 internal enum class WatchLinkPage(val title: String) {
     HOME("WatchLink"),
     REMINDERS("提醒同步"),
-    LIVE("实况窗同步"),
-    PURIFICATION("运动健康后台净化"),
-    NOTIFICATIONS("通知与入睡"),
-    BATTERY("充电与电量提醒"),
-    MY_DEVICES("设备空间卡片"),
-    WIFI("Wi-Fi 同步"),
+    LIVE("实况窗"),
+    PURIFICATION("运动健康净化"),
+    NOTIFICATIONS("通知管理"),
+    SLEEP("入睡联动"),
+    BATTERY("电量提醒"),
+    MY_DEVICES("设备与网络"),
+    WIFI("设备与网络"), // Retain the old route for activities restored after an update.
     WIFI_SYNC("批量同步 Wi-Fi"),
-    DIAGNOSTICS("测试与诊断"),
+    DIAGNOSTICS("状态与诊断"),
+    COMPATIBILITY("通道与兼容详情"),
+    ABOUT("关于与更新"),
     GUIDE("使用说明"),
-    APPEARANCE("界面风格"),
+    APPEARANCE("外观与交互"),
 }
 
 @Composable
@@ -482,6 +487,8 @@ internal fun WatchLinkScreen(
     onCalendar: () -> Unit,
     onHealth: () -> Unit,
     onRequestScope: () -> Unit,
+    onRequestHostScope: (TargetProfile) -> Unit,
+    onRequestAllScopes: () -> Unit,
     onRequestCalendarScope: () -> Unit,
     onRequestUmsScope: () -> Unit,
     onRequestWirelessScope: () -> Unit,
@@ -539,18 +546,18 @@ internal fun WatchLinkScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (page) {
-                            WatchLinkPage.APPEARANCE -> appearancePage(state.interfaceStyle, onInterfaceStyleChange)
-                            WatchLinkPage.HOME -> homePage(
-                                state = state,
-                                onRefresh = onRefresh,
-                                openPage = onOpenPage,
-                                onPredictiveBackEnable = onPredictiveBackEnable,
-                                onCheckUpdate = onCheckUpdate,
-                                onDownloadInstallUpdate = onDownloadInstallUpdate,
-                                onCancelUpdateDownload = onCancelUpdateDownload,
-                                onOpenReleasePage = onOpenReleasePage,
-                                onGitHub = onGitHub,
-                            )
+                            WatchLinkPage.APPEARANCE -> {
+                                item("appearance-title") { SectionTitle("界面风格") }
+                                appearancePage(state.interfaceStyle, onInterfaceStyleChange)
+                                item("interaction-title") { SectionTitle("交互") }
+                                item("interaction-card") {
+                                    Card(Modifier.fillMaxWidth()) {
+                                        SwitchRow("预测性返回手势", "侧滑返回时实时预览上一页与桌面，关闭则使用经典返回",
+                                            state.predictiveBackEnabled, true, onPredictiveBackEnable)
+                                    }
+                                }
+                            }
+                            WatchLinkPage.HOME -> homePage(state, onOpenPage)
                             WatchLinkPage.REMINDERS -> remindersPage(
                                 state = state,
                                 onEnable = onEnable,
@@ -579,6 +586,9 @@ internal fun WatchLinkScreen(
                                 onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
                                 onNotifyBurstThrottleEnable = onNotifyBurstThrottleEnable,
                                 onNotifyBurstThrottleSec = onNotifyBurstThrottleSec,
+                            )
+                            WatchLinkPage.SLEEP -> sleepPage(
+                                state = state,
                                 onSleepAutoDndEnable = onSleepAutoDndEnable,
                                 onWakeExitDndEnable = onWakeExitDndEnable,
                                 onSleepPauseMediaEnable = onSleepPauseMediaEnable,
@@ -597,18 +607,11 @@ internal fun WatchLinkScreen(
                                 onBatteryWatchLowThreshold = onBatteryWatchLowThreshold,
                                 onBatteryWatchChargeThreshold = onBatteryWatchChargeThreshold,
                             )
-                            WatchLinkPage.MY_DEVICES -> myDevicesPage(
-                                state = state,
-                                onMyDevicesCardEnable = onMyDevicesCardEnable,
-                                onRequestMyDevicesScope = onRequestMyDevicesScope,
-                            )
-                            WatchLinkPage.WIFI -> wifiPage(
-                                state = state,
-                                onWifiAutoEnable = onWifiAutoEnable,
-                                onRequestWirelessScope = onRequestWirelessScope,
-                                onSyncCurrentWifi = onSyncCurrentWifi,
-                                onOpenWifiBulk = { onOpenPage(WatchLinkPage.WIFI_SYNC) },
-                            )
+                            WatchLinkPage.MY_DEVICES, WatchLinkPage.WIFI -> {
+                                myDevicesPage(state, onMyDevicesCardEnable, onRequestMyDevicesScope)
+                                wifiPage(state, onWifiAutoEnable, onRequestWirelessScope, onSyncCurrentWifi,
+                                    onOpenWifiBulk = { onOpenPage(WatchLinkPage.WIFI_SYNC) })
+                            }
                             WatchLinkPage.WIFI_SYNC -> wifiBulkSyncPage(
                                 state = state,
                                 onLoadSavedWifi = onLoadSavedWifi,
@@ -620,12 +623,16 @@ internal fun WatchLinkScreen(
                             )
                             WatchLinkPage.DIAGNOSTICS -> {
                                 setupActions(state, onHotReload, onRequestScope, onClock, onHealth, onRefresh, onHealthDownload)
+                                runtimeOverview(state, onHotReload, onRefresh)
                                 diagnosticsPage(
                                     state, onStartTest, onCancelTest, onStartLiveTest, onCancelLiveTest,
-                                    onRawCommandDebugEnable, onHotReload, onRefresh, onShare,
+                                    onRequestHostScope, onRequestAllScopes,
+                                    { onOpenPage(WatchLinkPage.COMPATIBILITY) }, onShare,
                                 )
                             }
-                            WatchLinkPage.GUIDE -> guidePage(
+                            WatchLinkPage.COMPATIBILITY -> compatibilityPage(state, onRawCommandDebugEnable)
+                            WatchLinkPage.GUIDE -> guidePage()
+                            WatchLinkPage.ABOUT -> aboutPage(
                                 state = state,
                                 onCoolapk = onCoolapk,
                                 onGitHub = onGitHub,
@@ -644,63 +651,40 @@ internal fun WatchLinkScreen(
 
 private fun LazyListScope.homePage(
     state: WatchLinkUiState,
-    onRefresh: () -> Unit,
     openPage: (WatchLinkPage) -> Unit,
-    onPredictiveBackEnable: (Boolean) -> Unit,
-    onCheckUpdate: () -> Unit,
-    onDownloadInstallUpdate: () -> Unit,
-    onCancelUpdateDownload: () -> Unit,
-    onOpenReleasePage: () -> Unit,
-    onGitHub: () -> Unit,
 ) {
     val issues = state.checks?.issues(state.scope).orEmpty()
-    item("status") { StatusCard(state, issues, onRefresh) { openPage(WatchLinkPage.DIAGNOSTICS) } }
-
-    item("features-title") { SectionTitle("功能设置") }
-    item("features") {
-        Card(Modifier.fillMaxWidth()) {
-            Menu(WatchLinkPage.REMINDERS.title, "手机闹钟、倒计时与日历强提醒") { openPage(WatchLinkPage.REMINDERS) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.LIVE.title, "流体云、实况通知与游戏闪回") { openPage(WatchLinkPage.LIVE) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.NOTIFICATIONS.title, "静默推送、防轰炸、断连暂存与入睡联动") { openPage(WatchLinkPage.NOTIFICATIONS) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.BATTERY.title, "手机与手表充电及低电量双向提醒") { openPage(WatchLinkPage.BATTERY) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.MY_DEVICES.title, "在系统设备空间显示手表状态与电量") { openPage(WatchLinkPage.MY_DEVICES) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.PURIFICATION.title, "后台仅留双核心进程，降低 CPU 与内存占用") { openPage(WatchLinkPage.PURIFICATION) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.WIFI.title, "自动或批量同步手机 Wi-Fi 到手表") { openPage(WatchLinkPage.WIFI) }
-        }
-    }
-
-    item("more-title") { SectionTitle("更多") }
-    item("more") {
-        Card(Modifier.fillMaxWidth()) {
-            Menu("界面风格", state.interfaceStyle.title) { openPage(WatchLinkPage.APPEARANCE) }
-            HorizontalDivider()
-            SwitchRow(
-                "预测性返回手势",
-                "侧滑返回时实时预览上一页与桌面，关闭则使用经典返回",
-                state.predictiveBackEnabled,
-                true,
-                onPredictiveBackEnable,
-            )
-            HorizontalDivider()
-            Menu(WatchLinkPage.DIAGNOSTICS.title, "提醒测试、宿主状态与日志导出") { openPage(WatchLinkPage.DIAGNOSTICS) }
-            HorizontalDivider()
-            Menu(WatchLinkPage.GUIDE.title, "配置步骤、作用域说明与版本信息") { openPage(WatchLinkPage.GUIDE) }
-            HorizontalDivider()
-            UpdateCheckSection(
-                update = state.appUpdate,
-                onCheckUpdate = onCheckUpdate,
-                onDownloadInstallUpdate = onDownloadInstallUpdate,
-                onCancelUpdateDownload = onCancelUpdateDownload,
-                onOpenReleasePage = onOpenReleasePage,
-            )
-            HorizontalDivider()
-            Menu("GitHub 项目主页", ReleaseUpdateModel.REPO_URL, onGitHub)
+    item("status") { StatusCard(state, issues) { openPage(WatchLinkPage.DIAGNOSTICS) } }
+    val groups = listOf(
+        "消息与提醒" to listOf(
+            WatchLinkPage.REMINDERS to "手机闹钟、倒计时与日历强提醒",
+            WatchLinkPage.LIVE to "流体云、实况通知与游戏闪回",
+            WatchLinkPage.NOTIFICATIONS to "静默推送、防轰炸、同步清理与断连补发",
+        ),
+        "场景与系统" to listOf(
+            WatchLinkPage.SLEEP to "入睡免打扰、暂停媒体与停止短视频",
+            WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
+            WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
+            WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
+        ),
+        "应用与诊断" to listOf(
+            WatchLinkPage.DIAGNOSTICS to "运行状态、功能测试、热重载与日志导出",
+            WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
+            WatchLinkPage.GUIDE to "快速配置、作用域说明与常见问题",
+            WatchLinkPage.ABOUT to (state.appUpdate.release?.takeIf { ReleaseUpdateModel.isNewer(it.versionName(), BuildConfig.VERSION_NAME) }
+                ?.let { "发现新版本 v${it.versionName()}" }
+                ?: "v${BuildConfig.VERSION_NAME} · 检查更新与项目主页"),
+        ),
+    )
+    groups.forEach { (title, entries) ->
+        item("home-title-$title") { SectionTitle(title) }
+        item("home-group-$title") {
+            Card(Modifier.fillMaxWidth()) {
+                entries.forEachIndexed { index, (page, summary) ->
+                    if (index > 0) HorizontalDivider()
+                    Menu(page.title, summary) { openPage(page) }
+                }
+            }
         }
     }
 }
@@ -709,7 +693,6 @@ private fun LazyListScope.homePage(
 private fun StatusCard(
     state: WatchLinkUiState,
     issues: List<SetupIssue>,
-    onRefresh: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
     val level = setupLevel(state.checks, issues, state.scope)
@@ -725,39 +708,28 @@ private fun StatusCard(
     val title = when (level) {
         SetupLevel.READY -> if (enabledCount > 0) "运行中" else "已就绪"
         SetupLevel.ATTENTION -> "有 ${issues.size} 项待处理"
-        SetupLevel.MISSING_SCOPE -> "模块未启用"
+        SetupLevel.MISSING_SCOPE -> "未配置作用域"
         SetupLevel.PENDING -> when {
-            state.refreshing || state.checks == null -> "检查中…"
             state.readError -> "状态读取失败"
+            state.refreshing || state.checks == null -> "检查中…"
             else -> "等待宿主响应"
         }
     }
-    val watchBatterySuffix = state.healthHost?.takeIf { it.reachable() && it.watchConnected() && it.watchBattery() >= 0 }
-        ?.let { h -> if (h.watchCharging()) " · 充电中 ${h.watchBattery()}%" else " · 电量 ${h.watchBattery()}%" }
-        ?: ""
     val summary = when (level) {
-        SetupLevel.READY -> if (enabledCount > 0) "已开启 $enabledCount 项功能 · 手表已连接$watchBatterySuffix"
-        else "手表已连接$watchBatterySuffix，可按需开启功能"
+        SetupLevel.READY -> if (enabledCount > 0) "已开启 $enabledCount 项功能" else "可按需开启功能"
         SetupLevel.ATTENTION -> "轻触查看详情与处理建议"
         SetupLevel.MISSING_SCOPE -> "轻触前往配置作用域"
-        SetupLevel.PENDING -> when {
-            state.refreshing || state.checks == null -> "正在获取宿主与手表状态"
-            state.readError -> "轻触重新刷新"
-            else -> "轻触查看宿主与连接状态"
-        }
+        SetupLevel.PENDING -> "轻触查看宿主与连接状态"
     }
-    val shouldRefreshOnClick = level == SetupLevel.PENDING && (state.checks == null || state.readError)
 
     Card(modifier = Modifier.fillMaxWidth(), background = background, foreground = ink) {
         Row(
             modifier = Modifier.fillMaxWidth()
                 .clickable(
-                    enabled = !state.refreshing || !shouldRefreshOnClick,
                     role = Role.Button,
-                    onClickLabel = if (shouldRefreshOnClick) "刷新状态" else "查看测试与诊断",
-                ) {
-                    if (shouldRefreshOnClick) onRefresh() else onOpenDiagnostics()
-                }
+                    onClickLabel = "查看状态与诊断",
+                    onClick = onOpenDiagnostics,
+                )
                 .padding(horizontal = 18.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -775,9 +747,7 @@ private fun StatusCard(
                 )
                 Text(summary, color = ink.copy(alpha = .9f), fontSize = 13.5.sp)
             }
-            if (!shouldRefreshOnClick) {
-                Icon(Next, null, tint = ink.copy(alpha = .85f), modifier = Modifier.size(18.dp))
-            }
+            Icon(Next, null, tint = ink.copy(alpha = .85f), modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -808,14 +778,14 @@ private fun ClockRemindersCard(
     val alarmEnabled = state.effectiveEnabled
     val alarmSummary = when {
         !state.canToggle -> "请先启用模块或打开系统时钟"
-        else -> "手机响铃时同步手表，支持表端停止或延后"
+        else -> "手机上设定的闹钟响铃时，手表同步震动，双端停止或延后自动同步"
     }
 
     val timerEnabled = state.effectiveTimerEnabled
     val canSaveTimer = state.scope?.remotePrefsSupported() == true
     val timerSummary = when {
         !canSaveTimer -> "需要 LSPosed RemotePreferences 支持"
-        else -> "倒计时结束时提醒手表，支持表端停止"
+        else -> "倒计时结束时同步提醒手表，支持双端停止同步"
     }
     val liveSupport = state.healthHost?.takeIf { it.reachable() }?.liveWatchSupport()
     val timerLiveSummary = if (liveSupport == "UNSUPPORTED") "当前手表不支持实况窗" else "在手表实时显示进度与预计结束时间"
@@ -828,11 +798,11 @@ private fun ClockRemindersCard(
         }
         ExpandableSection(visible = timerEnabled) {
             HorizontalDivider()
-            SwitchRow("运行中显示实况窗", timerLiveSummary, state.effectiveTimerLive, canSaveTimer) {
+            SwitchRow("进行中显示实况窗", timerLiveSummary, state.effectiveTimerLive, canSaveTimer) {
                 onTimerOption(WatchLinkPrefs.KEY_TIMER_LIVE, it)
             }
             HorizontalDivider()
-            SwitchRow("延后键改为再次计时", "表端点击延后时按原时长重新计时", state.effectiveTimerRestart, canSaveTimer) {
+            SwitchRow("表端延后改为再次计时", "表端点击延后时按原时长重新计时", state.effectiveTimerRestart, canSaveTimer) {
                 onTimerOption(WatchLinkPrefs.KEY_TIMER_RESTART, it)
             }
         }
@@ -860,7 +830,7 @@ private fun CalendarReminderCard(
         !state.canToggleCalendar -> "请先启用模块或打开系统日历"
         needsScope -> "需授权「系统日历」作用域"
         needsLaunch -> "请打开或重启系统日历以生效"
-        else -> "同步日程与待办强提醒，支持表端停止或延后"
+        else -> "同步开启强提醒的日程与待办，支持表端停止或延后 ${HuaweiReminderService.SNOOZE_MINUTES} 分钟"
     }
 
     Card(Modifier.fillMaxWidth()) {
@@ -900,11 +870,11 @@ private fun LazyListScope.livePage(
     val liveSummary = when {
         !state.canToggleLiveWindow -> "请先启用模块或打开运动健康"
         needsUmsScope -> "需授权「智慧服务」以读取流体云"
-        else -> "静默同步取餐、外卖、打车、导航、出行、快递与排号进度（无震动无响铃）"
+        else -> "静默同步取餐码、外卖、打车、导航、出行、快递与排号"
     }
     val gameSummary = when {
         !state.canToggleGameFlashback -> "请先启用模块或打开运动健康"
-        else -> "同步游戏复活与起飞倒计时"
+        else -> "同步游戏复活与起飞倒计时，游戏前台时自动提醒"
     }
 
     item("live-regular-title") { SectionTitle("流体云与实况通知") }
@@ -935,13 +905,13 @@ private fun LazyListScope.livePage(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "复活提前震动（秒）",
+                        text = "提前震动时间（秒）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = InterfaceColors.onSurface,
                     )
                     Text(
-                        text = "当前：${if (leadSec == 0) "复活瞬间（0 秒）" else "提前 $leadSec 秒"}；若大于剩余复活时间则立即提醒一次",
+                        text = "当前：提前 $leadSec 秒（0 秒为倒计时结束时提醒；超出剩余时间时立即提醒一次）",
                         fontSize = 12.sp,
                         color = InterfaceColors.onSurfaceVariantSummary,
                     )
@@ -953,10 +923,10 @@ private fun LazyListScope.livePage(
                         TextField(
                             value = leadInput,
                             onValueChange = { raw ->
-                                leadInput = raw.filter { it.isDigit() }.take(3)
+                                leadInput = raw.filter { it.isDigit() }.take(WatchLinkPrefs.MAX_GAME_FLASHBACK_LEAD_SEC.toString().length)
                                 leadError = null
                             },
-                            label = "0 ~ ${WatchLinkPrefs.MAX_GAME_FLASHBACK_LEAD_SEC} 秒",
+                            label = "${WatchLinkPrefs.MIN_GAME_FLASHBACK_LEAD_SEC} ~ ${WatchLinkPrefs.MAX_GAME_FLASHBACK_LEAD_SEC} 秒",
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
@@ -1002,13 +972,6 @@ private fun LazyListScope.notificationsPage(
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleSec: (Int) -> Unit,
-    onSleepAutoDndEnable: (Boolean) -> Unit,
-    onWakeExitDndEnable: (Boolean) -> Unit,
-    onSleepPauseMediaEnable: (Boolean) -> Unit,
-    onSleepStopVideoEnable: (Boolean) -> Unit,
-    onSleepStopVideoCustomPkgs: (String) -> Unit,
-    onOpenDndAccessSettings: () -> Unit,
-    onOpenWriteSettingsAccess: () -> Unit,
 ) {
     val muteDndEnabled = state.effectiveNotifyMuteDndEnabled
     val silentPushEnabled = state.effectiveNotifySilentPushEnabled
@@ -1017,18 +980,6 @@ private fun LazyListScope.notificationsPage(
     val disconnectStageEnabled = state.effectiveNotifyDisconnectStageEnabled
     val burstThrottleEnabled = state.effectiveNotifyBurstThrottleEnabled
     val burstThrottleSec = state.effectiveNotifyBurstThrottleSec
-    val sleepDndEnabled = state.effectiveSleepAutoDndEnabled
-    val wakeDndEnabled = state.effectiveWakeExitDndEnabled
-    val sleepPauseMediaEnabled = state.effectiveSleepPauseMediaEnabled
-    val sleepStopVideoEnabled = state.effectiveSleepStopVideoEnabled
-    val customVideoPkgsRaw = state.effectiveSleepStopVideoCustomPkgs
-    val customVideoPkgs = SleepVideoStopPolicy.parseCustomPackages(customVideoPkgsRaw)
-    val health = state.healthHost
-    val missingDndPolicy = (sleepDndEnabled || wakeDndEnabled)
-            && health?.reachable() == true && !health.dndPolicyAccess()
-    val missingWriteSettings = sleepStopVideoEnabled
-            && health?.reachable() == true && !health.writeSettingsAccess()
-
     val muteDndSummary = when {
         !state.canToggleNotifyMuteDnd -> "请先启用模块或打开运动健康"
         else -> "手机开启免打扰时，手表静默接收不震动"
@@ -1047,36 +998,18 @@ private fun LazyListScope.notificationsPage(
     }
     val disconnectStageSummary = when {
         !state.canToggleNotifyDisconnectStage -> "请先启用模块或打开运动健康"
-        else -> "断连 1 分钟内最多暂存 5 条通知，重连后仅 1 条震动提醒，其余静默补发"
+        else -> "断连 ${DisconnectNotificationQueue.TTL_MS / 1000} 秒内暂存最多 ${DisconnectNotificationQueue.MAX_STAGED} 条通知，重连后仅最新非静默通知震动，其余静默补发"
     }
     val burstThrottleSummary = when {
         !state.canToggleNotifyBurstThrottle -> "请先启用模块或打开运动健康"
         else -> "设定时间窗口内，同一应用仅首条震动，后续通知改为静默推送"
     }
-    val sleepDndSummary = when {
-        !state.canToggleSleepAutoDnd -> "请先启用模块或打开运动健康"
-        sleepDndEnabled && missingDndPolicy -> "需在系统「勿扰权限」允许华为运动健康"
-        else -> "检测到入睡时自动开启手机免打扰"
-    }
-    val wakeDndSummary = when {
-        !state.canToggleWakeExitDnd -> "请先启用模块或打开运动健康"
-        wakeDndEnabled && missingDndPolicy -> "需在系统「勿扰权限」允许华为运动健康"
-        else -> "检测到醒来时自动关闭手机免打扰"
-    }
-    val sleepPauseMediaSummary = when {
-        !state.canToggleSleepPauseMedia -> "请先启用模块或打开运动健康"
-        else -> "检测到入睡时暂停手机媒体播放，醒来不自动恢复"
-    }
-    val sleepStopVideoSummary = when {
-        !state.canToggleSleepStopVideo -> "请先启用模块或打开运动健康"
-        else -> "检测到入睡时停止短视频与直播、返回桌面并自动息屏"
-    }
-
-    item("notify-dnd-title") { SectionTitle("手表静默推送") }
+    item("notify-dnd-title") { SectionTitle("静默推送") }
+    item("notify-note") { BasicComponent(title = "仅对普通通知生效", summary = "不影响来电与强提醒") }
     item("notify-dnd-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "免打扰时静默推送",
+                "免打扰时静默",
                 muteDndSummary,
                 muteDndEnabled,
                 state.canToggleNotifyMuteDnd,
@@ -1084,7 +1017,7 @@ private fun LazyListScope.notificationsPage(
             )
             HorizontalDivider()
             SwitchRow(
-                "静默通知同步静默",
+                "静默通知保持静默",
                 silentPushSummary,
                 silentPushEnabled,
                 state.canToggleNotifySilentPush,
@@ -1092,7 +1025,7 @@ private fun LazyListScope.notificationsPage(
             )
             HorizontalDivider()
             SwitchRow(
-                "禅定与专注时静默推送",
+                "禅定与专注时静默",
                 silentFocusSummary,
                 silentFocusEnabled,
                 state.canToggleNotifySilentFocus,
@@ -1100,7 +1033,7 @@ private fun LazyListScope.notificationsPage(
             )
             HorizontalDivider()
             SwitchRow(
-                "游戏前台时静默推送",
+                "游戏前台时静默",
                 silentGameSummary,
                 silentGameEnabled,
                 state.canToggleNotifySilentGame,
@@ -1109,11 +1042,11 @@ private fun LazyListScope.notificationsPage(
         }
     }
 
-    item("notify-burst-title") { SectionTitle("连发防轰炸") }
+    item("notify-burst-title") { SectionTitle("防打扰与同步") }
     item("notify-burst-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "通知连发防轰炸",
+                "同应用连发防轰炸",
                 burstThrottleSummary,
                 burstThrottleEnabled,
                 state.canToggleNotifyBurstThrottle,
@@ -1128,7 +1061,7 @@ private fun LazyListScope.notificationsPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "同应用防轰炸间隔（秒）",
+                        text = "冷却时间（秒）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = InterfaceColors.onSurface,
@@ -1146,7 +1079,7 @@ private fun LazyListScope.notificationsPage(
                         TextField(
                             value = secInput,
                             onValueChange = { raw ->
-                                secInput = raw.filter { it.isDigit() }.take(3)
+                                secInput = raw.filter { it.isDigit() }.take(WatchLinkPrefs.MAX_NOTIFY_BURST_THROTTLE_SEC.toString().length)
                                 secError = null
                             },
                             label = "${WatchLinkPrefs.MIN_NOTIFY_BURST_THROTTLE_SEC} ~ ${WatchLinkPrefs.MAX_NOTIFY_BURST_THROTTLE_SEC} 秒",
@@ -1183,12 +1116,11 @@ private fun LazyListScope.notificationsPage(
         }
     }
 
-    item("notify-removal-title") { SectionTitle("通知同步清理") }
     item("notify-removal-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "手机清除通知同步到手表",
-                "手机划掉、清空或应用撤回通知后，清理手表上对应通知。仅支持本次连接中已同步的通知；仅在应用内已读、手机通知仍保留时不触发。",
+                "同步清除手表通知",
+                "手机划掉、清空或应用撤回通知时，同步清理手表对应通知（限本次连接中已同步的通知）",
                 state.notifyRemovalSyncEnabled,
                 state.scope?.remotePrefsSupported() == true && !state.notifyRemovalSyncSaving,
                 onNotifyRemovalSyncEnable,
@@ -1196,11 +1128,10 @@ private fun LazyListScope.notificationsPage(
         }
     }
 
-    item("notify-disconnect-title") { SectionTitle("断连补发") }
     item("notify-disconnect-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "短时断连通知暂存",
+                "短时断连暂存补发",
                 disconnectStageSummary,
                 disconnectStageEnabled,
                 state.canToggleNotifyDisconnectStage,
@@ -1209,7 +1140,51 @@ private fun LazyListScope.notificationsPage(
         }
     }
 
-    item("sleep-dnd-title") { SectionTitle("入睡联动") }
+}
+
+private fun LazyListScope.sleepPage(
+    state: WatchLinkUiState,
+    onSleepAutoDndEnable: (Boolean) -> Unit,
+    onWakeExitDndEnable: (Boolean) -> Unit,
+    onSleepPauseMediaEnable: (Boolean) -> Unit,
+    onSleepStopVideoEnable: (Boolean) -> Unit,
+    onSleepStopVideoCustomPkgs: (String) -> Unit,
+    onOpenDndAccessSettings: () -> Unit,
+    onOpenWriteSettingsAccess: () -> Unit,
+) {
+    val sleepDndEnabled = state.effectiveSleepAutoDndEnabled
+    val wakeDndEnabled = state.effectiveWakeExitDndEnabled
+    val sleepPauseMediaEnabled = state.effectiveSleepPauseMediaEnabled
+    val sleepStopVideoEnabled = state.effectiveSleepStopVideoEnabled
+    val customVideoPkgsRaw = state.effectiveSleepStopVideoCustomPkgs
+    val customVideoPkgs = SleepVideoStopPolicy.parseCustomPackages(customVideoPkgsRaw)
+    val health = state.healthHost
+    val missingDndPolicy = (sleepDndEnabled || wakeDndEnabled)
+            && health?.reachable() == true && !health.dndPolicyAccess()
+    val missingWriteSettings = sleepStopVideoEnabled
+            && health?.reachable() == true && !health.writeSettingsAccess()
+
+    val sleepDndSummary = when {
+        !state.canToggleSleepAutoDnd -> "请先启用模块或打开运动健康"
+        sleepDndEnabled && missingDndPolicy -> "需在系统「勿扰权限」允许华为运动健康"
+        else -> "检测到入睡时自动开启手机免打扰"
+    }
+    val wakeDndSummary = when {
+        !state.canToggleWakeExitDnd -> "请先启用模块或打开运动健康"
+        wakeDndEnabled && missingDndPolicy -> "需在系统「勿扰权限」允许华为运动健康"
+        else -> "检测到醒来时自动关闭手机免打扰"
+    }
+    val sleepPauseMediaSummary = when {
+        !state.canToggleSleepPauseMedia -> "请先启用模块或打开运动健康"
+        else -> "检测到入睡时暂停手机媒体播放，醒来不自动恢复"
+    }
+    val sleepStopVideoSummary = when {
+        !state.canToggleSleepStopVideo -> "请先启用模块或打开运动健康"
+        else -> "检测到入睡时停止短视频与直播、返回桌面并自动息屏"
+    }
+
+    item("sleep-dnd-title") { SectionTitle("睡眠动作") }
+    item("sleep-note") { BasicComponent(title = "基于手表实时入睡与醒来监测") }
     item("sleep-dnd-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
@@ -1229,7 +1204,7 @@ private fun LazyListScope.notificationsPage(
             )
             HorizontalDivider()
             SwitchRow(
-                "入睡暂停媒体播放",
+                "入睡暂停媒体",
                 sleepPauseMediaSummary,
                 sleepPauseMediaEnabled,
                 state.canToggleSleepPauseMedia,
@@ -1245,7 +1220,7 @@ private fun LazyListScope.notificationsPage(
             )
             ExpandableSection(visible = missingDndPolicy) {
                 HorizontalDivider()
-                Menu("授予免打扰控制权限", "前往系统「勿扰权限」允许华为运动健康", onOpenDndAccessSettings)
+                Menu("授予勿扰权限", "前往系统「勿扰权限」允许华为运动健康", onOpenDndAccessSettings)
             }
             ExpandableSection(visible = missingWriteSettings) {
                 HorizontalDivider()
@@ -1262,7 +1237,7 @@ private fun LazyListScope.notificationsPage(
                 SleepVideoStopPolicy.DEFAULT_PRESETS.joinToString("、") { it.label() }
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionTitle("短视频与直播应用列表")
+                SectionTitle("短视频与直播应用")
                 Card(Modifier.fillMaxWidth()) {
                     BasicComponent(
                         title = "内置支持平台（${SleepVideoStopPolicy.DEFAULT_PRESETS.size} 个）",
@@ -1373,27 +1348,27 @@ private fun LazyListScope.batteryPage(
 
     val phoneFullSummary = when {
         !state.canToggleBatteryPhoneFullWatch -> "请先启用模块或打开运动健康"
-        else -> "手机完全充满或达到 ColorOS 充电上限时提醒手表（智能充电保护暂缓与旁路供电不触发），遵循手表静默推送规则"
+        else -> "手机完全充满或达到 ColorOS 充电上限时提醒手表（智能充电保护暂缓与旁路供电不触发），遵循静默推送规则"
     }
     val phoneLowSummary = when {
         !state.canToggleBatteryPhoneLowWatch -> "请先启用模块或打开运动健康"
-        else -> "手机未插电且电量降至设定阈值时提醒手表，遵循手表静默推送规则"
+        else -> "手机未插电且电量降至设定阈值时提醒手表，遵循静默推送规则"
     }
     val watchFullSummary = when {
         !state.canToggleBatteryWatchFullPhone -> "请先启用模块或打开运动健康"
-        watchChargeThreshold == 100 -> "手表充满时在手机弹出通知（自动过滤防回声）"
-        else -> "手表充电达到 $watchChargeThreshold% 时在手机弹出通知"
+        else -> "充电达到设定电量时通知手机"
     }
     val watchLowSummary = when {
         !state.canToggleBatteryWatchLowPhone -> "请先启用模块或打开运动健康"
-        else -> "手表未充电且电量降至设定阈值时在手机弹出通知"
+        else -> "未充电且电量降至阈值时通知手机"
     }
 
-    item("battery-phone-title") { SectionTitle("手机提醒手表") }
+    item("battery-phone-title") { SectionTitle("手机 → 手表") }
+    item("battery-phone-note") { BasicComponent(title = "遵循手表静默推送规则") }
     item("battery-phone-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "手机充满提醒手表",
+                "手机充满提醒",
                 phoneFullSummary,
                 phoneFullEnabled,
                 state.canToggleBatteryPhoneFullWatch,
@@ -1401,7 +1376,7 @@ private fun LazyListScope.batteryPage(
             )
             HorizontalDivider()
             SwitchRow(
-                "手机低电量提醒手表",
+                "手机低电量提醒",
                 phoneLowSummary,
                 phoneLowEnabled,
                 state.canToggleBatteryPhoneLowWatch,
@@ -1417,7 +1392,7 @@ private fun LazyListScope.batteryPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "手机低电量阈值（%）",
+                        text = "低电量阈值（%）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = InterfaceColors.onSurface,
@@ -1435,7 +1410,7 @@ private fun LazyListScope.batteryPage(
                         TextField(
                             value = phoneInput,
                             onValueChange = { raw ->
-                                phoneInput = raw.filter { it.isDigit() }.take(2)
+                                phoneInput = raw.filter { it.isDigit() }.take(WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD.toString().length)
                                 phoneError = null
                             },
                             label = "${WatchLinkPrefs.MIN_BATTERY_LOW_THRESHOLD} ~ ${WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD}%",
@@ -1472,11 +1447,11 @@ private fun LazyListScope.batteryPage(
         }
     }
 
-    item("battery-watch-title") { SectionTitle("手表提醒手机") }
+    item("battery-watch-title") { SectionTitle("手表 → 手机") }
     item("battery-watch-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                "手表充电提醒手机",
+                "手表充电提醒",
                 watchFullSummary,
                 watchFullEnabled,
                 state.canToggleBatteryWatchFullPhone,
@@ -1491,13 +1466,13 @@ private fun LazyListScope.batteryPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "手表充电提醒阈值（%）",
+                        text = "提醒电量（%）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = InterfaceColors.onSurface,
                     )
                     Text(
-                        text = "当前：$watchChargeThreshold%；60–99% 在充电达到阈值时提醒一次，100% 按充满提醒执行",
+                        text = "当前：$watchChargeThreshold%；未充满时达标提醒一次，充满阈值按充满提醒执行",
                         fontSize = 12.sp,
                         color = InterfaceColors.onSurfaceVariantSummary,
                     )
@@ -1509,7 +1484,7 @@ private fun LazyListScope.batteryPage(
                         TextField(
                             value = watchChargeInput,
                             onValueChange = { raw ->
-                                watchChargeInput = raw.filter { it.isDigit() }.take(3)
+                                watchChargeInput = raw.filter { it.isDigit() }.take(WatchLinkPrefs.MAX_BATTERY_CHARGE_THRESHOLD.toString().length)
                                 watchChargeError = null
                             },
                             label = "${WatchLinkPrefs.MIN_BATTERY_CHARGE_THRESHOLD} ~ ${WatchLinkPrefs.MAX_BATTERY_CHARGE_THRESHOLD}%",
@@ -1545,7 +1520,7 @@ private fun LazyListScope.batteryPage(
             }
             HorizontalDivider()
             SwitchRow(
-                "手表低电量提醒手机",
+                "手表低电量提醒",
                 watchLowSummary,
                 watchLowEnabled,
                 state.canToggleBatteryWatchLowPhone,
@@ -1561,7 +1536,7 @@ private fun LazyListScope.batteryPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "手表低电量阈值（%）",
+                        text = "低电量阈值（%）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = InterfaceColors.onSurface,
@@ -1579,7 +1554,7 @@ private fun LazyListScope.batteryPage(
                         TextField(
                             value = watchInput,
                             onValueChange = { raw ->
-                                watchInput = raw.filter { it.isDigit() }.take(2)
+                                watchInput = raw.filter { it.isDigit() }.take(WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD.toString().length)
                                 watchError = null
                             },
                             label = "${WatchLinkPrefs.MIN_BATTERY_LOW_THRESHOLD} ~ ${WatchLinkPrefs.MAX_BATTERY_LOW_THRESHOLD}%",
@@ -1632,7 +1607,7 @@ private fun LazyListScope.myDevicesPage(
         !trusted -> "未检测到官方 ColorOS 设备空间"
         !state.canToggleMyDevicesCard -> "请先启用模块或打开运动健康"
         needsScope -> "需授权「设备空间」作用域"
-        else -> "在系统设备空间与控制中心显示手表状态与电量"
+        else -> "在设备空间、桌面卡片及控制中心显示手表电量与快捷面板"
     }
 
     item("mydevices-title") { SectionTitle("ColorOS 设备空间") }
@@ -1657,7 +1632,7 @@ private fun LazyListScope.myDevicesPage(
                 HorizontalDivider()
                 BasicComponent(
                     title = "点击卡片打开手表面板",
-                    summary = "设备空间与桌面卡片统一提供华为运动健康、WatchLink 和蓝牙设置三个入口",
+                    summary = "可打开华为运动健康、WatchLink 或蓝牙设置",
                 )
             }
         }
@@ -1685,10 +1660,10 @@ private fun LazyListScope.wifiPage(
         else -> "手机连入新网络时免 Root 自动同步到手表"
     }
 
-    item("wifi-auto-title") { SectionTitle("自动同步") }
+    item("wifi-auto-title") { SectionTitle("Wi-Fi 同步") }
     item("wifi-auto-card") {
         Card(Modifier.fillMaxWidth()) {
-            SwitchRow("自动同步新连接的 Wi-Fi", autoSummary, enabled, trusted && state.canToggleWifiAuto, onWifiAutoEnable)
+            SwitchRow("自动同步新连 Wi-Fi", autoSummary, enabled, trusted && state.canToggleWifiAuto, onWifiAutoEnable)
             ExpandableSection(visible = needsScope) {
                 HorizontalDivider()
                 if (scope?.requestPending() == true) {
@@ -1698,6 +1673,7 @@ private fun LazyListScope.wifiPage(
                 }
             }
             val showManualSync = !needsScope && trusted && health?.reachable() == true
+                && health.watchConnected() && health.wifiWatchSupport().startsWith("SUPPORTED_")
                 && (scope?.wirelessGranted() == true || scope?.frameworkConnected() != true)
             ExpandableSection(visible = showManualSync) {
                 HorizontalDivider()
@@ -1716,7 +1692,6 @@ private fun LazyListScope.wifiPage(
         }
     }
 
-    item("wifi-bulk-title") { SectionTitle("批量导入") }
     item("wifi-bulk-card") {
         Card(Modifier.fillMaxWidth()) {
             Menu("批量同步已保存 Wi-Fi", "临时使用 Root 读取并批量导入手机已保存网络", onOpenWifiBulk)
@@ -1839,15 +1814,12 @@ private fun LazyListScope.setupActions(
     onRefresh: () -> Unit,
     onHealthDownload: () -> Unit,
 ) {
-    val issues = state.checks?.issues(state.scope).orEmpty()
-    if (state.scope?.active() != true && SetupIssue.SCOPE !in issues && SetupIssue.HOST_STALE !in issues) {
-        item("setup-scope") {
-            Card(Modifier.fillMaxWidth()) {
-                ScopeActions(state.scope, onRequestScope, onClock, onHealth, onRefresh)
-            }
-        }
+    val issues = buildList {
+        // Scope inspection can finish before host checks; show stale hosts immediately and first.
+        if (state.scope?.hasStaleTarget() == true) add(SetupIssue.HOST_STALE)
+        addAll(state.checks?.issues(state.scope).orEmpty().filter { it != SetupIssue.HOST_STALE })
     }
-    if (state.checks != null && issues.isNotEmpty()) {
+    if (issues.isNotEmpty()) {
         item("remedies-title") { SectionTitle("待处理事项") }
         item("remedies") {
             Card(Modifier.fillMaxWidth()) {
@@ -1897,9 +1869,9 @@ private fun LazyListScope.diagnosticsPage(
     onCancelTest: () -> Unit,
     onStartLiveTest: () -> Unit,
     onCancelLiveTest: () -> Unit,
-    onRawCommandDebugEnable: (Boolean) -> Unit,
-    onHotReload: (Boolean) -> Unit,
-    onRefresh: () -> Unit,
+    onRequestHostScope: (TargetProfile) -> Unit,
+    onRequestAllScopes: () -> Unit,
+    onOpenCompatibility: () -> Unit,
     onShare: () -> Unit,
 ) {
     val health = state.healthHost
@@ -1911,7 +1883,7 @@ private fun LazyListScope.diagnosticsPage(
     val liveTestState = health?.liveTestState() ?: "IDLE"
     val liveTestRunning = liveTestState in setOf("OPENED", "UPDATED")
 
-    item("test-title") { SectionTitle("手表测试") }
+    item("test-title") { SectionTitle("功能测试") }
     item("test-card") {
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
@@ -1979,26 +1951,136 @@ private fun LazyListScope.diagnosticsPage(
         }
     }
 
-    item("hosts-title") { SectionTitle("宿主与热重载") }
+    item("hosts-title") { SectionTitle("宿主状态") }
     item("hosts-card") {
         Card(Modifier.fillMaxWidth()) {
-            BasicComponent(title = "框架环境", summary = frameworkSummaryText(scope))
+            diagnosticHosts.forEachIndexed { index, (target, title) ->
+                if (index > 0) HorizontalDivider()
+                if (scope?.frameworkConnected() == true && !scopeGranted(scope, target)) {
+                    BasicComponent(title = title,
+                        summary = if (scope.requestPending()) "等待 LSPosed 授权" else "未勾选（点击申请）",
+                        modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button) { onRequestHostScope(target) })
+                } else {
+                    BasicComponent(title = title, summary = targetRuntimeText(scope, target))
+                }
+            }
+            if (scope?.frameworkConnected() == true && diagnosticHosts.any { !scopeGranted(scope, it.first) }) {
+                HorizontalDivider()
+                BasicComponent(title = "一键申请全部未勾选作用域",
+                    summary = if (scope.requestPending()) "等待 LSPosed 授权" else "向 LSPosed 申请尚未勾选的宿主",
+                    modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button, onClick = onRequestAllScopes))
+            }
+        }
+    }
+
+    item("share-title") { SectionTitle("日志与进阶") }
+    item("share-card") {
+        Card(Modifier.fillMaxWidth()) {
+            if (state.sharing) {
+                BasicComponent(title = "正在打包脱敏日志…", summary = "仅收集允许列表事件，不含个人内容。")
+            } else {
+                Menu("导出脱敏日志", "生成 ZIP 诊断包，不含日程、闹钟原文与设备号", onShare)
+            }
             HorizontalDivider()
-            BasicComponent(title = "手表连接", summary = watchStateSimple(health))
+            Menu("通道与兼容详情", "查看手表能力、符号解析、睡眠记录与开发者调试", onOpenCompatibility)
+        }
+    }
+}
+
+private val diagnosticHosts = listOf(
+    TargetProfile.HEALTH to "华为运动健康", TargetProfile.CLOCK to "系统时钟",
+    TargetProfile.CALENDAR to "系统日历", TargetProfile.UMS to "智慧服务",
+    TargetProfile.MY_DEVICES to "设备空间", TargetProfile.WIRELESS_SETTINGS to "无线设置",
+)
+
+private fun scopeGranted(scope: ModuleScope.View, target: TargetProfile): Boolean = when (target) {
+    TargetProfile.HEALTH -> scope.healthGranted()
+    TargetProfile.CLOCK -> scope.clockGranted()
+    TargetProfile.CALENDAR -> scope.calendarGranted()
+    TargetProfile.UMS -> scope.umsGranted()
+    TargetProfile.MY_DEVICES -> scope.myDevicesGranted()
+    TargetProfile.WIRELESS_SETTINGS -> scope.wirelessGranted()
+}
+
+private fun capabilityText(health: HealthHostControl.Reply?, value: String?, supported: String): String = when {
+    health?.reachable() != true -> "待运动健康上线"
+    value?.startsWith("SUPPORTED_") == true -> supported
+    value == "UNSUPPORTED" -> "不支持"
+    value == "WATCH_DISCONNECTED" -> "手表未连接"
+    else -> "待确认"
+}
+
+private fun LazyListScope.compatibilityPage(state: WatchLinkUiState, onRawCommandDebugEnable: (Boolean) -> Unit) {
+    val health = state.healthHost
+    val clock = state.clockHost
+    val calendar = state.calendarHost
+    val scope = state.scope
+    item("capabilities-title") { SectionTitle("手表能力支持") }
+    item("capabilities-card") {
+        Card(Modifier.fillMaxWidth()) {
+            BasicComponent(title = "实况窗", summary = liveSupportSimple(health))
             HorizontalDivider()
-            BasicComponent(title = "系统时钟", summary = targetRuntimeText(scope, TargetProfile.CLOCK))
+            BasicComponent(title = "静默推送", summary = capabilityText(health, health?.silentPushWatchSupport(), "支持（bit 94）"))
             HorizontalDivider()
-            BasicComponent(title = "运动健康（:PhoneService）", summary = targetRuntimeText(scope, TargetProfile.HEALTH))
+            BasicComponent(title = "实时睡眠", summary = capabilityText(health, health?.sleepWatchSupport(), "支持（bit 136）"))
             HorizontalDivider()
-            BasicComponent(title = "运动健康（:DaemonService）", summary = daemonRuntimeText(scope))
+            BasicComponent(title = "Wi-Fi 同步", summary = wifiSupportSimple(health))
+        }
+    }
+    item("channels-title") { SectionTitle("通道与联动状态") }
+    item("channels-card") {
+        Card(Modifier.fillMaxWidth()) {
+            BasicComponent(title = "提醒下发方式", summary = dispatchModeText(health?.lastDispatchMode() ?: clock?.dispatchMode()))
             HorizontalDivider()
-            BasicComponent(title = "系统日历（可选）", summary = targetRuntimeText(scope, TargetProfile.CALENDAR))
+            BasicComponent(title = "表端按键回程", summary = actionSourceText(health?.lastActionSource() ?: clock?.actionSource()))
             HorizontalDivider()
-            BasicComponent(title = "智慧服务（可选）", summary = targetRuntimeText(scope, TargetProfile.UMS))
+            BasicComponent(title = "实况窗通道", summary = liveDiagnosticsText(health))
             HorizontalDivider()
-            BasicComponent(title = "无线设置（可选）", summary = targetRuntimeText(scope, TargetProfile.WIRELESS_SETTINGS))
+            BasicComponent(title = "入睡联动", summary = sleepDndDiagnosticsText(health))
             HorizontalDivider()
-            BasicComponent(title = "设备空间（可选）", summary = targetRuntimeText(scope, TargetProfile.MY_DEVICES))
+            BasicComponent(title = "Wi-Fi 通道", summary = wifiDiagnosticsText(health))
+        }
+    }
+
+    item("symbols-title") { SectionTitle("宿主进程与符号解析") }
+    item("symbols-card") {
+        Card(Modifier.fillMaxWidth()) {
+            BasicComponent(title = "运动健康进程", summary = ":PhoneService：${targetRuntimeText(scope, TargetProfile.HEALTH)}\n:DaemonService：${daemonRuntimeText(scope)}")
+            HorizontalDivider()
+            BasicComponent(title = "时钟适配", summary = clockResilienceText(clock))
+            HorizontalDivider()
+            BasicComponent(title = "日历适配", summary = calendarResilienceText(calendar))
+            HorizontalDivider()
+            BasicComponent(title = "运动健康适配", summary = healthResilienceText(health))
+            HorizontalDivider()
+            BasicComponent(title = "远程配置读取", summary = remotePrefsDetail(state))
+        }
+    }
+
+    item("debug-raw-title") { SectionTitle("开发者调试") }
+    item("debug-raw-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "自定义指令调试",
+                summary = "高风险：允许通过 ADB 广播（${BuildConfig.APPLICATION_ID}.debug.SEND_RAW_COMMAND）向手表发送底层蓝牙指令，错误指令可能导致手表异常或恢复出厂设置，仅限开发者调试使用。",
+                checked = state.effectiveRawCommandDebugEnabled,
+                enabled = state.canToggleRawCommandDebug,
+                onCheckedChange = onRawCommandDebugEnable,
+            )
+        }
+    }
+
+}
+
+private fun LazyListScope.runtimeOverview(state: WatchLinkUiState, onHotReload: (Boolean) -> Unit, onRefresh: () -> Unit) {
+    val scope = state.scope
+    item("overview-title") { SectionTitle("运行概览") }
+    item("overview-card") {
+        Card(Modifier.fillMaxWidth()) {
+            BasicComponent(title = "手表状态", summary = watchStateSimple(state.healthHost))
+            HorizontalDivider()
+            BasicComponent(title = "运行环境", summary = frameworkSummaryText(scope) +
+                if (scope?.remotePrefsSupported() == true) " · 远程配置已启用" else " · 远程配置不可用")
             HorizontalDivider()
             BasicComponent(
                 title = "热重载宿主",
@@ -2006,7 +2088,7 @@ private fun LazyListScope.diagnosticsPage(
                     scope?.supportsApi102() != true -> "当前框架不支持热重载，请手动重启宿主。"
                     !scope.canHotReloadAny() -> "暂无运行中的可热重载宿主。"
                     scope.hasStaleTarget() -> "检测到旧版本宿主，点击即可热重载（响铃中自动延后）。"
-                    else -> "宿主均为最新版本，可按需手动重载（响铃中自动延后）。"
+                    else -> "手动重载运行中宿主（响铃中自动延后）"
                 },
                 endActions = {
                     TextButton(
@@ -2018,54 +2100,6 @@ private fun LazyListScope.diagnosticsPage(
             )
             HorizontalDivider()
             Menu("刷新全部状态", "重新查询作用域、宿主与手表状态", onRefresh)
-        }
-    }
-
-    item("channels-title") { SectionTitle("通道与符号解析") }
-    item("channels-card") {
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(title = "时钟符号解析", summary = clockResilienceText(clock))
-            HorizontalDivider()
-            BasicComponent(title = "日历符号解析", summary = calendarResilienceText(calendar))
-            HorizontalDivider()
-            BasicComponent(title = "运动健康符号解析", summary = healthResilienceText(health))
-            HorizontalDivider()
-            BasicComponent(title = "配置持久化", summary = remotePrefsDetail(state))
-            HorizontalDivider()
-            BasicComponent(title = "提醒下发方式", summary = dispatchModeText(health?.lastDispatchMode() ?: clock?.dispatchMode()))
-            HorizontalDivider()
-            BasicComponent(title = "表端按键回程", summary = actionSourceText(health?.lastActionSource() ?: clock?.actionSource()))
-            HorizontalDivider()
-            BasicComponent(title = "实况窗通道", summary = liveDiagnosticsText(health))
-            HorizontalDivider()
-            BasicComponent(title = "通知与入睡联动", summary = sleepDndDiagnosticsText(health))
-            HorizontalDivider()
-            BasicComponent(title = "Wi-Fi 通道", summary = wifiDiagnosticsText(health))
-        }
-    }
-
-    item("debug-raw-title") { SectionTitle("高级调试") }
-    item("debug-raw-card") {
-        Card(Modifier.fillMaxWidth()) {
-            SwitchRow(
-                title = "自定义指令调试",
-                summary = "高风险：允许通过 ADB 广播命令直接向手表发送底层蓝牙指令（如 5.49.5、5.1.12 或 WearEngine 事件）。错误或危险指令（如 5.1.13 恢复出厂）可能导致手表异常、配置损坏或重启，仅限开发者协议调试使用。\n" +
-                    "默认关闭且不监听任何调试命令；开启后仍需通过命令行发送（Action：${BuildConfig.APPLICATION_ID}.debug.SEND_RAW_COMMAND）。",
-                checked = state.effectiveRawCommandDebugEnabled,
-                enabled = state.canToggleRawCommandDebug,
-                onCheckedChange = onRawCommandDebugEnable,
-            )
-        }
-    }
-
-    item("share-title") { SectionTitle("诊断日志") }
-    item("share-card") {
-        Card(Modifier.fillMaxWidth()) {
-            if (state.sharing) {
-                BasicComponent(title = "正在打包脱敏日志…", summary = "仅收集允许列表事件，不含个人内容。")
-            } else {
-                Menu("导出脱敏日志", "生成 ZIP 诊断包，不含日程、闹钟原文与设备号", onShare)
-            }
         }
     }
 }
@@ -2125,7 +2159,7 @@ private fun ScopeActions(
     } else if (scope?.configured() == true) {
         Menu("刷新生效状态", guidance, onRefresh)
     } else {
-        Menu("一键申请基础作用域", guidance, onRequest)
+        Menu("申请时钟与运动健康作用域", guidance, onRequest)
     }
     if (scope?.configured() == true && !scope.clockActive()) {
         HorizontalDivider()
@@ -2137,7 +2171,41 @@ private fun ScopeActions(
     }
 }
 
-private fun LazyListScope.guidePage(
+private fun LazyListScope.guidePage() {
+    val groups = listOf(
+        "快速上手" to listOf(
+            "1. 勾选作用域" to "在 LSPosed 中启用 WatchLink，按需勾选对应宿主（也可在「状态与诊断」中直接申请）",
+            "2. 生效与热重载" to "首次勾选后重启已勾选宿主；后续模块更新可在「状态与诊断」一键热重载",
+            "3. 按需开启功能" to "所有功能默认关闭，配置完成后可直接关闭应用",
+        ),
+        "作用域对应功能" to listOf(
+            "系统时钟" to "手机闹钟、倒计时双向同步",
+            "华为运动健康" to "表端通信、通知管理、电量提醒、入睡联动、后台净化",
+            "系统日历" to "日程与待办强提醒同步",
+            "智慧服务" to "ColorOS 流体云与游戏闪回同步",
+            "设备空间" to "设备空间卡片、桌面卡片与控制中心手表磁贴",
+            "无线设置" to "新连 Wi-Fi 免 Root 自动同步",
+        ),
+        "排查建议" to listOf(
+            "未能同步" to "确认华为运动健康后台正常且手表保持连接，可在「状态与诊断」发送测试提醒验证链路",
+            "后台净化生效" to "修改净化开关后需停止华为运动健康，建议全部开启后重启手机一次",
+            "反馈问题" to "可在「状态与诊断」导出脱敏诊断日志（不含个人通知正文、日程原文与设备号）",
+        ),
+    )
+    groups.forEach { (title, entries) ->
+        item("guide-title-$title") { SectionTitle(title) }
+        item("guide-group-$title") {
+            Card(Modifier.fillMaxWidth()) {
+                entries.forEachIndexed { index, (name, summary) ->
+                    if (index > 0) HorizontalDivider()
+                    BasicComponent(title = name, summary = summary)
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.aboutPage(
     state: WatchLinkUiState,
     onCoolapk: () -> Unit,
     onGitHub: () -> Unit,
@@ -2146,99 +2214,14 @@ private fun LazyListScope.guidePage(
     onCancelUpdateDownload: () -> Unit,
     onOpenReleasePage: () -> Unit,
 ) {
-    item("guide-start-title") { SectionTitle("快速配置") }
-    item("guide-start-card") {
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(
-                title = "1. 启用模块与基础作用域",
-                summary = "在 LSPosed 中启用 WatchLink，并勾选基础宿主「系统时钟」与「华为运动健康」。其余功能按需勾选对应可选作用域即可，无需 Magisk 模块，也无需勾选 SystemUI。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "2. 重载宿主并开启功能",
-                summary = "首次勾选后重启已勾选宿主（或前往「测试与诊断」点击热重载）。所有功能开关默认关闭，请进入「功能设置」按需开启。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "3. 零后台与跨重启生效",
-                summary = "所有配置均通过 LSPosed RemotePreferences 持久化。设置完成后可直接关闭 WatchLink，手机重启后无需再打开本应用，各宿主直接协同工作。"
-            )
-        }
-    }
-
-    item("guide-features-title") { SectionTitle("功能与作用域说明") }
-    item("guide-features-card") {
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(
-                title = "提醒同步（基础作用域）",
-                summary = "闹钟与倒计时仅需勾选「系统时钟」与「华为运动健康」，通过华为原生强提醒协议下发手表，支持表端停止或延后，手机端先停也会同步关闭手表弹窗。\n" +
-                    "倒计时支持「运行中显示实况窗」（需手表支持实况窗，展示进度与预计结束时间）与「延后键改为再次计时」（按原时长重计）；出于隐私保护，模块不会读取自定义倒计时备注。\n" +
-                    "日历强提醒需额外勾选「系统日历」，仅同步明确设为强提醒的日程与待办，普通通知日程仍走运动健康原有通知渠道。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "实况窗与游戏闪回（建议勾选智慧服务）",
-                summary = "可将取餐码、外卖配送、打车行程、地图导航、航班/高铁出行、快递物流（含驿站取件码）、电影票与排号进度同步至支持实况窗的手表，自动适配 10 格弦月窗宽度，进度更新时保持静默。\n" +
-                    "「同步游戏闪回」可同步游戏复活与起飞倒计时，支持自定义提前 0–300 秒震动提醒（若大于剩余复活时间则立即提醒一次），并在游戏前台静默期间自动放行。\n" +
-                    "Android 实况通知依赖运动健康已有的通知监听；ColorOS 流体云需额外勾选「智慧服务（com.oplus.pantanal.ums）」。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "通知与入睡（基础作用域）",
-                summary = "仅需勾选「华为运动健康」，无需新增作用域。\n" +
-                    "「手表静默推送」基于华为 5.2.1 静默标记，提供免打扰、手机静默通知、禅定与专注、游戏前台四项独立开关，开启后通知仅静默送达手表而不震动（不拦截来电与强提醒，游戏闪回也会穿透游戏前台静默）。\n" +
-                    "「通知连发防轰炸」可在自定义秒数（1–300 秒，默认 10 秒）内让同一应用的后续普通通知自动转为静默推送，仅首条震动提醒，不遗漏通知内容也不拦截来电与强提醒。\n" +
-                    "「短时断连通知暂存」在手表短暂断连时于内存中暂存 1 分钟内最多 5 条普通通知（同条更新自动去重，手机端已读清除同步移除）；重连后按时间顺序补发，其中仅最新 1 条震动提醒，其余全部以静默方式补发，避免连续震动打扰。\n" +
-                    "「入睡联动」提供入睡开启免打扰、醒来退出免打扰、入睡暂停媒体播放、入睡停止短视频与直播（返回桌面并自动息屏，支持自定义应用包名）四项独立开关。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "充电与电量提醒（基础作用域）",
-                summary = "仅需勾选「华为运动健康」，提供手机充满提醒手表、手机低电量提醒手表、手表充电提醒手机、手表低电量提醒手机四项独立开关。\n" +
-                    "手机充满支持 100% 充满以及 ColorOS 充电上限（如 80%/85%/90%/95%），自动排除夜间智能充电保护暂缓与旁路供电；手表充电提醒支持 60–100% 自定义阈值（默认 100%，按原充满逻辑执行）；手机与手表低电量均支持 1–80% 自定义阈值（默认 20%，+5% 迟滞防抖）。\n" +
-                    "手机发往手表的电量提醒会遵循「手表静默推送」中已开启的静默规则。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "设备空间卡片（需勾选设备空间）",
-                summary = "需额外勾选「我的设备 / 设备空间（com.heytap.mydevices）」，不依赖 OPPO 健康，也无需 WatchLink 常驻后台。运动健康会自动同步手表图标、连接状态与电量到设备空间；点击设备空间卡片、桌面卡片或控制中心的手表磁贴会先打开手表面板，可选择华为运动健康、WatchLink 或蓝牙设置。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "Wi-Fi 同步（自动同步需勾选无线设置）",
-                summary = "自动同步需额外勾选「无线设置（com.oplus.wirelesssettings）」，无需 Root 与定位权限，手机连入新网络时自动下发手表。\n" +
-                    "「批量同步」可在首次使用时临时通过 Root 于内存中读取已保存网络，不展示也不保存明文密码，离页即清空；支持开放与 WPA2/WPA3/WEP 网络，暂不支持企业认证（EAP）。"
-            )
-        }
-    }
-
-    item("guide-tips-title") { SectionTitle("维护与排查") }
-    item("guide-tips-card") {
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(
-                title = "版本升级与热重载",
-                summary = "模块内置 DEX 动态符号解析与缓存机制，系统时钟、日历或运动健康更新时会自动重新适配；若反控契约校验未通过，会保护性暂停表端反控而保留单向提醒。\n" +
-                    "更新 WatchLink 后可在「测试与诊断」一键热重载，响铃期间会自动保护延迟，不影响当前提醒。"
-            )
-            HorizontalDivider()
-            BasicComponent(
-                title = "未能同步时的排查",
-                summary = "1. 确认华为运动健康在后台正常运行且手表保持蓝牙连接；\n" +
-                    "2. 前往「测试与诊断」确认对应宿主为最新状态，并发送强提醒或实况窗测试验证链路；\n" +
-                    "3. 如仍异常，可导出脱敏诊断日志（不含个人日程、闹钟内容、密码与设备号）反馈排查。"
-            )
-        }
-    }
-
     item("about-title") { SectionTitle("关于") }
     item("about-card") {
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
-                title = "版本与基线",
-                summary = "WatchLink ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n" +
+                title = "版本信息",
+                summary = "WatchLink v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n" +
                     "包名：${BuildConfig.APPLICATION_ID}\n" +
-                    "框架：LSPosed API 102（兼容 API 101）\n" +
-                    "基线：时钟 $VERIFIED_CLOCK · 日历 $VERIFIED_CALENDAR · 智慧服务 $VERIFIED_UMS · 设备空间 $VERIFIED_MY_DEVICES · 无线设置 $VERIFIED_WIRELESS · 运动健康 $VERIFIED_HEALTH"
+                    "框架：LSPosed API ${BuildConfig.XPOSED_TARGET_API}（兼容 API ${BuildConfig.XPOSED_MIN_API}）"
             )
             HorizontalDivider()
             UpdateCheckSection(
@@ -2251,7 +2234,7 @@ private fun LazyListScope.guidePage(
             HorizontalDivider()
             Menu("GitHub 项目主页", ReleaseUpdateModel.REPO_URL, onGitHub)
             HorizontalDivider()
-            Menu("作者的酷安主页", "查看更新日志与问题反馈", onCoolapk)
+            Menu("作者酷安主页", "查看更新日志与问题反馈", onCoolapk)
         }
     }
 }
@@ -2678,14 +2661,13 @@ private fun targetRuntimeText(scope: ModuleScope.View?, target: TargetProfile): 
         TargetProfile.UMS -> scope.umsRuntime()
         TargetProfile.MY_DEVICES -> scope.myDevicesRuntime()
     }
-    if ((target == TargetProfile.CALENDAR && !scope.calendarGranted())
-        || (target == TargetProfile.WIRELESS_SETTINGS && !scope.wirelessGranted())
-        || (target == TargetProfile.UMS && !scope.umsGranted())
-        || (target == TargetProfile.MY_DEVICES && !scope.myDevicesGranted())
-    ) {
-        if (scope.frameworkConnected()) return "未勾选（可选）"
+    if (scope.frameworkConnected() && !scopeGranted(scope, target)) return "未勾选（点击申请）"
+    val witness = when {
+        target == TargetProfile.HEALTH && active && runtime.state() == "UP_TO_DATE" && scope.daemonRuntime().state() == "UP_TO_DATE" -> "双进程就绪"
+        active -> "已应答"
+        target == TargetProfile.CLOCK -> "空闲待唤醒"
+        else -> "未运行"
     }
-    val witness = if (active) "已应答" else "未应答"
     if (!scope.supportsApi102() || runtime.state() == "UNSUPPORTED") {
         return witness
     }
@@ -2898,62 +2880,39 @@ private fun LazyListScope.purificationPage(
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
                 title = when {
-                    allEnabled -> "后台净化已全部开启"
+                    allEnabled -> "已开启全部净化"
                     anyEnabled -> "已开启 $enabledGroups / ${HealthPurificationConfig.UI_SWITCH_COUNT} 项净化"
-                    else -> "默认全部关闭，建议全部开启"
+                    else -> "后台净化（未开启）"
                 },
-                summary = "不影响运动健康前台正常使用、手表连接与 WatchLink 联动。全部开启后后台仅保留 :PhoneService 与 :DaemonService，主进程及其他辅助进程自动净化，降低 CPU 开销，内存占用压至约 170–280 MB。开关修改后需停止华为运动健康才能生效，建议全部开启后重启手机一次。实测基线为官方运动健康 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION}，其他版本按实际接口逐项检查兼容性。",
+                summary = "后台仅保留核心连接进程，降低 CPU 与内存占用。修改开关后需停止华为运动健康生效（建议重启手机）。",
+                endActions = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!allEnabled) {
+                            TextButton("全部开启", { onSwitches(HealthPurificationConfig.SWITCH_KEYS, true) }, enabled = canSave)
+                        }
+                        if (anyEnabled) {
+                            TextButton("全部关闭", { onSwitches(HealthPurificationConfig.SWITCH_KEYS, false) }, enabled = canSave)
+                        }
+                    }
+                },
             )
             if (versionMismatch) {
                 HorizontalDivider()
-                BasicComponent(
-                    title = "当前版本与实测基线不同",
-                    summary = "检测到 $healthVersion，实测基线为 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION}。不会仅因版本号不同停用净化；接口不兼容的项目会单独跳过并记录诊断。",
-                )
+                BasicComponent(title = "版本提示", summary = "当前运动健康 $healthVersion 与实测基线 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION} 不同，将按接口逐项检查兼容")
             }
-            HorizontalDivider()
             if (!canSave && !state.purificationSaving) {
-                BasicComponent(
-                    title = "远程配置暂不可用",
-                    summary = "请确认 LSPosed 已启用 WatchLink 并勾选华为运动健康。",
-                )
-            } else {
-                BasicComponent(
-                    title = if (allEnabled) "已启用全部推荐净化" else "一键开启全部（推荐）",
-                    summary = if (allEnabled) {
-                        "开关需停止华为运动健康后生效，建议重启手机一次；关闭后同样需停止重启恢复"
-                    } else {
-                        "一次开启下方全部 ${HealthPurificationConfig.UI_SWITCH_COUNT} 项；开关需停止华为运动健康后生效，建议全部开启后重启手机一次"
-                    },
-                    endActions = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (!allEnabled) {
-                                TextButton(
-                                    text = "全部开启",
-                                    enabled = canSave,
-                                    onClick = { onSwitches(HealthPurificationConfig.SWITCH_KEYS, true) },
-                                )
-                            }
-                            if (anyEnabled) {
-                                TextButton(
-                                    text = "全部关闭",
-                                    enabled = canSave,
-                                    onClick = { onSwitches(HealthPurificationConfig.SWITCH_KEYS, false) },
-                                )
-                            }
-                        }
-                    },
-                )
+                HorizontalDivider()
+                BasicComponent(title = "远程配置暂不可用", summary = "请确认 LSPosed 已启用 WatchLink 并勾选华为运动健康")
             }
         }
     }
 
-    item("purification-process-title") { SectionTitle("核心进程净化") }
+    item("purification-process-title") { SectionTitle("进程净化") }
     item("purification-process-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
                 title = "释放闲置主进程",
-                summary = "关闭保活账号同步并及时解绑后台任务，由 Daemon 独立维护通知监听；主进程后台空闲时自动清理，保留进行中的运动与活跃服务。",
+                summary = "后台空闲时自动释放主进程，保留进行中的运动与活跃服务",
                 checked = config.releaseMain(),
                 enabled = canSave,
                 onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.RELEASE_MAIN), it) },
@@ -2961,7 +2920,7 @@ private fun LazyListScope.purificationPage(
             HorizontalDivider()
             SwitchRow(
                 title = "退后台彻底净化",
-                summary = "返回桌面、切换应用、锁屏或划卡后，自动停止非核心服务并释放主进程与全部辅助进程，后台仅保留 :PhoneService 与 :DaemonService，重新打开自动恢复。手机运动记录、固件升级或传输时请保持前台，退后台可能中断。",
+                summary = "切后台、锁屏或划卡后释放主进程与辅助进程；运动记录、固件升级或传输时请保持前台",
                 checked = config.releaseOnTaskRemoved(),
                 enabled = canSave,
                 onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.RELEASE_ON_TASK_REMOVED), it) },
@@ -2970,15 +2929,15 @@ private fun LazyListScope.purificationPage(
     }
 
     val overheadSummary = buildString {
-        append("停用性能与 ANR 监控、诊断日志上传，跳过广告预加载、海外推送、WebView 预热及自动更新检查；网页与手动更新正常使用，停止华为运动健康后生效。")
+        append("停用性能/ANR 监控、日志上传、广告预加载及自动更新检查")
         if (config.overheadPartial()) append("（当前仅部分旧项生效，重新开关可同步全部）")
     }
 
-    item("purification-background-title") { SectionTitle("后台任务与启动精简") }
+    item("purification-background-title") { SectionTitle("任务精简") }
     item("purification-background-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                title = "关闭监控、日志与启动冗余",
+                title = "关闭监控与启动冗余",
                 summary = overheadSummary,
                 checked = config.overheadAnyEnabled(),
                 enabled = canSave,
@@ -2987,7 +2946,7 @@ private fun LazyListScope.purificationPage(
             HorizontalDivider()
             SwitchRow(
                 title = "精简后台周期任务",
-                summary = "暂停手机自身计步与运动三环提醒，跳过未使用的桌面小组件任务并即时退出闲置组件进程；保留手表数据同步，并按下方间隔安排云同步与账号刷新。",
+                summary = "暂停手机计步与闲置小组件任务，保留手表同步并自定义同步间隔",
                 checked = config.throttlePeriodic(),
                 enabled = canSave,
                 onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.THROTTLE_PERIODIC), it) },
@@ -3004,7 +2963,7 @@ private fun LazyListScope.purificationPage(
                 )
                 HorizontalDivider()
                 PurificationHoursField(
-                    title = "账号定时刷新间隔（小时）",
+                    title = "账号刷新间隔（小时）",
                     description = "当前：${config.tokenHours()} 小时（默认 ${HealthPurificationConfig.DEFAULT_TOKEN_HOURS} 小时；过长可能导致登录失效或云服务延迟）",
                     key = HealthPurificationConfig.TOKEN_HOURS,
                     hours = config.tokenHours(),
@@ -3050,7 +3009,7 @@ private fun PurificationHoursField(
             TextField(
                 value = input,
                 onValueChange = { raw ->
-                    input = raw.filter { it.isDigit() }.take(3)
+                    input = raw.filter { it.isDigit() }.take(HealthPurificationConfig.MAX_HOURS.toString().length)
                     error = false
                 },
                 label = "${HealthPurificationConfig.MIN_HOURS} ~ ${HealthPurificationConfig.MAX_HOURS} 小时",

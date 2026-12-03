@@ -18,7 +18,7 @@ internal fun LazyListScope.appearancePage(
                 BasicComponent(
                     title = style.title,
                     summary = when (style) {
-                        InterfaceStyle.MIUIX -> "小米风格 · 默认界面"
+                        InterfaceStyle.MIUIX -> "MIUI 风格"
                         InterfaceStyle.COUI -> "ColorOS 风格"
                     },
                     modifier = Modifier.selectable(
@@ -32,6 +32,6 @@ internal fun LazyListScope.appearancePage(
         }
     }
     item("interface-style-note") {
-        BasicComponent(title = "立即生效", summary = "界面风格会自动保存，不影响已配置的模块功能。两种风格均跟随系统深色模式。")
+        BasicComponent(title = "立即生效", summary = "界面风格立即生效并本地保存，两种风格均跟随系统深色模式")
     }
 }

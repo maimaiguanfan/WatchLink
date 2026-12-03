@@ -369,7 +369,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         return anySessionArmed()
                 || (wifi != null && wifi.isBusy())
                 || (live != null && live.isBusy())
-                || (raw != null && raw.isCapturing());
+                || (raw != null && raw.isCapturing())
+                || (notificationRemovalBridge != null && notificationRemovalBridge.isAwaitingResponse());
     }
 
     private boolean anySessionArmed() {
@@ -378,7 +379,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         return daily.active(System.currentTimeMillis(), SystemClock.elapsedRealtime())
                 || activeTest != null
                 || (wifi != null && wifi.isAwaitingAck())
-                || (raw != null && raw.isCapturing());
+                || (raw != null && raw.isCapturing())
+                || (notificationRemovalBridge != null && notificationRemovalBridge.isAwaitingResponse());
     }
 
     void close() {
@@ -658,6 +660,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
     }
 
     private synchronized void observeSdk(boolean received, String device, byte[] frame) {
+        HealthNotificationRemovalBridge removal = notificationRemovalBridge;
+        if (removal != null) removal.observeSdkFrame(received, device, frame);
         HealthRawCommandBridge raw = rawCommandBridge;
         if (raw != null) {
             raw.observeSdkFrame(received, frame);

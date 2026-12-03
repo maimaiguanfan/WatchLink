@@ -116,6 +116,8 @@ internal fun WatchLinkHostScreen(
         onCalendar = { WatchLinkController.openCalendar(activity) },
         onHealth = { WatchLinkController.openHealth(activity) },
         onRequestScope = WatchLinkController::requestScope,
+        onRequestHostScope = WatchLinkController::requestHostScope,
+        onRequestAllScopes = WatchLinkController::requestAllScopes,
         onRequestCalendarScope = WatchLinkController::requestCalendarScope,
         onRequestUmsScope = WatchLinkController::requestUmsScope,
         onRequestWirelessScope = WatchLinkController::requestWirelessScope,

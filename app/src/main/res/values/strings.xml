@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WatchLink</string>
-    <string name="module_description">连接一加系统时钟、日历强提醒、无线设置与华为运动健康，在华为手表上原生同步闹钟响铃、双向控铃及 Wi-Fi 配置</string>
+    <string name="module_description">ColorOS 与华为手表联动模块，支持提醒与实况窗同步、智能通知管理、入睡联动、双向电量提醒、设备空间卡片、Wi-Fi 同步及运动健康后台净化</string>
 </resources>
