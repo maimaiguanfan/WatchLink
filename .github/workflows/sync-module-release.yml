@@ -1,0 +1,80 @@
+name: Sync LSPosed module release
+
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: 'Optional source tag (blank: all new releases)'
+        type: string
+        required: false
+      dry_run:
+        description: 'Validate without publishing or a destination token'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-module-release.yml'
+      - '.github/scripts/sync_releases.py'
+      - '.github/scripts/test_sync_releases.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-lsposed-module-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'maimaiguanfan/WatchLink'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Test synchronization logic
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+      - name: Check live release state without publishing
+        env:
+          GH_SOURCE_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/sync_releases.py --dry-run
+
+  sync:
+    needs: validate
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Publish to the LSPosed module repository
+        env:
+          GH_SOURCE_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.MODULES_REPO_TOKEN }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          args=()
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          elif [[ -z "$GH_TOKEN" ]]; then
+            echo '::error::Add MODULES_REPO_TOKEN in maimaiguanfan/WatchLink Settings > Secrets and variables > Actions. The token must be able to publish releases in Xposed-Modules-Repo/io.github.maimaiguanfan.watchlink.'
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            args+=(--tag "$RELEASE_TAG" --wait-seconds 600)
+          elif [[ -n "$SOURCE_TAG" ]]; then
+            args+=(--tag "$SOURCE_TAG")
+          fi
+          python3 .github/scripts/sync_releases.py "${args[@]}"
