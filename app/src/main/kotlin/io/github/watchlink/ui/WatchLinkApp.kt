@@ -668,9 +668,9 @@ private fun LazyListScope.homePage(
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
         ),
         "应用与诊断" to listOf(
-            WatchLinkPage.DIAGNOSTICS to "运行状态、功能测试、热重载与日志导出",
             WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
             WatchLinkPage.GUIDE to "快速配置、作用域说明与常见问题",
+            WatchLinkPage.DIAGNOSTICS to "运行状态、功能测试、热重载与日志导出",
             WatchLinkPage.ABOUT to (state.appUpdate.release?.takeIf { ReleaseUpdateModel.isNewer(it.versionName(), BuildConfig.VERSION_NAME) }
                 ?.let { "发现新版本 v${it.versionName()}" }
                 ?: "v${BuildConfig.VERSION_NAME} · 检查更新与项目主页"),
@@ -1184,7 +1184,6 @@ private fun LazyListScope.sleepPage(
     }
 
     item("sleep-dnd-title") { SectionTitle("睡眠动作") }
-    item("sleep-note") { BasicComponent(title = "基于手表实时入睡与醒来监测") }
     item("sleep-dnd-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
@@ -1364,7 +1363,6 @@ private fun LazyListScope.batteryPage(
     }
 
     item("battery-phone-title") { SectionTitle("手机 → 手表") }
-    item("battery-phone-note") { BasicComponent(title = "遵循手表静默推送规则") }
     item("battery-phone-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
