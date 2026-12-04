@@ -106,13 +106,11 @@ internal data class WatchLinkUiState(
     val liveWindowSaving: Boolean = false,
     val gameFlashbackSaving: Boolean = false,
     val purificationSaving: Boolean = false,
-    val purification: HealthPurificationConfig = HealthPurificationConfig.DEFAULT,
     val notifyMuteDndSaving: Boolean = false,
     val notifySilentPushSaving: Boolean = false,
     val notifySilentFocusSaving: Boolean = false,
     val notifySilentGameSaving: Boolean = false,
     val wechatSilentTakeoverSaving: Boolean = false,
-    val notifyRemovalSyncEnabled: Boolean = false,
     val notifyRemovalSyncSaving: Boolean = false,
     val notifyDisconnectStageSaving: Boolean = false,
     val notifyBurstThrottleSaving: Boolean = false,
@@ -138,17 +136,80 @@ internal data class WatchLinkUiState(
     val message: String? = null,
     val predictiveBackEnabled: Boolean = true,
     val pendingToggles: Map<String, Boolean> = emptyMap(),
+    val confirmedHostToggles: Map<String, Boolean> = emptyMap(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
+    private fun hostToggle(key: String): Boolean? = when (key) {
+        WatchLinkPrefs.KEY_ENABLED -> clockHost?.takeIf { it.reachable() }?.enabled() ?: healthHost?.takeIf { it.reachable() }?.enabled()
+        WatchLinkPrefs.KEY_CALENDAR_ENABLED -> calendarHost?.takeIf { it.reachable() }?.enabled() ?: healthHost?.takeIf { it.reachable() }?.calendarEnabled()
+        WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED -> healthHost?.takeIf { it.reachable() }?.liveWindowEnabled()
+        WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED -> healthHost?.takeIf { it.reachable() }?.gameFlashbackEnabled()
+        WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED -> healthHost?.takeIf { it.reachable() }?.notifyMuteDndEnabled()
+        WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED -> healthHost?.takeIf { it.reachable() }?.notifySilentPushEnabled()
+        WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED -> healthHost?.takeIf { it.reachable() }?.notifySilentFocusEnabled()
+        WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED -> healthHost?.takeIf { it.reachable() }?.notifySilentGameEnabled()
+        WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED -> healthHost?.takeIf { it.reachable() }?.notifyDisconnectStageEnabled()
+        WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED -> healthHost?.takeIf { it.reachable() }?.notifyBurstThrottleEnabled()
+        WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED -> healthHost?.takeIf { it.reachable() }?.batteryPhoneFullWatchEnabled()
+        WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED -> healthHost?.takeIf { it.reachable() }?.batteryPhoneLowWatchEnabled()
+        WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED -> healthHost?.takeIf { it.reachable() }?.batteryWatchFullPhoneEnabled()
+        WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED -> healthHost?.takeIf { it.reachable() }?.batteryWatchLowPhoneEnabled()
+        WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED -> healthHost?.takeIf { it.reachable() }?.sleepAutoDndEnabled()
+        WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED -> healthHost?.takeIf { it.reachable() }?.wakeExitDndEnabled()
+        WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED -> healthHost?.takeIf { it.reachable() }?.sleepPauseMediaEnabled()
+        WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED -> healthHost?.takeIf { it.reachable() }?.sleepStopVideoEnabled()
+        WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED -> healthHost?.takeIf { it.reachable() }?.myDevicesCardEnabled()
+        WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED -> healthHost?.takeIf { it.reachable() }?.wifiAutoSyncEnabled()
+        WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG -> healthHost?.takeIf { it.reachable() }?.rawCommandDebugEnabled()
+        else -> null
+    }
+
+    private fun confirmedToggle(key: String): Boolean? {
+        val remote = scope?.settings()?.toggle(key)
+        return remote ?: hostToggle(key) ?: confirmedHostToggles[key]
+    }
+
+    private fun toggle(key: String): Boolean = pendingToggles[key] ?: confirmedToggle(key) ?: false
+
+    // Remote values live in the immutable scope snapshot. Cache only confirmed host fallbacks,
+    // so a host timeout does not reset its switches or turn pending choices into saved values.
+    fun retainingConfirmedToggles(): WatchLinkUiState {
+        val values = confirmedHostToggles.toMutableMap()
+        for (key in hostToggleKeys) hostToggle(key)?.let { values[key] = it }
+        return copy(confirmedHostToggles = values.toMap())
+    }
+
+    private companion object {
+        val hostToggleKeys = listOf(
+            WatchLinkPrefs.KEY_ENABLED,
+            WatchLinkPrefs.KEY_CALENDAR_ENABLED,
+            WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED,
+            WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED,
+            WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED,
+            WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED,
+            WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED,
+            WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED,
+            WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED,
+            WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED,
+            WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED,
+            WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED,
+            WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED,
+            WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED,
+            WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED,
+            WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED,
+            WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED,
+            WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED,
+            WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED,
+            WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED,
+            WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG,
+        )
+    }
+
     private val canWriteHealth: Boolean
         get() = scope?.remotePrefsSupported() == true || healthHost?.reachable() == true
 
     val effectiveEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_ENABLED]
-            ?: scope?.remoteEnabled()
-            ?: clockHost?.takeIf { it.reachable() }?.enabled()
-            ?: healthHost?.takeIf { it.reachable() }?.enabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_ENABLED)
 
     val canToggle: Boolean
         get() = scope?.remotePrefsSupported() == true
@@ -156,23 +217,16 @@ internal data class WatchLinkUiState(
             || healthHost?.reachable() == true
 
     val effectiveTimerEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_TIMER_ENABLED]
-            ?: (scope?.timerOptions()?.enabled() == true)
+        get() = toggle(WatchLinkPrefs.KEY_TIMER_ENABLED)
 
     val effectiveTimerLive: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_TIMER_LIVE]
-            ?: (scope?.timerOptions()?.live() == true)
+        get() = toggle(WatchLinkPrefs.KEY_TIMER_LIVE)
 
     val effectiveTimerRestart: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_TIMER_RESTART]
-            ?: (scope?.timerOptions()?.restart() == true)
+        get() = toggle(WatchLinkPrefs.KEY_TIMER_RESTART)
 
     val effectiveCalendarEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_CALENDAR_ENABLED]
-            ?: scope?.remoteCalendarEnabled()
-            ?: calendarHost?.takeIf { it.reachable() }?.enabled()
-            ?: healthHost?.takeIf { it.reachable() }?.calendarEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_CALENDAR_ENABLED)
 
     val canToggleCalendar: Boolean
         get() = scope?.remotePrefsSupported() == true
@@ -180,19 +234,13 @@ internal data class WatchLinkUiState(
             || healthHost?.reachable() == true
 
     val effectiveLiveWindowEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED]
-            ?: scope?.remoteLiveWindowEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.liveWindowEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED)
 
     val canToggleLiveWindow: Boolean
         get() = canWriteHealth
 
     val effectiveGameFlashbackEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED]
-            ?: scope?.remoteGameFlashbackEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.gameFlashbackEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED)
 
     val effectiveGameFlashbackLeadSec: Int
         get() = scope?.remoteGameFlashbackLeadSec()
@@ -203,65 +251,44 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveNotifyMuteDndEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED]
-            ?: scope?.remoteNotifyMuteDndEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifyMuteDndEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED)
 
     val canToggleNotifyMuteDnd: Boolean
         get() = canWriteHealth
 
     val effectiveNotifySilentPushEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED]
-            ?: scope?.remoteNotifySilentPushEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifySilentPushEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED)
 
     val canToggleNotifySilentPush: Boolean
         get() = canWriteHealth
 
     val effectiveNotifySilentFocusEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED]
-            ?: scope?.remoteNotifySilentFocusEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifySilentFocusEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED)
 
     val canToggleNotifySilentFocus: Boolean
         get() = canWriteHealth
 
     val effectiveWechatSilentTakeoverEnabled: Boolean
-        get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE && (
-            pendingToggles[WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED]
-            ?: scope?.remoteWechatSilentTakeoverEnabled()
-            ?: false)
+        get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE && toggle(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED)
 
     val canToggleWechatSilentTakeover: Boolean
         get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE &&
             scope?.remotePrefsSupported() == true && !wechatSilentTakeoverSaving
 
     val effectiveNotifySilentGameEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED]
-            ?: scope?.remoteNotifySilentGameEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifySilentGameEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED)
 
     val canToggleNotifySilentGame: Boolean
         get() = canWriteHealth
 
     val effectiveNotifyDisconnectStageEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED]
-            ?: scope?.remoteNotifyDisconnectStageEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifyDisconnectStageEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED)
 
     val canToggleNotifyDisconnectStage: Boolean
         get() = canWriteHealth
 
     val effectiveNotifyBurstThrottleEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED]
-            ?: scope?.remoteNotifyBurstThrottleEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.notifyBurstThrottleEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED)
 
     val effectiveNotifyBurstThrottleSec: Int
         get() = scope?.remoteNotifyBurstThrottleSec()
@@ -272,19 +299,13 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveBatteryPhoneFullWatchEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED]
-            ?: scope?.remoteBatteryPhoneFullWatchEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.batteryPhoneFullWatchEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED)
 
     val canToggleBatteryPhoneFullWatch: Boolean
         get() = canWriteHealth
 
     val effectiveBatteryPhoneLowWatchEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED]
-            ?: scope?.remoteBatteryPhoneLowWatchEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.batteryPhoneLowWatchEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED)
 
     val effectiveBatteryPhoneLowThreshold: Int
         get() = scope?.remoteBatteryPhoneLowThreshold()
@@ -295,19 +316,13 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveBatteryWatchFullPhoneEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED]
-            ?: scope?.remoteBatteryWatchFullPhoneEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.batteryWatchFullPhoneEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED)
 
     val canToggleBatteryWatchFullPhone: Boolean
         get() = canWriteHealth
 
     val effectiveBatteryWatchLowPhoneEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED]
-            ?: scope?.remoteBatteryWatchLowPhoneEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.batteryWatchLowPhoneEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED)
 
     val effectiveBatteryWatchLowThreshold: Int
         get() = scope?.remoteBatteryWatchLowThreshold()
@@ -323,37 +338,25 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveSleepAutoDndEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED]
-            ?: scope?.remoteSleepAutoDndEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.sleepAutoDndEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED)
 
     val canToggleSleepAutoDnd: Boolean
         get() = canWriteHealth
 
     val effectiveWakeExitDndEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED]
-            ?: scope?.remoteWakeExitDndEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.wakeExitDndEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED)
 
     val canToggleWakeExitDnd: Boolean
         get() = canWriteHealth
 
     val effectiveSleepPauseMediaEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED]
-            ?: scope?.remoteSleepPauseMediaEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.sleepPauseMediaEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED)
 
     val canToggleSleepPauseMedia: Boolean
         get() = canWriteHealth
 
     val effectiveSleepStopVideoEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED]
-            ?: scope?.remoteSleepStopVideoEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.sleepStopVideoEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED)
 
     val effectiveSleepStopVideoCustomPkgs: String
         get() = scope?.remoteSleepStopVideoCustomPkgs()
@@ -364,10 +367,7 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveMyDevicesCardEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED]
-            ?: scope?.remoteMyDevicesCardEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.myDevicesCardEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED)
 
     val effectiveMyDevicesTapTarget: String
         get() = scope?.remoteMyDevicesTapTarget()
@@ -378,22 +378,36 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveWifiAutoEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED]
-            ?: scope?.remoteWifiAutoSyncEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.wifiAutoSyncEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED)
 
     val canToggleWifiAuto: Boolean
         get() = canWriteHealth
 
     val effectiveRawCommandDebugEnabled: Boolean
-        get() = pendingToggles[WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG]
-            ?: scope?.remoteRawCommandDebugEnabled()
-            ?: healthHost?.takeIf { it.reachable() }?.rawCommandDebugEnabled()
-            ?: false
+        get() = toggle(WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG)
 
     val canToggleRawCommandDebug: Boolean
         get() = canWriteHealth
+
+    val effectiveNotifyRemovalSyncEnabled: Boolean
+        get() = toggle(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED)
+
+    val canToggleNotifyRemovalSync: Boolean
+        get() = scope?.remotePrefsSupported() == true && !notifyRemovalSyncSaving
+
+    val purification: HealthPurificationConfig
+        get() {
+            val config = scope?.settings()?.purification() ?: HealthPurificationConfig.DEFAULT
+            return HealthPurificationConfig(
+                toggle(HealthPurificationConfig.RELEASE_MAIN),
+                toggle(HealthPurificationConfig.DISABLE_MONITORS),
+                toggle(HealthPurificationConfig.DISABLE_TELEMETRY),
+                toggle(HealthPurificationConfig.THROTTLE_PERIODIC),
+                toggle(HealthPurificationConfig.TRIM_STARTUP_SDKS),
+                toggle(HealthPurificationConfig.RELEASE_ON_TASK_REMOVED),
+                config.cloudHours(), config.tokenHours(),
+            )
+        }
 
     val enabledFeatureCount: Int
         get() = listOf(
@@ -407,7 +421,7 @@ internal data class WatchLinkUiState(
             effectiveNotifySilentFocusEnabled,
             effectiveNotifySilentGameEnabled,
             effectiveWechatSilentTakeoverEnabled,
-            notifyRemovalSyncEnabled,
+            effectiveNotifyRemovalSyncEnabled,
             effectiveNotifyDisconnectStageEnabled,
             effectiveNotifyBurstThrottleEnabled,
             effectiveBatteryPhoneFullWatchEnabled,
@@ -1121,8 +1135,8 @@ private fun LazyListScope.notificationsPage(
             SwitchRow(
                 "同步清除手表通知",
                 "手机划掉、清空或应用撤回通知时，同步清理手表对应通知（限本次连接中已同步的通知）",
-                state.notifyRemovalSyncEnabled,
-                state.scope?.remotePrefsSupported() == true && !state.notifyRemovalSyncSaving,
+                state.effectiveNotifyRemovalSyncEnabled,
+                state.canToggleNotifyRemovalSync,
                 onNotifyRemovalSyncEnable,
             )
         }

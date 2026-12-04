@@ -9,6 +9,46 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ModuleScopeTest {
+    @Test public void unavailableRefreshKeepsPublishedSettingsForEveryToggle() throws Exception {
+        var setting = ModuleScope.class.getDeclaredField("remoteSettings");
+        var service = ModuleScope.class.getDeclaredField("framework");
+        var refresh = ModuleScope.class.getDeclaredMethod("readFrameworkState");
+        setting.setAccessible(true);
+        service.setAccessible(true);
+        refresh.setAccessible(true);
+        Object originalSetting = setting.get(null);
+        var snapshot = ModuleScope.class.getDeclaredField("snapshot");
+        snapshot.setAccessible(true);
+        Object originalSnapshot = snapshot.get(null);
+        var publish = ModuleScope.class.getDeclaredMethod("publish");
+        publish.setAccessible(true);
+        Object originalService = service.get(null);
+        try {
+            service.set(null, null);
+            // Simulate repeated UI polls during a temporary framework disconnection.
+            for (boolean confirmed : new boolean[]{true, false}) {
+                var settings = SettingsSnapshot.read(java.util.Map.of(
+                        WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, confirmed,
+                        WatchLinkPrefs.KEY_TIMER_ENABLED, confirmed,
+                        HealthPurificationConfig.RELEASE_MAIN, confirmed));
+                setting.set(null, settings);
+                publish.invoke(null);
+                ModuleScope.View before = ModuleScope.inspect();
+                for (int poll = 0; poll < 3; poll++) {
+                    refresh.invoke(null);
+                    publish.invoke(null);
+                    assertSame(settings, before.settings());
+                    assertSame(settings, ModuleScope.inspect().settings());
+                    assertFalse(ModuleScope.inspect().remotePrefsSupported());
+                }
+            }
+        } finally {
+            setting.set(null, originalSetting);
+            snapshot.set(null, originalSnapshot);
+            service.set(null, originalService);
+        }
+    }
+
     private static ModuleScope.View state(boolean framework, boolean clockGrant, boolean healthGrant,
                                           boolean clockHook, boolean healthHook) {
         return state(framework, 102, clockGrant, healthGrant, false, clockHook, healthHook, false,

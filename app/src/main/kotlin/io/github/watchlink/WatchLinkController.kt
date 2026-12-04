@@ -66,8 +66,10 @@ internal object WatchLinkController {
     private var bulkSyncJob: Job? = null
     private var updateJob: Job? = null
 
-    var ui by mutableStateOf(WatchLinkUiState())
-        private set
+    private var currentUi by mutableStateOf(WatchLinkUiState())
+    var ui: WatchLinkUiState
+        get() = currentUi
+        private set(value) { currentUi = value.retainingConfirmedToggles() }
 
     fun attach(context: Context) {
         if (!initialized) {
@@ -141,8 +143,6 @@ internal object WatchLinkController {
         ui = ui.copy(refreshing = true)
         try {
             refreshScope(forceScope)
-            if (!ui.notifyRemovalSyncSaving) ui = ui.copy(notifyRemovalSyncEnabled = ModuleScope.notifyRemovalSyncEnabled())
-            if (!ui.purificationSaving) ui = ui.copy(purification = ModuleScope.purificationConfig())
             queryHosts()
             readChecks()
         } finally {
@@ -386,7 +386,7 @@ internal object WatchLinkController {
         ui.saving || ui.timerSaving || ui.calendarSaving || ui.wifiAutoSaving || ui.liveWindowSaving
             || ui.gameFlashbackSaving || ui.notifyMuteDndSaving || ui.notifySilentPushSaving
             || ui.notifySilentFocusSaving || ui.notifySilentGameSaving || ui.wechatSilentTakeoverSaving
-            || ui.notifyRemovalSyncSaving || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
+            || ui.notifyRemovalSyncSaving || ui.purificationSaving || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
             || ui.batteryPhoneFullWatchSaving || ui.batteryPhoneLowWatchSaving
             || ui.batteryWatchFullPhoneSaving || ui.batteryWatchLowPhoneSaving
             || ui.sleepAutoDndSaving || ui.wakeExitDndSaving || ui.sleepPauseMediaSaving
@@ -453,9 +453,10 @@ internal object WatchLinkController {
 
     private suspend fun refreshScope(force: Boolean) {
         val revision = switchRevision
-        val scopeView = withContext(Dispatchers.IO) {
-            ModuleScope.refresh(appContext, force)
-            ModuleScope.inspect()
+        val scopeView = suspendCancellableCoroutine { continuation ->
+            ModuleScope.refresh(appContext, force) { view ->
+                if (continuation.isActive) continuation.resume(view)
+            }
         }
         if (revision == switchRevision) {
             ui = ui.copy(scope = scopeView)
@@ -564,8 +565,10 @@ internal object WatchLinkController {
 
     fun setNotifyRemovalSyncEnabled(enabled: Boolean) {
         if (ui.notifyRemovalSyncSaving) return
+        val key = WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED
         ++switchRevision
-        ui = ui.copy(notifyRemovalSyncSaving = true, message = null)
+        ui = ui.copy(notifyRemovalSyncSaving = true,
+            pendingToggles = ui.pendingToggles + (key to enabled), message = null)
         scope.launch {
             try {
                 val saved = suspendCancellableCoroutine { continuation ->
@@ -573,10 +576,10 @@ internal object WatchLinkController {
                         if (continuation.isActive) continuation.resume(ok)
                     }
                 }
-                ui = ui.copy(notifyRemovalSyncEnabled = ModuleScope.notifyRemovalSyncEnabled(),
+                ui = ui.copy(scope = ModuleScope.inspect(),
                     message = if (saved) "已保存。通知清理仅对开启后同步的通知生效。" else "保存失败，请确认 LSPosed 远程配置可用。")
             } finally {
-                ui = ui.copy(notifyRemovalSyncSaving = false)
+                ui = ui.copy(notifyRemovalSyncSaving = false, pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -591,7 +594,7 @@ internal object WatchLinkController {
             else ->
                 "已保存。需停止华为运动健康并重新启动后恢复原生状态。"
         }
-        savePurification(successMessage) { callback ->
+        savePurification(successMessage, keys.associateWith { enabled }) { callback ->
             ModuleScope.writePurificationSwitches(keys, enabled, callback)
         }
     }
@@ -603,11 +606,12 @@ internal object WatchLinkController {
 
     private fun savePurification(
         successMessage: String?,
+        pending: Map<String, Boolean> = emptyMap(),
         write: (java.util.function.Consumer<Boolean>) -> Unit,
     ) {
         if (ui.purificationSaving) return
         ++switchRevision
-        ui = ui.copy(purificationSaving = true, message = null)
+        ui = ui.copy(purificationSaving = true, pendingToggles = ui.pendingToggles + pending, message = null)
         scope.launch {
             try {
                 val saved = suspendCancellableCoroutine { continuation ->
@@ -616,11 +620,11 @@ internal object WatchLinkController {
                     })
                 }
                 ui = ui.copy(
-                    purification = ModuleScope.purificationConfig(),
+                    scope = ModuleScope.inspect(),
                     message = if (saved) successMessage else "保存失败，请确认 LSPosed 远程配置可用。",
                 )
             } finally {
-                ui = ui.copy(purificationSaving = false)
+                ui = ui.copy(purificationSaving = false, pendingToggles = ui.pendingToggles - pending.keys)
             }
         }
     }

@@ -51,14 +51,6 @@ public final class ModuleScope {
         }
     }
 
-    public record TimerOptions(boolean enabled, boolean live, boolean restart) {
-        static TimerOptions read(SharedPreferences prefs) {
-            return new TimerOptions(prefs.getBoolean(WatchLinkPrefs.KEY_TIMER_ENABLED, false),
-                    prefs.getBoolean(WatchLinkPrefs.KEY_TIMER_LIVE, false),
-                    prefs.getBoolean(WatchLinkPrefs.KEY_TIMER_RESTART, false));
-        }
-    }
-
     public record View(boolean frameworkConnected,
                        String frameworkName,
                        String frameworkVersion,
@@ -73,401 +65,80 @@ public final class ModuleScope {
                        boolean checking,
                        boolean requestPending, String requestResult,
                        boolean remotePrefsSupported,
-                       Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                       Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                       TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                       Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                       Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                       Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                       Boolean remoteNotifySilentFocusEnabled,
-                       Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
                        boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
-                       Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget,
-                       Boolean remoteSleepStopVideoEnabled, String remoteSleepStopVideoCustomPkgs,
-                       Boolean remoteNotifyDisconnectStageEnabled,
-                       Boolean remoteNotifyBurstThrottleEnabled, Integer remoteNotifyBurstThrottleSec,
-                       Boolean remoteBatteryPhoneFullWatchEnabled, Boolean remoteBatteryPhoneLowWatchEnabled,
-                       Integer remoteBatteryPhoneLowThreshold,
-                       Boolean remoteBatteryWatchFullPhoneEnabled, Boolean remoteBatteryWatchLowPhoneEnabled,
-                       Integer remoteBatteryWatchLowThreshold, Boolean remoteWechatSilentTakeoverEnabled,
-                       Integer remoteBatteryWatchChargeThreshold) {
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                    Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentFocusEnabled,
-                    Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
-                    boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
-                    Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget,
-                    Boolean remoteSleepStopVideoEnabled, String remoteSleepStopVideoCustomPkgs,
-                    Boolean remoteNotifyDisconnectStageEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled,
-                    remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
-                    myDevicesGranted, myDevicesActive, myDevicesRuntime,
-                    remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
-                    remoteSleepStopVideoEnabled, remoteSleepStopVideoCustomPkgs,
-                    remoteNotifyDisconnectStageEnabled,
-                    null, null, null, null, null, null, null, null, null, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                    Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentFocusEnabled,
-                    Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
-                    boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
-                    Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget,
-                    Boolean remoteSleepStopVideoEnabled, String remoteSleepStopVideoCustomPkgs) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled,
-                    remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
-                    myDevicesGranted, myDevicesActive, myDevicesRuntime,
-                    remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
-                    remoteSleepStopVideoEnabled, remoteSleepStopVideoCustomPkgs, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                    Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentFocusEnabled,
-                    Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled,
-                    boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
-                    Boolean remoteMyDevicesCardEnabled, String remoteMyDevicesTapTarget) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled,
-                    remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
-                    myDevicesGranted, myDevicesActive, myDevicesRuntime,
-                    remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget, null, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                    Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled,
-                    Boolean remoteNotifySilentFocusEnabled,
-                    Boolean remoteNotifySilentGameEnabled, Boolean remoteSleepPauseMediaEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled,
-                    remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
-                    false, false, TargetRuntime.ABSENT, null, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                    Boolean remoteWakeExitDndEnabled, Boolean remoteNotifySilentPushEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                    remoteNotifySilentPushEnabled, null, null, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled,
-                    Boolean remoteWakeExitDndEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec,
-                    Boolean remoteNotifyMuteDndEnabled, Boolean remoteSleepAutoDndEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                    remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled,
-                    Boolean remoteGameFlashbackEnabled, Integer remoteGameFlashbackLeadSec) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                    remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec, null, null);
-        }
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                    boolean wirelessGranted, boolean umsGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive,
-                    boolean wirelessActive, boolean umsActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                    Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                    TimerOptions timerOptions, Boolean remoteRawCommandDebugEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled, null, null);
-        }
-        public View(boolean frameworkConnected,
-                       String frameworkName,
-                       String frameworkVersion,
-                       int frameworkApiVersion,
-                       boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                       boolean wirelessGranted, boolean umsGranted,
-                       boolean clockActive, boolean healthActive, boolean calendarActive,
-                       boolean wirelessActive, boolean umsActive,
-                       TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                       TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                       TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                       boolean checking,
-                       boolean requestPending, String requestResult,
-                       boolean remotePrefsSupported,
-                       Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                       Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled,
-                       TimerOptions timerOptions) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, timerOptions, null);
-        }
-
-        public View(boolean frameworkConnected,
-                       String frameworkName,
-                       String frameworkVersion,
-                       int frameworkApiVersion,
-                       boolean clockGranted, boolean healthGranted, boolean calendarGranted,
-                       boolean wirelessGranted, boolean umsGranted,
-                       boolean clockActive, boolean healthActive, boolean calendarActive,
-                       boolean wirelessActive, boolean umsActive,
-                       TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                       TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                       TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
-                       boolean checking,
-                       boolean requestPending, String requestResult,
-                       boolean remotePrefsSupported,
-                       Boolean remoteEnabled, Boolean remoteCalendarEnabled,
-                       Boolean remoteWifiAutoSyncEnabled, Boolean remoteLiveWindowEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion, clockGranted,
-                    healthGranted, calendarGranted, wirelessGranted, umsGranted, clockActive, healthActive,
-                    calendarActive, wirelessActive, umsActive, clockRuntime, healthRuntime, calendarRuntime,
-                    wirelessRuntime, umsRuntime, daemonRuntime, checking, requestPending, requestResult,
-                    remotePrefsSupported, remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled,
-                    remoteLiveWindowEnabled, null, null);
-        }
-
-
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted, boolean wirelessGranted,
-                    boolean clockActive, boolean healthActive, boolean calendarActive, boolean wirelessActive,
-                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
-                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
-                    boolean remotePrefsSupported,
-                    Boolean remoteEnabled, Boolean remoteCalendarEnabled, Boolean remoteWifiAutoSyncEnabled) {
-            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion,
-                    clockGranted, healthGranted, calendarGranted, wirelessGranted, false,
-                    clockActive, healthActive, calendarActive, wirelessActive, false,
-                    clockRuntime, healthRuntime, calendarRuntime, wirelessRuntime,
-                    TargetRuntime.ABSENT, TargetRuntime.ABSENT,
-                    checking, requestPending, requestResult, remotePrefsSupported,
-                    remoteEnabled, remoteCalendarEnabled, remoteWifiAutoSyncEnabled, null, null);
-        }
-
-        public View(boolean frameworkConnected,
-                    String frameworkName,
-                    String frameworkVersion,
-                    int frameworkApiVersion,
-                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
+                       SettingsSnapshot settings) {
+        public View(boolean frameworkConnected, String frameworkName, String frameworkVersion,
+                    int frameworkApiVersion, boolean clockGranted, boolean healthGranted, boolean calendarGranted,
                     boolean clockActive, boolean healthActive, boolean calendarActive,
                     TargetRuntime clockRuntime, TargetRuntime healthRuntime, TargetRuntime calendarRuntime,
-                    boolean checking,
-                    boolean requestPending, String requestResult,
+                    boolean checking, boolean requestPending, String requestResult,
                     boolean remotePrefsSupported, Boolean remoteEnabled, Boolean remoteCalendarEnabled) {
             this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion,
                     clockGranted, healthGranted, calendarGranted, false, false,
                     clockActive, healthActive, calendarActive, false, false,
                     clockRuntime, healthRuntime, calendarRuntime, TargetRuntime.ABSENT,
-                    TargetRuntime.ABSENT, TargetRuntime.ABSENT,
-                    checking, requestPending, requestResult, remotePrefsSupported,
-                    remoteEnabled, remoteCalendarEnabled, null, null, null);
+                    TargetRuntime.ABSENT, TargetRuntime.ABSENT, checking, requestPending, requestResult,
+                    remotePrefsSupported, false, false, TargetRuntime.ABSENT,
+                    initialSettings(remoteEnabled, remoteCalendarEnabled));
+        }
+
+        private static SettingsSnapshot initialSettings(Boolean enabled, Boolean calendar) {
+            Map<String, Object> values = new HashMap<>();
+            if (enabled != null) values.put(WatchLinkPrefs.KEY_ENABLED, enabled);
+            if (calendar != null) values.put(WatchLinkPrefs.KEY_CALENDAR_ENABLED, calendar);
+            return SettingsSnapshot.UNKNOWN.withValues(values);
+        }
+
+        public Boolean remoteEnabled() { return settings.toggle(WatchLinkPrefs.KEY_ENABLED); }
+        public Boolean remoteCalendarEnabled() { return settings.toggle(WatchLinkPrefs.KEY_CALENDAR_ENABLED); }
+        public Boolean remoteWifiAutoSyncEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED); }
+        public Boolean remoteLiveWindowEnabled() { return settings.toggle(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED); }
+        public Boolean remoteGameFlashbackEnabled() { return settings.toggle(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED); }
+        public Boolean remoteNotifyMuteDndEnabled() { return settings.toggle(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED); }
+        public Boolean remoteNotifySilentPushEnabled() { return settings.toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED); }
+        public Boolean remoteNotifySilentFocusEnabled() { return settings.toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED); }
+        public Boolean remoteWechatSilentTakeoverEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED); }
+        public Boolean remoteNotifySilentGameEnabled() { return settings.toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED); }
+        public Boolean remoteNotifyDisconnectStageEnabled() { return settings.toggle(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED); }
+        public Boolean remoteNotifyBurstThrottleEnabled() { return settings.toggle(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED); }
+        public Boolean remoteBatteryPhoneFullWatchEnabled() { return settings.toggle(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED); }
+        public Boolean remoteBatteryPhoneLowWatchEnabled() { return settings.toggle(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED); }
+        public Boolean remoteBatteryWatchFullPhoneEnabled() { return settings.toggle(WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED); }
+        public Boolean remoteBatteryWatchLowPhoneEnabled() { return settings.toggle(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED); }
+        public Boolean remoteSleepAutoDndEnabled() { return settings.toggle(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED); }
+        public Boolean remoteWakeExitDndEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED); }
+        public Boolean remoteSleepPauseMediaEnabled() { return settings.toggle(WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED); }
+        public Boolean remoteSleepStopVideoEnabled() { return settings.toggle(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED); }
+        public Boolean remoteMyDevicesCardEnabled() { return settings.toggle(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED); }
+        public Boolean remoteRawCommandDebugEnabled() { return settings.toggle(WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG); }
+        public Integer remoteGameFlashbackLeadSec() {
+            Integer value = settings.integer(WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC);
+            return value == null ? null : WatchLinkPrefs.clampGameFlashbackLeadSec(value);
+        }
+        public Integer remoteNotifyBurstThrottleSec() {
+            Integer value = settings.integer(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC);
+            return value == null ? null : WatchLinkPrefs.clampNotifyBurstThrottleSec(value);
+        }
+        public Integer remoteBatteryPhoneLowThreshold() {
+            Integer value = settings.integer(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD);
+            return value == null ? null : WatchLinkPrefs.clampBatteryLowThreshold(value);
+        }
+        public Integer remoteBatteryWatchLowThreshold() {
+            Integer value = settings.integer(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD);
+            return value == null ? null : WatchLinkPrefs.clampBatteryLowThreshold(value);
+        }
+        public Integer remoteBatteryWatchChargeThreshold() {
+            Integer value = settings.integer(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD);
+            return value == null ? null : WatchLinkPrefs.clampBatteryChargeThreshold(value);
+        }
+        public String remoteMyDevicesTapTarget() {
+            String value = settings.string(WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET);
+            return value == null ? null : WatchLinkPrefs.normalizeTapTarget(value);
+        }
+        public String remoteSleepStopVideoCustomPkgs() {
+            String value = settings.string(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS);
+            return value == null ? null : io.github.watchlink.notify.SleepVideoStopPolicy.serializeCustomPackages(
+                    io.github.watchlink.notify.SleepVideoStopPolicy.parseCustomPackages(value));
         }
 
         public boolean configured() { return frameworkConnected && clockGranted && healthGranted; }
@@ -527,14 +198,11 @@ public final class ModuleScope {
         worker.allowCoreThreadTimeOut(true);
     }
 
-    private static volatile View snapshot = new View(
-            false, "", "", 0,
-            false, false, false, false, false,
-            false, false, false, false, false,
-            TargetRuntime.UNSUPPORTED, TargetRuntime.UNSUPPORTED,
-            TargetRuntime.UNSUPPORTED, TargetRuntime.UNSUPPORTED,
-            TargetRuntime.UNSUPPORTED, TargetRuntime.UNSUPPORTED,
-            false, false, "IDLE", false, null, null, null, null, null);
+    private static volatile View snapshot = new View(false, "", "", 0,
+            false, false, false, false, false, false,
+            TargetRuntime.UNSUPPORTED, TargetRuntime.UNSUPPORTED, TargetRuntime.UNSUPPORTED,
+            false, false, "IDLE", false, null, null);
+    private static SettingsSnapshot remoteSettings = SettingsSnapshot.UNKNOWN;
     private static boolean listening;
     private static XposedService framework;
     private static String frameworkName = "";
@@ -542,21 +210,10 @@ public final class ModuleScope {
     private static int frameworkApiVersion;
     private static List<String> grants;
     private static boolean remotePrefsSupported;
-    private static Boolean remoteEnabled;
-    private static TimerOptions timerOptions;
-    private static Boolean remoteCalendarEnabled;
-    private static Boolean remoteWifiAutoSyncEnabled;
-    private static Boolean remoteLiveWindowEnabled;
     private static HookedTarget healthMainTarget;
-    private static volatile boolean notifyRemovalSyncEnabled;
-    public static boolean notifyRemovalSyncEnabled() { return notifyRemovalSyncEnabled; }
     public static void writeNotifyRemovalSyncEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, enabled, callback);
     }
-
-    private static volatile HealthPurificationConfig purificationConfig = HealthPurificationConfig.DEFAULT;
-
-    public static HealthPurificationConfig purificationConfig() { return purificationConfig; }
 
     public static void writePurificationSwitch(String key, boolean enabled, Consumer<Boolean> callback) {
         if (!HealthPurificationConfig.SWITCH_KEYS.contains(key)) throw new IllegalArgumentException("Unknown purification switch");
@@ -582,8 +239,9 @@ public final class ModuleScope {
                     written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
                     if (written) {
                         remotePrefsSupported = true;
-                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
-                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
+                        Map<String, Object> changes = new HashMap<>();
+                        for (String key : copy) changes.put(key, enabled);
+                        remoteSettings = remoteSettings.withValues(changes);
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
                     }
@@ -602,31 +260,6 @@ public final class ModuleScope {
         writeRemoteInt(key, hours, callback);
     }
 
-    private static Boolean remoteGameFlashbackEnabled;
-    private static Integer remoteGameFlashbackLeadSec;
-    private static Boolean remoteNotifyMuteDndEnabled;
-    private static Boolean remoteNotifySilentPushEnabled;
-    private static Boolean remoteNotifySilentFocusEnabled;
-    private static Boolean remoteNotifySilentGameEnabled;
-    private static Boolean remoteWechatSilentTakeoverEnabled;
-    private static Boolean remoteSleepAutoDndEnabled;
-    private static Boolean remoteWakeExitDndEnabled;
-    private static Boolean remoteSleepPauseMediaEnabled;
-    private static Boolean remoteSleepStopVideoEnabled;
-    private static String remoteSleepStopVideoCustomPkgs;
-    private static Boolean remoteNotifyDisconnectStageEnabled;
-    private static Boolean remoteNotifyBurstThrottleEnabled;
-    private static Integer remoteNotifyBurstThrottleSec;
-    private static Boolean remoteBatteryPhoneFullWatchEnabled;
-    private static Boolean remoteBatteryPhoneLowWatchEnabled;
-    private static Integer remoteBatteryPhoneLowThreshold;
-    private static Boolean remoteBatteryWatchFullPhoneEnabled;
-    private static Boolean remoteBatteryWatchLowPhoneEnabled;
-    private static Integer remoteBatteryWatchLowThreshold;
-    private static Integer remoteBatteryWatchChargeThreshold;
-    private static Boolean remoteMyDevicesCardEnabled;
-    private static String remoteMyDevicesTapTarget;
-    private static Boolean remoteRawCommandDebugEnabled;
     private static TargetRuntime clockRuntime = TargetRuntime.UNSUPPORTED;
     private static TargetRuntime healthRuntime = TargetRuntime.UNSUPPORTED;
     private static TargetRuntime calendarRuntime = TargetRuntime.UNSUPPORTED;
@@ -671,17 +304,25 @@ public final class ModuleScope {
     }
 
     public static void refresh(Context owner, boolean force) {
+        refresh(owner, force, null);
+    }
+
+    /** Completes after configuration has been read and published, never while it is being rebuilt. */
+    public static void refresh(Context owner, boolean force, Consumer<View> callback) {
         Context app = owner.getApplicationContext();
         worker.execute(() -> {
-            listen();
-            readFrameworkState();
-            long now = SystemClock.elapsedRealtime();
-            if (!force && now - lastProbe < REFRESH_INTERVAL_MS) {
+            try {
+                listen();
+                readFrameworkState();
+                long now = SystemClock.elapsedRealtime();
+                if (force || now - lastProbe >= REFRESH_INTERVAL_MS) {
+                    lastProbe = now;
+                    probeHosts(app, now);
+                }
+            } finally {
                 publish();
-                return;
+                if (callback != null) callback.accept(snapshot);
             }
-            lastProbe = now;
-            probeHosts(app, now);
         });
     }
 
@@ -832,9 +473,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
-                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
-                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
-                        remoteSleepStopVideoCustomPkgs = normalized;
+                        remoteSettings = remoteSettings.withValues(Map.of(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS, normalized));
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
                     }
@@ -868,9 +507,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
-                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
-                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
-                        remoteMyDevicesTapTarget = normalized;
+                        remoteSettings = remoteSettings.withValues(Map.of(WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET, normalized));
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
                     }
@@ -907,19 +544,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
-                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
-                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
-                        if (WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC.equals(key)) {
-                            remoteGameFlashbackLeadSec = value;
-                        } else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC.equals(key)) {
-                            remoteNotifyBurstThrottleSec = value;
-                        } else if (WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD.equals(key)) {
-                            remoteBatteryPhoneLowThreshold = value;
-                        } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD.equals(key)) {
-                            remoteBatteryWatchLowThreshold = value;
-                        } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD.equals(key)) {
-                            remoteBatteryWatchChargeThreshold = value;
-                        }
+                        remoteSettings = remoteSettings.withValues(Map.of(key, value));
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
                     }
@@ -946,31 +571,7 @@ public final class ModuleScope {
                             .commit();
                     if (written) {
                         remotePrefsSupported = true;
-                        purificationConfig = HealthPurificationConfig.read(prefs.getAll());
-                        notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
-                        if (WatchLinkPrefs.KEY_ENABLED.equals(key)) remoteEnabled = enabled;
-                        else if (WatchLinkPrefs.timerKey(key)) timerOptions = TimerOptions.read(prefs);
-                        else if (WatchLinkPrefs.KEY_CALENDAR_ENABLED.equals(key)) remoteCalendarEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED.equals(key)) remoteWifiAutoSyncEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED.equals(key)) remoteLiveWindowEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED.equals(key)) remoteGameFlashbackEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED.equals(key)) remoteNotifyMuteDndEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED.equals(key)) remoteNotifySilentPushEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED.equals(key)) remoteNotifySilentFocusEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED.equals(key)) remoteWechatSilentTakeoverEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED.equals(key)) remoteNotifySilentGameEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED.equals(key)) remoteNotifyDisconnectStageEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED.equals(key)) remoteNotifyBurstThrottleEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED.equals(key)) remoteBatteryPhoneFullWatchEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED.equals(key)) remoteBatteryPhoneLowWatchEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED.equals(key)) remoteBatteryWatchFullPhoneEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED.equals(key)) remoteBatteryWatchLowPhoneEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED.equals(key)) remoteSleepAutoDndEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED.equals(key)) remoteWakeExitDndEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED.equals(key)) remoteSleepPauseMediaEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED.equals(key)) remoteSleepStopVideoEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED.equals(key)) remoteMyDevicesCardEnabled = enabled;
-                        else if (WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG.equals(key)) remoteRawCommandDebugEnabled = enabled;
+                        remoteSettings = remoteSettings.withValues(Map.of(key, enabled));
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();
                     }
@@ -1193,37 +794,6 @@ public final class ModuleScope {
         frameworkApiVersion = 0;
         grants = null;
         remotePrefsSupported = false;
-        remoteEnabled = null;
-        timerOptions = null;
-        remoteCalendarEnabled = null;
-        remoteWifiAutoSyncEnabled = null;
-        remoteLiveWindowEnabled = null;
-        remoteGameFlashbackEnabled = null;
-        remoteGameFlashbackLeadSec = null;
-        remoteNotifyMuteDndEnabled = null;
-        remoteNotifySilentPushEnabled = null;
-        remoteNotifySilentFocusEnabled = null;
-        remoteNotifySilentGameEnabled = null;
-        remoteWechatSilentTakeoverEnabled = null;
-        notifyRemovalSyncEnabled = false;
-        remoteNotifyDisconnectStageEnabled = null;
-        remoteNotifyBurstThrottleEnabled = null;
-        remoteNotifyBurstThrottleSec = null;
-        remoteBatteryPhoneFullWatchEnabled = null;
-        remoteBatteryPhoneLowWatchEnabled = null;
-        remoteBatteryPhoneLowThreshold = null;
-        remoteBatteryWatchFullPhoneEnabled = null;
-        remoteBatteryWatchLowPhoneEnabled = null;
-        remoteBatteryWatchLowThreshold = null;
-        remoteBatteryWatchChargeThreshold = null;
-        remoteSleepAutoDndEnabled = null;
-        remoteWakeExitDndEnabled = null;
-        remoteSleepPauseMediaEnabled = null;
-        remoteSleepStopVideoEnabled = null;
-        remoteSleepStopVideoCustomPkgs = null;
-        remoteMyDevicesCardEnabled = null;
-        remoteMyDevicesTapTarget = null;
-        remoteRawCommandDebugEnabled = null;
         clockRuntime = TargetRuntime.UNSUPPORTED;
         healthRuntime = TargetRuntime.UNSUPPORTED;
         calendarRuntime = TargetRuntime.UNSUPPORTED;
@@ -1256,37 +826,6 @@ public final class ModuleScope {
     private static void readFrameworkState() {
         grants = null;
         remotePrefsSupported = false;
-        remoteEnabled = null;
-        timerOptions = null;
-        remoteCalendarEnabled = null;
-        remoteWifiAutoSyncEnabled = null;
-        remoteLiveWindowEnabled = null;
-        remoteGameFlashbackEnabled = null;
-        remoteGameFlashbackLeadSec = null;
-        remoteNotifyMuteDndEnabled = null;
-        remoteNotifySilentPushEnabled = null;
-        remoteNotifySilentFocusEnabled = null;
-        remoteNotifySilentGameEnabled = null;
-        remoteWechatSilentTakeoverEnabled = null;
-        notifyRemovalSyncEnabled = false;
-        remoteNotifyDisconnectStageEnabled = null;
-        remoteNotifyBurstThrottleEnabled = null;
-        remoteNotifyBurstThrottleSec = null;
-        remoteBatteryPhoneFullWatchEnabled = null;
-        remoteBatteryPhoneLowWatchEnabled = null;
-        remoteBatteryPhoneLowThreshold = null;
-        remoteBatteryWatchFullPhoneEnabled = null;
-        remoteBatteryWatchLowPhoneEnabled = null;
-        remoteBatteryWatchLowThreshold = null;
-        remoteBatteryWatchChargeThreshold = null;
-        remoteSleepAutoDndEnabled = null;
-        remoteWakeExitDndEnabled = null;
-        remoteSleepPauseMediaEnabled = null;
-        remoteSleepStopVideoEnabled = null;
-        remoteSleepStopVideoCustomPkgs = null;
-        remoteMyDevicesCardEnabled = null;
-        remoteMyDevicesTapTarget = null;
-        remoteRawCommandDebugEnabled = null;
         runningTargets.clear();
         daemonTarget = null;
         healthMainTarget = null;
@@ -1316,81 +855,9 @@ public final class ModuleScope {
         if (supportsRemote(service)) {
             try {
                 SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                SettingsSnapshot next = SettingsSnapshot.read(prefs.getAll());
+                remoteSettings = next;
                 remotePrefsSupported = true;
-                purificationConfig = HealthPurificationConfig.read(prefs.getAll());
-                notifyRemovalSyncEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED, false);
-                remoteEnabled = prefs.contains(WatchLinkPrefs.KEY_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_ENABLED, false) : null;
-                timerOptions = TimerOptions.read(prefs);
-                remoteCalendarEnabled = prefs.contains(WatchLinkPrefs.KEY_CALENDAR_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_CALENDAR_ENABLED, false) : null;
-                remoteWifiAutoSyncEnabled = prefs.contains(WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED, false) : null;
-                remoteLiveWindowEnabled = prefs.contains(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, false) : null;
-                remoteGameFlashbackEnabled = prefs.contains(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED, false) : null;
-                remoteGameFlashbackLeadSec = prefs.contains(WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC)
-                        ? WatchLinkPrefs.clampGameFlashbackLeadSec(
-                                prefs.getInt(WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC,
-                                        WatchLinkPrefs.DEFAULT_GAME_FLASHBACK_LEAD_SEC)) : null;
-                remoteNotifyMuteDndEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, false) : null;
-                remoteNotifySilentPushEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, false) : null;
-                remoteNotifySilentFocusEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, false) : null;
-                remoteWechatSilentTakeoverEnabled = prefs.getBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, false);
-                remoteNotifySilentGameEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED, false) : null;
-                remoteNotifyDisconnectStageEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, false) : null;
-                remoteNotifyBurstThrottleEnabled = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED, false) : null;
-                remoteNotifyBurstThrottleSec = prefs.contains(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC)
-                        ? WatchLinkPrefs.clampNotifyBurstThrottleSec(
-                                prefs.getInt(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC,
-                                        WatchLinkPrefs.DEFAULT_NOTIFY_BURST_THROTTLE_SEC)) : null;
-                remoteBatteryPhoneFullWatchEnabled = prefs.contains(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED, false) : null;
-                remoteBatteryPhoneLowWatchEnabled = prefs.contains(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED, false) : null;
-                remoteBatteryPhoneLowThreshold = prefs.contains(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD)
-                        ? WatchLinkPrefs.clampBatteryLowThreshold(
-                                prefs.getInt(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD,
-                                        WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD)) : null;
-                remoteBatteryWatchFullPhoneEnabled = prefs.contains(WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED, false) : null;
-                remoteBatteryWatchLowPhoneEnabled = prefs.contains(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED, false) : null;
-                remoteBatteryWatchLowThreshold = prefs.contains(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD)
-                        ? WatchLinkPrefs.clampBatteryLowThreshold(
-                                prefs.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD,
-                                        WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD)) : null;
-                remoteBatteryWatchChargeThreshold = prefs.contains(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD)
-                        ? WatchLinkPrefs.clampBatteryChargeThreshold(
-                                prefs.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_CHARGE_THRESHOLD,
-                                        WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD)) : null;
-                remoteSleepAutoDndEnabled = prefs.contains(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED, false) : null;
-                remoteWakeExitDndEnabled = prefs.contains(WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED, false) : null;
-                remoteSleepPauseMediaEnabled = prefs.contains(WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED, false) : null;
-                remoteSleepStopVideoEnabled = prefs.contains(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED, false) : null;
-                remoteSleepStopVideoCustomPkgs = prefs.contains(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS)
-                        ? io.github.watchlink.notify.SleepVideoStopPolicy.serializeCustomPackages(
-                                io.github.watchlink.notify.SleepVideoStopPolicy.parseCustomPackages(
-                                        prefs.getString(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS, ""))) : null;
-                remoteMyDevicesCardEnabled = prefs.contains(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED, false) : null;
-                remoteMyDevicesTapTarget = prefs.contains(WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET)
-                        ? WatchLinkPrefs.normalizeTapTarget(
-                                prefs.getString(WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET,
-                                        WatchLinkPrefs.TAP_TARGET_HEALTH)) : null;
-                remoteRawCommandDebugEnabled = prefs.contains(WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG)
-                        ? prefs.getBoolean(WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG, false) : null;
             } catch (RuntimeException error) {
                 ProbeLog.failure("REMOTE_PREFS_READ_FAILED", error);
             }
@@ -1521,22 +988,9 @@ public final class ModuleScope {
                 clockRuntime, healthRuntime, calendarRuntime, wirelessRuntime, umsRuntime, daemonRuntime,
                 probe != null,
                 !awaiting.isEmpty(), result,
-                remotePrefsSupported, remoteEnabled, remoteCalendarEnabled,
-                remoteWifiAutoSyncEnabled, remoteLiveWindowEnabled, timerOptions, remoteRawCommandDebugEnabled,
-                remoteGameFlashbackEnabled, remoteGameFlashbackLeadSec,
-                remoteNotifyMuteDndEnabled, remoteSleepAutoDndEnabled, remoteWakeExitDndEnabled,
-                remoteNotifySilentPushEnabled,
-                remoteNotifySilentFocusEnabled, remoteNotifySilentGameEnabled, remoteSleepPauseMediaEnabled,
+                remotePrefsSupported,
                 grants != null && grants.contains(TargetProfile.MY_DEVICES.packageName),
-                myDevicesActive, myDevicesRuntime,
-                remoteMyDevicesCardEnabled, remoteMyDevicesTapTarget,
-                remoteSleepStopVideoEnabled, remoteSleepStopVideoCustomPkgs,
-                remoteNotifyDisconnectStageEnabled,
-                remoteNotifyBurstThrottleEnabled, remoteNotifyBurstThrottleSec,
-                remoteBatteryPhoneFullWatchEnabled, remoteBatteryPhoneLowWatchEnabled,
-                remoteBatteryPhoneLowThreshold,
-                remoteBatteryWatchFullPhoneEnabled, remoteBatteryWatchLowPhoneEnabled,
-                remoteBatteryWatchLowThreshold, remoteWechatSilentTakeoverEnabled, remoteBatteryWatchChargeThreshold);
+                myDevicesActive, myDevicesRuntime, remoteSettings);
     }
 
     private ModuleScope() {}
