@@ -54,7 +54,7 @@
 ## 运行要求与作用域
 
 - **系统**：**ColorOS 17**（一加 / OPPO / realme），**ColorOS 16 请自测**
-- **应用与设备**：官方签名华为运动健康（`com.huawei.health`）+ 华为手表
+- **应用与设备**：华为运动健康（`com.huawei.health`）+ 华为手表
 - **框架**：支持 Modern Xposed API 101 / 102 的 LSPosed 框架
 
 > 开发与实测环境：OnePlus PLK110（ColorOS 17）、HUAWEI WATCH 6 Pro（HarmonyOS `7.0.0.111`）、华为运动健康 `17.0.10.330`。
@@ -80,7 +80,7 @@
 ```text
 ColorOS 宿主（时钟 / 日历 / 智慧服务 / 无线设置 / 设备空间）
    ▲                                          │
-   │ 签名校验点对点广播（零 WatchLink 后台进程）│
+   │ 包名与 UID 校验点对点广播（零 WatchLink 后台进程）│
    │                                          ▼
 华为运动健康（:DaemonService / :PhoneService）
    │ 读取 LSPosed RemotePreferences 配置

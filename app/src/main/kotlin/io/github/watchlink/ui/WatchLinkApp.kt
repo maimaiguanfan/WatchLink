@@ -840,7 +840,7 @@ private fun CalendarReminderCard(
     val needsLaunch = enabled && trusted && !needsScope && scope?.calendarReady() != true && calendarHost?.reachable() != true
 
     val summary = when {
-        !trusted -> "未检测到官方系统日历"
+        !trusted -> "未检测到系统日历"
         !state.canToggleCalendar -> "请先启用模块或打开系统日历"
         needsScope -> "需授权「系统日历」作用域"
         needsLaunch -> "请打开或重启系统日历以生效"
@@ -1616,7 +1616,7 @@ private fun LazyListScope.myDevicesPage(
     val needsScope = enabled && trusted && scope?.frameworkConnected() == true && !scope.myDevicesGranted()
 
     val cardSummary = when {
-        !trusted -> "未检测到官方 ColorOS 设备空间"
+        !trusted -> "未检测到 ColorOS 设备空间"
         !state.canToggleMyDevicesCard -> "请先启用模块或打开运动健康"
         needsScope -> "需授权「设备空间」作用域"
         else -> "在设备空间、桌面卡片及控制中心显示手表电量与快捷面板"
@@ -1666,7 +1666,7 @@ private fun LazyListScope.wifiPage(
     val needsScope = enabled && trusted && scope?.frameworkConnected() == true && !scope.wirelessGranted()
 
     val autoSummary = when {
-        !trusted -> "未检测到官方无线设置"
+        !trusted -> "未检测到无线设置"
         !state.canToggleWifiAuto -> "请先启用模块或打开运动健康"
         needsScope -> "需授权「无线设置」作用域"
         else -> "手机连入新网络时免 Root 自动同步到手表"
@@ -1850,12 +1850,12 @@ private fun LazyListScope.setupActions(
                             }
                         )
                         SetupIssue.SCOPE -> ScopeActions(state.scope, onRequestScope, onClock, onHealth, onRefresh)
-                        SetupIssue.CLOCK_APP -> Menu("检查系统时钟", "请使用官方签名的一加 / ColorOS 系统时钟。", onClock)
+                        SetupIssue.CLOCK_APP -> Menu("检查系统时钟", "请确认已安装一加 / ColorOS 系统时钟。", onClock)
                         SetupIssue.CLOCK_CONTRACT -> BasicComponent(
                             title = "表端反控已保护性暂停",
                             summary = "提醒仍可同步到手表，当前时钟版本的表端停止/延后已自动禁用。"
                         )
-                        SetupIssue.HEALTH_SERVICE -> Menu("检查华为运动健康", "请安装官方签名的华为运动健康。", onHealthDownload)
+                        SetupIssue.HEALTH_SERVICE -> Menu("检查华为运动健康", "请确认已安装华为运动健康且联动服务可用。", onHealthDownload)
                         SetupIssue.HEALTH_STOPPED -> Menu("打开华为运动健康", "运动健康当前已停止，打开后确认手表已连接。", onHealth)
                         SetupIssue.WATCH_DISCONNECTED -> Menu("连接华为手表", "未检测到已连接的手表，请打开运动健康确认连接。", onHealth)
                         SetupIssue.WATCH_SWITCH_OFF -> Menu("检查手表闹钟协同", "运动健康中该手表的闹钟协同记录为关闭状态。", onHealth)
