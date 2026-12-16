@@ -1,10 +1,12 @@
 package io.github.watchlink.xposed;
 
+import androidx.annotation.RequiresApi;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.PantanalFluidParser;
 import java.lang.reflect.Method;
 
 /** Read Health's native switches on the PhoneService worker, before claiming the native callback. */
+@RequiresApi(34)
 final class HealthLiveAccess {
     private final Method master;
     private final Method application;

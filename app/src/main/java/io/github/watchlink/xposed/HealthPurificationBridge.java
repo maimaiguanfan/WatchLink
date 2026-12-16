@@ -61,6 +61,7 @@ final class HealthPurificationBridge implements AutoCloseable {
     private HealthRemoteWorkBridge remoteWork;
     private HealthWorkPauseCoordinator workPause;
     private HealthNotificationRecovery notificationRecovery;
+    private WatchFaceTrialBridge watchFaceTrial;
     private volatile Object monitorInstance;
     private volatile Object apmsInstance;
     private volatile HealthPurificationConfig applied;
@@ -167,6 +168,15 @@ final class HealthPurificationBridge implements AutoCloseable {
         ready = true;
         if (background != null && compatible) background.attach();
         execute(() -> {
+            if (isMain && watchFaceTrial == null) {
+                try {
+                    WatchFaceTrialBridge watchFace = new WatchFaceTrialBridge(this, app, remote);
+                    watchFaceTrial = watchFace;
+                    watchFace.install();
+                } catch (RuntimeException | LinkageError error) {
+                    failure("WATCHFACE_TRIAL_INIT", error);
+                }
+            }
             HealthPromptBridge.install(this);
             if (background != null && compatible) background.classifyStartup();
             if (notificationRecovery != null && compatible) notificationRecovery.start();
@@ -394,6 +404,10 @@ final class HealthPurificationBridge implements AutoCloseable {
         if (remote != null) try { remote.unregisterOnSharedPreferenceChangeListener(listener); } catch (RuntimeException ignored) {}
         if (release != null) release.close();
         if (plans != null) plans.close();
+        if (watchFaceTrial != null) {
+            watchFaceTrial.close();
+            watchFaceTrial = null;
+        }
         if (planPause != null) planPause.close();
         if (background != null) background.close();
         if (taskRemoval != null) taskRemoval.close();
