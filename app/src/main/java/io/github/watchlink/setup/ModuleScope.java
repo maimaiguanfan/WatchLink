@@ -339,6 +339,40 @@ public final class ModuleScope {
         });
     }
 
+    public static void writeHealthTrimSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
+        if (keys == null || keys.isEmpty()) throw new IllegalArgumentException("Empty health trim switches");
+        List<String> copy = List.copyOf(keys);
+        for (String key : copy) {
+            if (!HealthTrimConfig.SWITCH_KEYS.contains(key))
+                throw new IllegalArgumentException("Unknown health trim switch");
+        }
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    for (String key : copy) editor.putBoolean(key, enabled);
+                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        Map<String, Object> changes = new HashMap<>();
+                        for (String key : copy) changes.put(key, enabled);
+                        remoteSettings = remoteSettings.withValues(changes);
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
+    }
+
     public static void writePurificationHours(String key, int hours, Consumer<Boolean> callback) {
         if (!HealthPurificationConfig.isHoursKey(key) || !HealthPurificationConfig.validHours(hours))
             throw new IllegalArgumentException("Invalid purification interval");

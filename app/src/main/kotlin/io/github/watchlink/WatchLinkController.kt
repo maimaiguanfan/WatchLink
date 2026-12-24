@@ -16,6 +16,7 @@ import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.diagnostics.DiagnosticShare
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
+import io.github.watchlink.setup.HealthTrimConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
 import io.github.watchlink.ui.AppUpdateStatus
@@ -395,7 +396,7 @@ internal object WatchLinkController {
         ui.saving || ui.timerSaving || ui.calendarSaving || ui.wifiAutoSaving || ui.liveWindowSaving
             || ui.gameFlashbackSaving || ui.notifyMuteDndSaving || ui.notifySilentPushSaving
             || ui.notifySilentFocusSaving || ui.notifySilentGameSaving || ui.wechatSilentTakeoverSaving
-            || ui.notifyRemovalSyncSaving || ui.purificationSaving || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
+            || ui.notifyRemovalSyncSaving || ui.purificationSaving || ui.healthTrimSaving || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
             || ui.batteryPhoneFullWatchSaving || ui.batteryPhoneLowWatchSaving
             || ui.batteryWatchFullPhoneSaving || ui.batteryWatchLowPhoneSaving
             || ui.sleepAutoDndSaving || ui.wakeExitDndSaving || ui.sleepPauseMediaSaving
@@ -627,6 +628,39 @@ internal object WatchLinkController {
         }
         savePurification(successMessage, keys.associateWith { enabled }) { callback ->
             ModuleScope.writePurificationSwitches(keys, enabled, callback)
+        }
+    }
+
+    fun setHealthTrimSwitches(keys: List<String>, enabled: Boolean) {
+        if (keys.isEmpty() || keys.any { !HealthTrimConfig.SWITCH_KEYS.contains(it) }) return
+        val successMessage = when {
+            enabled && keys == listOf(HealthTrimConfig.ENABLED) ->
+                "已开启界面精简。需停止华为运动健康后重新打开生效。"
+            !enabled && keys.contains(HealthTrimConfig.ENABLED) ->
+                "已关闭界面精简。需停止华为运动健康后重新打开生效。"
+            else -> "已保存。需停止华为运动健康后重新打开生效。"
+        }
+        if (ui.healthTrimSaving) return
+        ++switchRevision
+        ui = ui.copy(
+            healthTrimSaving = true,
+            pendingToggles = ui.pendingToggles + keys.associateWith { enabled },
+            message = null,
+        )
+        scope.launch {
+            try {
+                val saved = suspendCancellableCoroutine { continuation ->
+                    ModuleScope.writeHealthTrimSwitches(keys, enabled) { ok ->
+                        if (continuation.isActive) continuation.resume(ok)
+                    }
+                }
+                ui = ui.copy(
+                    scope = ModuleScope.inspect(),
+                    message = if (saved) successMessage else "保存失败，请确认 LSPosed 远程配置可用。",
+                )
+            } finally {
+                ui = ui.copy(healthTrimSaving = false, pendingToggles = ui.pendingToggles - keys.toSet())
+            }
         }
     }
 

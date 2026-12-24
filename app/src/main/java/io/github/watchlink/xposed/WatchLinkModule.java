@@ -12,6 +12,7 @@ import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.setup.WatchLinkPrefs;
+import io.github.watchlink.trim.HealthTrimBridge;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -35,6 +36,7 @@ public final class WatchLinkModule extends XposedModule {
     private volatile AlarmObserverInstaller currentInstaller;
     private volatile HealthDaemonLiveBridge daemonLiveBridge;
     private volatile HealthPurificationBridge purificationBridge;
+    private volatile HealthTrimBridge healthTrimBridge;
     private volatile HealthSyncBridge healthSyncBridge;
     private volatile HealthSyncWatchIdentity healthSyncWatchIdentity;
     private volatile OHealthUiBridge oHealthUiBridge;
@@ -107,6 +109,11 @@ public final class WatchLinkModule extends XposedModule {
             HealthPurificationBridge purification = new HealthPurificationBridge(this, loader, processName, openRemotePreferences());
             purificationBridge = purification;
             purification.install(null);
+            if (isHealthMain) {
+                HealthTrimBridge trim = new HealthTrimBridge(this, openRemotePreferences());
+                healthTrimBridge = trim;
+                trim.install(null);
+            }
             if (isHealthMain || isHealthAuxiliary) return;
         }
         if (!isDaemon && !isMyDevicesCards && (profile == TargetProfile.CLOCK || profile == TargetProfile.CALENDAR
@@ -189,6 +196,9 @@ public final class WatchLinkModule extends XposedModule {
             if (hostContext == null) hostContext = purification.context;
             purification.close();
         }
+        HealthTrimBridge trim = healthTrimBridge;
+        healthTrimBridge = null;
+        if (trim != null) trim.close();
         ProbeLog.info("MODULE_HOT_RELOADING" + (activeProfile != null ? " source=" + activeProfile : ""));
         if (healthSyncBridge != null) { healthSyncBridge.close(); healthSyncBridge = null; }
         if (oHealthHrvBridge != null) { oHealthHrvBridge.close(); oHealthHrvBridge = null; }
@@ -301,6 +311,11 @@ public final class WatchLinkModule extends XposedModule {
             HealthPurificationBridge purification = new HealthPurificationBridge(this, savedLoader, processName, openRemotePreferences());
             purificationBridge = purification;
             purification.install(hostContext);
+            if (isHealthMain) {
+                HealthTrimBridge trim = new HealthTrimBridge(this, openRemotePreferences());
+                healthTrimBridge = trim;
+                trim.install(hostContext instanceof Application app ? app : null);
+            }
             if (isHealthMain || isHealthAuxiliary) return;
         }
         ProbeLog.info("MODULE_HOT_RELOADED source=" + (isDaemon ? "DAEMON" : profile) + " api=" + getApiVersion());
