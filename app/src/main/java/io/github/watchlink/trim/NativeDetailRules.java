@@ -155,6 +155,20 @@ final class NativeDetailRules {
         if (session != null) session.dispose();
     }
 
+    /** Module teardown (hot reload): drop every attached page and restore what it hid. */
+    static void shutdown() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            new android.os.Handler(Looper.getMainLooper()).post(NativeDetailRules::shutdown);
+            return;
+        }
+        for (Activity activity : new java.util.ArrayList<>(SESSIONS.keySet())) {
+            Session session = SESSIONS.remove(activity);
+            if (session != null) session.dispose();
+        }
+        SESSIONS.clear();
+        ACTIVE.clear();
+    }
+
     private static final class Session implements ViewTreeObserver.OnPreDrawListener,
             ViewTreeObserver.OnGlobalLayoutListener {
         private final View root;
@@ -199,7 +213,12 @@ final class NativeDetailRules {
 
         void dispose() {
             detach();
+            for (Map.Entry<View, HiddenView> entry : hidden.entrySet()) {
+                View view = entry.getKey();
+                if (view != null) entry.getValue().restore(view);
+            }
             hidden.clear();
+            targets.clear();
         }
 
         @Override public void onGlobalLayout() {

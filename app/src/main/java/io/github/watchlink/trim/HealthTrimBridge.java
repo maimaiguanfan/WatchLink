@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.setup.HealthTrimConfig;
@@ -27,7 +28,7 @@ public final class HealthTrimBridge implements AutoCloseable {
     private final XposedInterface module;
     private final SharedPreferences remote;
     private final TrimConfig trimConfig = new TrimConfig();
-    private final DetailSettings detailSettings = new DetailSettings();
+    private final DetailSettings detailSettings = new DetailSettings(trimConfig);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
     private final AtomicBoolean started = new AtomicBoolean();
@@ -73,6 +74,21 @@ public final class HealthTrimBridge implements AutoCloseable {
             TrimLog.failure("BOOTSTRAP", error);
         }
         if (existing != null) start(existing);
+        else scheduleApplicationFallback();
+    }
+
+    /** Some ROMs may skip the hooked Application.attach path; pick up the host Application late. */
+    private void scheduleApplicationFallback() {
+        main.postAtTime(() -> {
+            if (closed || started.get()) return;
+            try {
+                Class<?> activityThread = Class.forName("android.app.ActivityThread");
+                Object current = activityThread.getMethod("currentApplication").invoke(null);
+                if (current instanceof Application app) start(app);
+            } catch (Throwable error) {
+                TrimLog.failure("BOOTSTRAP_FALLBACK", error);
+            }
+        }, this, SystemClock.uptimeMillis() + 1_500L);
     }
 
     private void start(Application app) {
@@ -96,13 +112,12 @@ public final class HealthTrimBridge implements AutoCloseable {
             }
         }
         trimConfig.update(next);
-        detailSettings.update(next);
         TrimLog.mark(next.enabled() ? "CONFIG_ENABLED_" + next.uiEnabledCount() : "CONFIG_PAUSED");
         if (notifyHost && !closed) {
             // Settings changed while the host is alive: let open detail pages re-evaluate.
-            main.post(() -> {
+            main.postAtTime(() -> {
                 if (!closed) NativeDetailRules.settingsChanged();
-            });
+            }, this, SystemClock.uptimeMillis());
         }
     }
 
@@ -196,6 +211,7 @@ public final class HealthTrimBridge implements AutoCloseable {
             } catch (RuntimeException ignored) {
             }
         }
+        NativeDetailRules.shutdown();
         if (remote != null) {
             try {
                 remote.unregisterOnSharedPreferenceChangeListener(listener);

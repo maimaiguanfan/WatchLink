@@ -1,10 +1,8 @@
 package io.github.watchlink.trim;
 
-import io.github.watchlink.setup.HealthTrimConfig;
-
 /**
- * Indicator detail-page rules (sleep / heart / mood / oxygen / weight). Backed by WatchLink
- * RemotePreferences: a rule hides content only after the user enables the matching group.
+ * Indicator detail-page rules (sleep / heart / mood / oxygen / weight). Reads the shared
+ * {@link TrimConfig} snapshot so rules and layout switches always change atomically.
  */
 final class DetailSettings {
     enum Rule {
@@ -38,13 +36,13 @@ final class DetailSettings {
         }
     }
 
-    private volatile HealthTrimConfig config = HealthTrimConfig.DEFAULT;
+    private final TrimConfig config;
 
-    void update(HealthTrimConfig next) {
-        config = next == null ? HealthTrimConfig.DEFAULT : next;
+    DetailSettings(TrimConfig config) {
+        this.config = config;
     }
 
     boolean hides(Rule rule) {
-        return rule != null && config.hidesDetail(rule.name());
+        return rule != null && config.state().hidesDetail(rule.name());
     }
 }

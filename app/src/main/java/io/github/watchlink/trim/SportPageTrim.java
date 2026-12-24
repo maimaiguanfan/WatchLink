@@ -763,6 +763,8 @@ final class SportPageTrim {
                 return config.sportItem("264/fixed/hide.sport.banner", null, true);
             case PAGE_WALK:
                 return config.sportItem("257/fixed/hide.sport.banner", null, true);
+            case PAGE_CYCLING:
+                return config.sportItem("259/fixed/hide.sport.banner", null, true);
             case PAGE_RECOMMEND:
                 return config.sportItem("500001/fixed/hide.sport.banner", "hide.sport.banner", false);
             case PAGE_FITNESS:

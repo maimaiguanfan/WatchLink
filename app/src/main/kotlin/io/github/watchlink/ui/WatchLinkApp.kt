@@ -3189,7 +3189,7 @@ private fun LazyListScope.healthTrimPage(
                 SwitchRow(
                     title = title,
                     summary = summary,
-                    checked = config.group(key),
+                    checked = config.enabled() && config.group(key),
                     enabled = canSave && config.enabled(),
                     onCheckedChange = { onSwitches(listOf(key), it) },
                 )
