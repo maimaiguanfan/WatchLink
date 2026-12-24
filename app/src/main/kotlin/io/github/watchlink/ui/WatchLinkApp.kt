@@ -3174,8 +3174,8 @@ private fun LazyListScope.healthTrimPage(
     }
 
     val groups = listOf(
-        Triple(HealthTrimConfig.HOME, "首页推荐与三环推广", "隐藏今日推荐、健康洞察、健康头条、提示卡、穿插推广卡与三环区的推广按钮、挑战卡"),
-        Triple(HealthTrimConfig.SPORT, "运动页推广与推荐", "隐藏跑步、健走、骑行等运动页的挑战横幅与热门计划，以及运动推荐页的最新上线、好课与教练区块"),
+        Triple(HealthTrimConfig.HOME, "首页推荐与三环推广", "隐藏今日推荐、健康洞察、健康头条、提示卡、穿插推广卡与三环区的推广按钮、挑战卡与动一动入口"),
+        Triple(HealthTrimConfig.SPORT, "运动页推广与推荐", "隐藏跑步、健走、骑行等运动页的挑战横幅与热门计划，以及运动推荐页的最新上线、今日动一动、更多好课与教练区块"),
         Triple(HealthTrimConfig.DEVICE, "设备页商城与推广", "隐藏内置商城标签、顶部切换栏、活动横幅与推荐设备"),
         Triple(HealthTrimConfig.MINE, "我的页会员与营销", "隐藏会员横幅与中部活动横幅"),
         Triple(HealthTrimConfig.BADGES, "红点与角标", "隐藏底栏与「我的」页红点角标"),

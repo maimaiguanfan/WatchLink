@@ -48,6 +48,8 @@ final class HomeCardFilter {
     private final TrimConfig config;
     private final DetailSettings detailSettings;
     private final long hostVersion;
+    /** Tag key marking children whose visibility this module changed, storing the previous value. */
+    private static final int TAG_RING_CHILD = 0x7F0A9909;
     private int ringButtonsId;
     private int customCardRootId;
     private int modifyCardsBtnId;
@@ -183,12 +185,18 @@ final class HomeCardFilter {
         if (!(area instanceof ViewGroup)) return;
         ViewGroup group = (ViewGroup) area;
         boolean hide = config.isEnabled() && detailSettings.hides(DetailSettings.Rule.HOME_RING_BUTTONS);
-        int targetVis = hide ? View.GONE : View.VISIBLE;
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
-            if (child.getVisibility() != targetVis) {
-                child.setVisibility(targetVis);
-                if (hide) TrimLog.mark("TRIM_RULE_APPLIED_HOME_RING_BUTTONS");
+            if (hide) {
+                if (child.getVisibility() != View.GONE) {
+                    child.setTag(TAG_RING_CHILD, child.getVisibility());
+                    child.setVisibility(View.GONE);
+                    TrimLog.mark("TRIM_RULE_APPLIED_HOME_RING_BUTTONS");
+                }
+            } else if (child.getTag(TAG_RING_CHILD) instanceof Integer) {
+                // Restore only views this module hid; never force-visibility on a pristine host.
+                child.setVisibility((Integer) child.getTag(TAG_RING_CHILD));
+                child.setTag(TAG_RING_CHILD, null);
             }
         }
         if (hide && group.getTag(0x7F0A9908) == null) {
