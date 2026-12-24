@@ -3114,11 +3114,11 @@ private fun LazyListScope.healthTrimPage(
     val config = state.healthTrim
     val canSave = state.scope?.remotePrefsSupported() == true && !state.healthTrimSaving
     val healthVersion = state.checks?.healthVersion
-    val versionMismatch = healthVersion != null && healthVersion != HealthPurificationConfig.VERIFIED_HEALTH_VERSION
+    val versionMismatch = healthVersion != null && healthVersion != HealthTrimConfig.VERIFIED_HEALTH_VERSION
     val enabledGroups = config.uiEnabledCount()
     val allEnabled = config.enabled() && config.allGroupsEnabled()
     val anyEnabled = config.anyGroupEnabled()
-    val purgeAll = HealthTrimConfig.SWITCH_KEYS
+    val allKeys = HealthTrimConfig.SWITCH_KEYS
 
     item("health-trim-overview") {
         Card(Modifier.fillMaxWidth()) {
@@ -3137,17 +3137,17 @@ private fun LazyListScope.healthTrimPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!allEnabled) {
-                    TextButton("全部开启", { onSwitches(purgeAll, true) }, enabled = canSave)
+                    TextButton("全部开启", { onSwitches(allKeys, true) }, enabled = canSave)
                 }
                 if (config.enabled() || anyEnabled) {
-                    TextButton("全部关闭", { onSwitches(purgeAll, false) }, enabled = canSave)
+                    TextButton("全部关闭", { onSwitches(allKeys, false) }, enabled = canSave)
                 }
             }
             if (versionMismatch) {
                 HorizontalDivider()
                 BasicComponent(
                     title = "版本提示",
-                    summary = "当前运动健康 $healthVersion 与精简规则实测基线 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION} 不同，将按跨版本规则兼容",
+                    summary = "当前运动健康 $healthVersion 与精简规则实测基线 ${HealthTrimConfig.VERIFIED_HEALTH_VERSION} 不同，将按跨版本规则兼容",
                 )
             }
             if (!canSave && !state.healthTrimSaving) {

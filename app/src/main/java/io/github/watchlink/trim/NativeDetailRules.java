@@ -3,7 +3,6 @@ package io.github.watchlink.trim;
 import android.app.Activity;
 import android.content.res.Resources;
 import android.os.Looper;
-import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -44,7 +43,7 @@ final class NativeDetailRules {
                         return result;
                     });
         } catch (ReflectiveOperationException e) {
-            Log.w(HealthTrimModule.TAG, "Row attach hook unavailable", e);
+            TrimLog.failure("TRIM_HOOK_FAILED_DETAIL_ROW_ATTACH", e);
         }
         // Some card headers are bound to an existing TextView without changing its size.
         try {
@@ -74,7 +73,7 @@ final class NativeDetailRules {
                         return result;
                     });
         } catch (ReflectiveOperationException e) {
-            Log.w(HealthTrimModule.TAG, "Card title hook unavailable", e);
+            TrimLog.failure("TRIM_HOOK_FAILED_DETAIL_CARD_TITLE", e);
         }
     }
 
@@ -392,7 +391,6 @@ final class NativeDetailRules {
             targets.add(target);
             if (reported.add(rule)) {
                 TrimLog.mark("TRIM_RULE_APPLIED_" + rule.name());
-                TrimLog.logAndRecord("Applied " + rule.name());
             }
         }
     }

@@ -312,31 +312,7 @@ public final class ModuleScope {
             if (!HealthPurificationConfig.SWITCH_KEYS.contains(key))
                 throw new IllegalArgumentException("Unknown purification switch");
         }
-        worker.execute(() -> {
-            listen();
-            boolean written = false;
-            XposedService service = framework;
-            if (service != null && supportsRemote(service)) {
-                try {
-                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
-                    SharedPreferences.Editor editor = prefs.edit();
-                    for (String key : copy) editor.putBoolean(key, enabled);
-                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
-                    if (written) {
-                        remotePrefsSupported = true;
-                        Map<String, Object> changes = new HashMap<>();
-                        for (String key : copy) changes.put(key, enabled);
-                        remoteSettings = remoteSettings.withValues(changes);
-                        ProbeLog.info("REMOTE_PREFS_SAVED");
-                        publish();
-                    }
-                } catch (RuntimeException error) {
-                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
-                }
-            }
-            boolean ok = written;
-            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
-        });
+        writeBooleanSwitches(copy, enabled, callback);
     }
 
     public static void writeHealthTrimSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
@@ -346,6 +322,10 @@ public final class ModuleScope {
             if (!HealthTrimConfig.SWITCH_KEYS.contains(key))
                 throw new IllegalArgumentException("Unknown health trim switch");
         }
+        writeBooleanSwitches(copy, enabled, callback);
+    }
+
+    private static void writeBooleanSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
         worker.execute(() -> {
             listen();
             boolean written = false;
@@ -354,12 +334,12 @@ public final class ModuleScope {
                 try {
                     SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
                     SharedPreferences.Editor editor = prefs.edit();
-                    for (String key : copy) editor.putBoolean(key, enabled);
+                    for (String key : keys) editor.putBoolean(key, enabled);
                     written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
                     if (written) {
                         remotePrefsSupported = true;
                         Map<String, Object> changes = new HashMap<>();
-                        for (String key : copy) changes.put(key, enabled);
+                        for (String key : keys) changes.put(key, enabled);
                         remoteSettings = remoteSettings.withValues(changes);
                         ProbeLog.info("REMOTE_PREFS_SAVED");
                         publish();

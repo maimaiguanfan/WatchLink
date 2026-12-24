@@ -10,6 +10,10 @@ import java.util.Set;
  * Defaults never opt in: nothing is hidden until the master switch and at least one group are on.
  */
 public final class HealthTrimConfig {
+    /** Huawei Health version the ported trim rules were verified against. */
+    public static final String VERIFIED_HEALTH_VERSION = "17.0.10.330";
+    public static final long VERIFIED_HEALTH_VERSION_CODE = 1700010330L;
+
     public static final String ENABLED = "health_trim_enabled";
     public static final String HOME = "health_trim_home";
     public static final String SPORT = "health_trim_sport";

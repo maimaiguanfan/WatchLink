@@ -3,7 +3,6 @@ package io.github.watchlink.trim;
 import android.content.Context;
 import android.content.res.Resources;
 import android.os.Bundle;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -137,7 +136,7 @@ final class SportPageTrim {
         hookSportEntrance(framework, loader);
         hookKnitSubPages(framework, loader);
         config.addListener(rvCutoffPos::clear);
-        Log.i(HealthTrimModule.TAG, "Native SportPageTrim ready (event-driven, cross-version)");
+        TrimLog.mark("SPORT_PAGE_READY");
     }
 
     private void preloadHotIds() {
@@ -344,7 +343,6 @@ final class SportPageTrim {
                     });
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_SPORT_ENTRANCE", e);
-            Log.w(HealthTrimModule.TAG, "SportEntranceFragment hooks unavailable", e);
         }
     }
 
@@ -389,7 +387,6 @@ final class SportPageTrim {
                     });
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_SPORT_PAGE", e);
-            Log.w(HealthTrimModule.TAG, "KnitFragment hook unavailable", e);
         }
     }
 
@@ -405,7 +402,7 @@ final class SportPageTrim {
             if (id != null) {
                 recordTabBean(bean, id);
                 if (logBuf != null) {
-                    logBuf.append(id).append('=').append(title).append(", ");
+                    logBuf.append(id).append(", ");
                 }
                 int normId = normalizePageId(id, title);
                 if (!config.isSportTabHidden(id) && !config.isSportTabHidden(normId)) {

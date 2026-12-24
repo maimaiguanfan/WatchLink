@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.os.Bundle;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -92,10 +91,8 @@ final class DevicePageTrim {
         hookDelegates(framework, loader);
         hookVMallSuppression(framework, loader);
         hookLegacyDeviceFragments(framework, loader);
-        if (!"LSPatchBridge".equals(framework.getFrameworkName())) {
-            hookHmsStatusBarGuard(framework, loader);
-        }
-        Log.i(HealthTrimModule.TAG, "Native DevicePageTrim ready (cross-version)");
+        hookHmsStatusBarGuard(framework, loader);
+        TrimLog.mark("DEVICE_PAGE_READY");
     }
 
     private void hookNewDeviceParent(XposedInterface framework, ClassLoader loader) {
@@ -128,7 +125,6 @@ final class DevicePageTrim {
             }
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_DEVICE_PAGE", e);
-            Log.w(HealthTrimModule.TAG, "NewDeviceFragment hook unavailable", e);
         }
     }
 
@@ -174,7 +170,6 @@ final class DevicePageTrim {
                     });
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_DEVICE_ARK", e);
-            Log.w(HealthTrimModule.TAG, "ArkuiDeviceFragment hook unavailable", e);
         }
     }
 
@@ -201,7 +196,7 @@ final class DevicePageTrim {
                         return res;
                     });
         } catch (ReflectiveOperationException e) {
-            Log.w(HealthTrimModule.TAG, "BaseViewDelegate hook unavailable", e);
+            TrimLog.failure("TRIM_HOOK_FAILED_DEVICE_BASE_DELEGATE", e);
         }
     }
 
@@ -257,7 +252,6 @@ final class DevicePageTrim {
             }
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_DEVICE_MALL", e);
-            Log.w(HealthTrimModule.TAG, "VMallFragment hook unavailable", e);
         }
     }
 

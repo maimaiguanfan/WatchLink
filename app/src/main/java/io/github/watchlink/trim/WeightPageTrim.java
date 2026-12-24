@@ -1,6 +1,5 @@
 package io.github.watchlink.trim;
 
-import android.util.Log;
 import android.webkit.WebView;
 
 import java.lang.reflect.Method;
@@ -42,7 +41,7 @@ final class WeightPageTrim {
                             if (web != null) {
                                 web.evaluateJavascript(SCRIPT, result -> {
                                     if ("\"installed\"".equals(result)) {
-                                        Log.i(HealthTrimModule.TAG, "Applied WEIGHT_TAIL");
+                                        TrimLog.mark("RULE_APPLIED_WEIGHT_TAIL");
                                     }
                                 });
                             }
@@ -50,7 +49,7 @@ final class WeightPageTrim {
                         return chain.proceed();
                     });
         } catch (ReflectiveOperationException e) {
-            Log.w(HealthTrimModule.TAG, "Weight page hook unavailable", e);
+            TrimLog.failure("TRIM_HOOK_FAILED_WEIGHT_PAGE", e);
         }
     }
 

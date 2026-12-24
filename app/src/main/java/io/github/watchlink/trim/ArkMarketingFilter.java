@@ -1,13 +1,10 @@
 package io.github.watchlink.trim;
 
-import android.util.Log;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.lang.reflect.Method;
-import java.util.EnumSet;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -17,8 +14,6 @@ final class ArkMarketingFilter {
     private static final String ENGINE = "com.huawei.hwarkuix.";
     private static final String HEART_POSITION = "4005";
     private static final String MOOD_POSITION = "4007";
-    private static final EnumSet<DetailSettings.Rule> HEART_RULES = EnumSet.of(
-            HEART_GUIDE, HEART_BREATH, HEART_GUARD, HEART_RESEARCH, HEART_OTHER);
 
     private final DetailSettings settings;
 
@@ -39,18 +34,21 @@ final class ArkMarketingFilter {
                              String name, Class<?>... parameters) {
         try {
             Method method = Class.forName(owner, false, loader).getDeclaredMethod(name, parameters);
-            framework.hook(method).setId("healthdetails:" + owner + ":" + name)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
-                        Object payload = chain.getArg(1);
-                        Object filtered = filterPayload(payload);
-                        if (payload == filtered) return chain.proceed();
-                        Object[] args = chain.getArgs().toArray();
-                        args[1] = filtered;
-                        return chain.proceed(args);
-                    });
+            XposedInterface.HookBuilder builder = framework.hook(method)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE);
+            if (framework.getApiVersion() >= XposedInterface.API_102) {
+                builder.setId("healthdetails:" + owner + ":" + name);
+            }
+            builder.intercept(chain -> {
+                Object payload = chain.getArg(1);
+                Object filtered = filterPayload(payload);
+                if (payload == filtered) return chain.proceed();
+                Object[] args = chain.getArgs().toArray();
+                args[1] = filtered;
+                return chain.proceed(args);
+            });
         } catch (ReflectiveOperationException error) {
-            Log.w(HealthTrimModule.TAG, "Ark marketing bridge unavailable: " + name);
+            TrimLog.failure("ARK_HOOK_" + name, error);
         }
     }
 
@@ -98,9 +96,6 @@ final class ArkMarketingFilter {
         JSONArray cards = position == null ? null : position.optJSONArray("resources");
         if (cards == null || cards.length() == 0) return false;
         boolean mood = MOOD_POSITION.equals(id);
-        boolean hideAll = mood
-                ? (settings.hides(MOOD_TAIL) && settings.hides(MOOD_RESEARCH))
-                : HEART_RULES.stream().allMatch(settings::hides);
         JSONArray kept = new JSONArray();
         for (int i = 0; i < cards.length(); i++) {
             Object card = cards.opt(i);
@@ -110,17 +105,11 @@ final class ArkMarketingFilter {
             }
             JSONObject cardObj = (JSONObject) card;
             DetailSettings.Rule rule = mood ? moodRule(cardObj) : heartRule(cardObj);
-            if (mood) {
-                Log.i(HealthTrimModule.TAG, "Mood 4007 card[" + i + "] name="
-                        + cardObj.optString("resourceName") + " rule=" + rule.name()
-                        + " hide=" + settings.hides(rule));
-            }
-            if (!hideAll && !settings.hides(rule)) kept.put(card);
+            if (!settings.hides(rule)) kept.put(cardObj);
         }
         if (kept.length() == cards.length()) return false;
         position.put("resources", kept);
-        Log.i(HealthTrimModule.TAG, "Filtered Ark marketing position " + id
-                + " (" + (cards.length() - kept.length()) + " cards)");
+        TrimLog.mark("ARK_FILTERED_" + id + "_" + (cards.length() - kept.length()));
         return true;
     }
 

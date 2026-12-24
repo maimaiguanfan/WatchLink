@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.os.Bundle;
-import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -157,7 +156,7 @@ final class MinePageTrim {
         hookRows(framework, loader);
         hookMarketing(framework, loader);
         hookBadgesAndAdapterFallback(framework, loader);
-        Log.i(HealthTrimModule.TAG, "Native MinePageTrim ready (dataRowsHooked=" + dataRowsHooked + ")");
+        TrimLog.mark("MINE_PAGE_READY rows=" + dataRowsHooked);
     }
 
     private void hookHeader(XposedInterface framework, ClassLoader loader) {
@@ -185,7 +184,6 @@ final class MinePageTrim {
                     });
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_MINE_PAGE", e);
-            Log.w(HealthTrimModule.TAG, "PersonalCenterFragment hook unavailable", e);
         }
     }
 
@@ -221,7 +219,6 @@ final class MinePageTrim {
             }
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_MINE_GRID", e);
-            Log.w(HealthTrimModule.TAG, "PersonalGridAdapter hook unavailable", e);
         }
     }
 

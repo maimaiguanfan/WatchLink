@@ -61,6 +61,21 @@ public class HealthTrimConfigTest {
         assertFalse(config.hidesDetail("TEMP_RESEARCH"));
     }
 
+    @Test public void masterSwitchAloneHidesNothing() {
+        HealthTrimConfig config = HealthTrimConfig.read(values(HealthTrimConfig.ENABLED));
+        assertTrue(config.enabled());
+        assertEquals(0, config.uiEnabledCount());
+        assertFalse(config.anyGroupEnabled());
+        assertEquals(0, config.activeRuleCount());
+        assertFalse(config.hidesDetail("SLEEP_RECOMMENDED"));
+        assertFalse(config.hidesDetail("WEIGHT_TAIL"));
+    }
+
+    @Test public void verifiedBaselineMatchesRuleVersionCode() {
+        assertEquals("17.0.10.330", HealthTrimConfig.VERIFIED_HEALTH_VERSION);
+        assertEquals(1700010330L, HealthTrimConfig.VERIFIED_HEALTH_VERSION_CODE);
+    }
+
     @Test public void switchKeysAreValidatedAndReadable() {
         for (String key : HealthTrimConfig.SWITCH_KEYS) assertTrue(HealthTrimConfig.isKey(key));
         assertFalse(HealthTrimConfig.isKey("unrelated"));

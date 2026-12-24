@@ -2,7 +2,6 @@ package io.github.watchlink.trim;
 
 import android.content.Context;
 import android.os.Bundle;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -70,10 +69,9 @@ final class HomeCardFilter {
             Class<?> adapter = Class.forName(HOME + "adapter.HomeCardAdapter", false, loader);
             hookAdapterConstructorsAndRefresh(framework, adapter);
             hookAdapterBindForRingButtons(framework, adapter, loader);
-            Log.i(HealthTrimModule.TAG, "Home card input filters ready");
+            TrimLog.mark("HOME_CARDS_READY");
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_HOME_CARDS", e);
-            Log.w(HealthTrimModule.TAG, "Home card input unavailable", e);
         }
         installHomeFragmentRingGuard(framework, loader);
         installEditCards(framework, loader);
@@ -282,10 +280,9 @@ final class HomeCardFilter {
                         return result;
                     });
             hookBottomBadgeMethod(framework, nav);
-            Log.i(HealthTrimModule.TAG, "Bottom tabs filter ready");
+            TrimLog.mark("BOTTOM_TABS_READY");
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_BOTTOM_TABS", e);
-            Log.w(HealthTrimModule.TAG, "Bottom tabs hook unavailable", e);
         }
         try {
             Class<?> titleBar = Class.forName(
@@ -303,7 +300,6 @@ final class HomeCardFilter {
                     });
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_HOME_SEARCH", e);
-            Log.w(HealthTrimModule.TAG, "Search softkey hook unavailable", e);
         }
     }
 
@@ -450,7 +446,7 @@ final class HomeCardFilter {
                         .intercept(chain -> config.layout("hide.health.promotion") ? false : chain.proceed());
             }
         } catch (ReflectiveOperationException e) {
-            Log.w(HealthTrimModule.TAG, "Daily Moment card gate unavailable", e);
+            TrimLog.failure("TRIM_HOOK_FAILED_HOME_DAILY_MOMENT", e);
         }
     }
 

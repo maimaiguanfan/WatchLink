@@ -33,6 +33,8 @@ public final class HealthTrimBridge implements AutoCloseable {
     private final AtomicBoolean started = new AtomicBoolean();
     private final SharedPreferences.OnSharedPreferenceChangeListener listener;
     private volatile boolean closed;
+    private volatile Application application;
+    private volatile Application.ActivityLifecycleCallbacks callbacks;
 
     public HealthTrimBridge(XposedInterface module, SharedPreferences remote) {
         this.module = module;
@@ -47,7 +49,7 @@ public final class HealthTrimBridge implements AutoCloseable {
     /**
      * @param existing already-created Application during a hot reload, or {@code null} on cold start
      */
-    public void install(Application existing) {
+    public synchronized void install(Application existing) {
         if (closed) return;
         try {
             if (remote != null) remote.registerOnSharedPreferenceChangeListener(listener);
@@ -118,12 +120,12 @@ public final class HealthTrimBridge implements AutoCloseable {
         if (safeInstall("ArkMarketingFilter", () -> new ArkMarketingFilter(detailSettings).install(module, loader))) ready++;
         if (safeInstall("WeightPageTrim", () -> WeightPageTrim.install(module, loader, detailSettings))) ready++;
         ProbeLog.info("HEALTH_TRIM_READY modules=" + ready + "/7 config=" + trimConfig.countActiveTrimRules());
-        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+        Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityStarted(Activity activity) {
                 try {
                     NativeDetailRules.Page page = NativeDetailRules.pageFor(activity.getClass().getName());
-                    if (page != null) NativeDetailRules.attach(activity, page, detailSettings);
+                    if (page != null && !closed) NativeDetailRules.attach(activity, page, detailSettings);
                 } catch (Throwable ignored) {
                 }
             }
@@ -148,7 +150,13 @@ public final class HealthTrimBridge implements AutoCloseable {
             @Override public void onActivityResumed(Activity activity) {}
             @Override public void onActivityPaused(Activity activity) {}
             @Override public void onActivitySaveInstanceState(Activity activity, android.os.Bundle state) {}
-        });
+        };
+        synchronized (this) {
+            if (closed) return;
+            application = app;
+            callbacks = lifecycle;
+            app.registerActivityLifecycleCallbacks(lifecycle);
+        }
     }
 
     private static long hostVersion(Application app) {
@@ -175,9 +183,19 @@ public final class HealthTrimBridge implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         if (closed) return;
         closed = true;
+        Application app = application;
+        Application.ActivityLifecycleCallbacks lifecycle = callbacks;
+        application = null;
+        callbacks = null;
+        if (app != null && lifecycle != null) {
+            try {
+                app.unregisterActivityLifecycleCallbacks(lifecycle);
+            } catch (RuntimeException ignored) {
+            }
+        }
         if (remote != null) {
             try {
                 remote.unregisterOnSharedPreferenceChangeListener(listener);
