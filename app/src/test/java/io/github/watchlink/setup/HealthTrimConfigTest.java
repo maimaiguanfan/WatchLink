@@ -76,6 +76,23 @@ public class HealthTrimConfigTest {
         assertEquals(1700010330L, HealthTrimConfig.VERIFIED_HEALTH_VERSION_CODE);
     }
 
+    @Test public void ignoresNonBooleanValuesAndNullMaps() {
+        HealthTrimConfig nulls = HealthTrimConfig.read(null);
+        assertFalse(nulls.enabled());
+        assertEquals(0, nulls.activeRuleCount());
+
+        Map<String, Object> mixed = new HashMap<>();
+        mixed.put(HealthTrimConfig.ENABLED, true);
+        mixed.put(HealthTrimConfig.HOME, "true");
+        mixed.put(HealthTrimConfig.SPORT, 1);
+        mixed.put("watchlink_updated_at", 1720000000000L);
+        HealthTrimConfig config = HealthTrimConfig.read(mixed);
+        assertTrue(config.enabled());
+        assertFalse(config.group(HealthTrimConfig.HOME));
+        assertFalse(config.group(HealthTrimConfig.SPORT));
+        assertEquals(0, config.activeRuleCount());
+    }
+
     @Test public void switchKeysAreValidatedAndReadable() {
         for (String key : HealthTrimConfig.SWITCH_KEYS) assertTrue(HealthTrimConfig.isKey(key));
         assertFalse(HealthTrimConfig.isKey("unrelated"));

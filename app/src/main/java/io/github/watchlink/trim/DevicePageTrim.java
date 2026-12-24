@@ -302,7 +302,7 @@ final class DevicePageTrim {
             for (Method m : pickerUtil.getDeclaredMethods()) {
                 if ("setStatusBarColor".equals(m.getName())) {
                     framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(chain -> null);
+                            .intercept(chain -> isStoreHidden() ? null : chain.proceed());
                 }
             }
         } catch (ReflectiveOperationException ignored) {
@@ -313,7 +313,8 @@ final class DevicePageTrim {
             framework.hook(setStatus).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         Object win = chain.getThisObject();
-                        if (win instanceof android.view.Window && isSilentAuthWindow((android.view.Window) win)) {
+                        if (win instanceof android.view.Window && isStoreHidden()
+                                && isSilentAuthWindow((android.view.Window) win)) {
                             Object[] args = chain.getArgs().toArray();
                             args[0] = android.graphics.Color.TRANSPARENT;
                             return chain.proceed(args);
@@ -324,7 +325,8 @@ final class DevicePageTrim {
             framework.hook(setNav).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         Object win = chain.getThisObject();
-                        if (win instanceof android.view.Window && isSilentAuthWindow((android.view.Window) win)) {
+                        if (win instanceof android.view.Window && isStoreHidden()
+                                && isSilentAuthWindow((android.view.Window) win)) {
                             Object[] args = chain.getArgs().toArray();
                             args[0] = android.graphics.Color.TRANSPARENT;
                             return chain.proceed(args);
@@ -470,6 +472,10 @@ final class DevicePageTrim {
 
     private void ensureOpaqueBackground(View view) {
         if (view == null || view.getBackground() != null) return;
+        boolean deviceTrimActive = isStoreHidden()
+                || config.layout("hide.device.marketing")
+                || config.layout("hide.device.recommended");
+        if (!deviceTrimActive) return;
         int night = config.app().getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK;
         int bgColor = night == Configuration.UI_MODE_NIGHT_YES ? 0xFF000000 : 0xFFF1F3F5;

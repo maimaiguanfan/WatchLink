@@ -49,7 +49,7 @@ final class HomeCardFilter {
     private final DetailSettings detailSettings;
     private final long hostVersion;
     /** Tag key marking children whose visibility this module changed, storing the previous value. */
-    private static final int TAG_RING_CHILD = 0x7F0A9909;
+    private static final int TAG_RING_CHILD = 0x7F0A990C;
     private int ringButtonsId;
     private int customCardRootId;
     private int modifyCardsBtnId;
@@ -205,7 +205,10 @@ final class HomeCardFilter {
                 @Override
                 public void onChildViewAdded(View parent, View child) {
                     if (config.isEnabled() && detailSettings.hides(DetailSettings.Rule.HOME_RING_BUTTONS)) {
-                        child.setVisibility(View.GONE);
+                        if (child.getVisibility() != View.GONE) {
+                            child.setTag(TAG_RING_CHILD, child.getVisibility());
+                            child.setVisibility(View.GONE);
+                        }
                     }
                 }
                 @Override

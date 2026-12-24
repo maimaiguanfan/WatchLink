@@ -122,6 +122,7 @@ public final class HealthTrimBridge implements AutoCloseable {
     }
 
     private void installModules(Application app) {
+        if (closed) return;
         ClassLoader loader = app.getClassLoader();
         trimConfig.attach(app);
         long hostVersion = hostVersion(app);
@@ -186,7 +187,8 @@ public final class HealthTrimBridge implements AutoCloseable {
         return -1L;
     }
 
-    private static boolean safeInstall(String name, Runnable installer) {
+    private boolean safeInstall(String name, Runnable installer) {
+        if (closed) return false;
         try {
             installer.run();
             ProbeLog.info("HEALTH_TRIM_MODULE_READY " + name);
