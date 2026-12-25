@@ -295,7 +295,7 @@ final class HostSettings {
         }
     }
 
-    /** Three-state per-source gate: remote entry wins, otherwise host-local, otherwise unset. */
+    /** Three-state per-source gate: remote entry wins, then host-local, then the sync-scope default. */
     SourceGate liveSourceGate(String gateKey) {
         if (gateKey == null || gateKey.isEmpty()) return SourceGate.UNSET;
         if (remote != null) {
@@ -304,10 +304,26 @@ final class HostSettings {
             } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
         }
         try {
-            return SourceGate.parse(local.getString(gateKey, ""));
-        } catch (RuntimeException ignored) {
-            return SourceGate.UNSET;
+            if (local.contains(gateKey)) return SourceGate.parse(local.getString(gateKey, ""));
+        } catch (RuntimeException ignored) { /* Fall through to the scope default. */ }
+        return defaultLiveSourceGate();
+    }
+
+    /**
+     * Default for sources without their own entry. Written only by the UI's sync-range choice:
+     * "off" means only explicitly enabled sources sync; absent keeps the historical unset state.
+     */
+    private SourceGate defaultLiveSourceGate() {
+        String key = WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY;
+        if (remote != null) {
+            try {
+                if (remote.contains(key)) return SourceGate.parse(remote.getString(key, ""));
+            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
         }
+        try {
+            if (local.contains(key)) return SourceGate.parse(local.getString(key, ""));
+        } catch (RuntimeException ignored) { /* Treat an unreadable default as unset. */ }
+        return SourceGate.UNSET;
     }
 
     void onLiveSourceGateChanged(Consumer<String> callback) {

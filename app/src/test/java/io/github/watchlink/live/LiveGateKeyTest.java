@@ -1,5 +1,6 @@
 package io.github.watchlink.live;
 
+import io.github.watchlink.setup.WatchLinkPrefs;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -56,5 +57,18 @@ public class LiveGateKeyTest {
         assertEquals("live_gate.v1.key.ums:push:cid:42:abcd",
                 LiveGateKey.prefKeyOf(card("com.oplus.pantanal.ums", "ums:push:cid:42:abcd")));
         assertNull(LiveGateKey.prefKeyOf(card("com.oplus.pantanal.ums", " ")));
+    }
+
+    @Test public void prefKeyRoundTripsBackToTheSameGateKey() {
+        for (String gateKey : new String[]{"pkg:com.jingdong.app.mall", "key:ums:push:type:426:ab12"}) {
+            assertEquals(gateKey, LiveGateKey.fromPrefKey(LiveGateKey.prefKey(gateKey)));
+        }
+        assertEquals("pkg:com.taobao.taobao", LiveGateKey.fromPrefKey("live_gate.v1.pkg.com.taobao.taobao"));
+        assertEquals("key:ums:1:default", LiveGateKey.fromPrefKey("live_gate.v1.key.ums:1:default"));
+        assertNull(LiveGateKey.fromPrefKey(null));
+        assertNull(LiveGateKey.fromPrefKey(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY));
+        assertNull(LiveGateKey.fromPrefKey("live_gate.v1.pkg."));
+        assertNull(LiveGateKey.fromPrefKey("live_gate.v1.key."));
+        assertNull(LiveGateKey.fromPrefKey("live_catalog_snapshot_v1"));
     }
 }

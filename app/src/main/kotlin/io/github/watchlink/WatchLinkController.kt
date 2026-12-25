@@ -14,6 +14,8 @@ import androidx.core.net.toUri
 import io.github.watchlink.alarm.probe.SenderVerifier
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.diagnostics.DiagnosticShare
+import io.github.watchlink.live.LiveGateKey
+import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
 import io.github.watchlink.setup.HealthTrimConfig
@@ -24,6 +26,7 @@ import io.github.watchlink.ui.AppUpdateUiState
 import io.github.watchlink.ui.AppearanceMode
 import io.github.watchlink.ui.InterfaceStyle
 import io.github.watchlink.ui.HomeChecks
+import io.github.watchlink.ui.LiveSourceScope
 import io.github.watchlink.ui.WatchLinkUiState
 import io.github.watchlink.ui.WifiBulkSession
 import io.github.watchlink.update.AppUpdater
@@ -453,6 +456,83 @@ internal object WatchLinkController {
             ui = ui.copy(checks = checks, scope = ModuleScope.inspect(), readError = checks == null)
         } else {
             ui = ui.copy(checks = checks, readError = checks == null)
+        }
+        syncLiveSources()
+    }
+
+    /** Mirrors the shared catalog snapshot and per-source gates from the confirmed scope settings. */
+    private fun syncLiveSources() {
+        val settings = ui.scope?.settings() ?: return
+        val gates = LinkedHashMap<String, SourceGate>()
+        var defaultGate = SourceGate.UNSET
+        for ((key, value) in settings.strings(WatchLinkPrefs.LIVE_GATE_PREFIX)) {
+            if (key == WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY) {
+                defaultGate = SourceGate.parse(value)
+                continue
+            }
+            val gateKey = LiveGateKey.fromPrefKey(key) ?: continue
+            val gate = SourceGate.parse(value)
+            if (gate != SourceGate.UNSET) gates[gateKey] = gate
+        }
+        val current = ui.liveSources
+        ui = ui.copy(liveSources = current.copy(
+            snapshotJson = settings.string(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT),
+            gates = gates,
+            defaultGate = defaultGate,
+            loaded = true,
+        ))
+    }
+
+    /** Persists one per-source gate switch; optimistic while writing, rolled back on failure. */
+    fun setLiveSourceGate(gateKey: String, enable: Boolean) {
+        val prefKey = LiveGateKey.prefKey(gateKey) ?: return
+        if (ui.liveSources.pending.containsKey(gateKey) || ui.liveSources.savingScope) return
+        val gate = if (enable) SourceGate.ON else SourceGate.OFF
+        ui = ui.copy(
+            liveSources = ui.liveSources.copy(pending = ui.liveSources.pending + (gateKey to enable)),
+            message = null,
+        )
+        scope.launch {
+            val ok = suspendCancellableCoroutine { continuation ->
+                ModuleScope.writeLiveGate(prefKey, gate.encode()) { written ->
+                    if (continuation.isActive) continuation.resume(written)
+                }
+            }
+            val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
+            val current = ui.liveSources
+            ui = ui.copy(
+                scope = scopeNow,
+                liveSources = current.copy(
+                    pending = current.pending - gateKey,
+                    gates = if (ok) current.gates + (gateKey to gate) else current.gates,
+                ),
+                message = if (ok) null else "未能保存来源开关。请确认 LSPosed 远程配置可用后再试。",
+            )
+        }
+    }
+
+    /** Persists the sync-range choice: ALL clears the scope default, SELECTED sets it to "off". */
+    fun setLiveSourceScope(target: LiveSourceScope) {
+        if (ui.liveSources.savingScope || ui.liveSources.scope == target) return
+        val wantSelected = target == LiveSourceScope.SELECTED
+        ui = ui.copy(liveSources = ui.liveSources.copy(savingScope = true), message = null)
+        val value = if (wantSelected) SourceGate.VALUE_OFF else null
+        scope.launch {
+            val ok = suspendCancellableCoroutine { continuation ->
+                ModuleScope.writeLiveGate(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, value) { written ->
+                    if (continuation.isActive) continuation.resume(written)
+                }
+            }
+            val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
+            val current = ui.liveSources
+            ui = ui.copy(
+                scope = scopeNow,
+                liveSources = current.copy(
+                    savingScope = false,
+                    defaultGate = if (ok) (if (wantSelected) SourceGate.OFF else SourceGate.UNSET) else current.defaultGate,
+                ),
+                message = if (ok) null else "未能保存同步范围。请确认 LSPosed 远程配置可用后再试。",
+            )
         }
     }
 

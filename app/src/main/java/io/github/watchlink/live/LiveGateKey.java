@@ -44,6 +44,20 @@ public final class LiveGateKey {
         return null;
     }
 
+    /** Inverse of {@link #prefKey(String)}: the gate key stored under a preference key, or null. */
+    public static String fromPrefKey(String prefKey) {
+        if (prefKey == null) return null;
+        if (prefKey.startsWith(WatchLinkPrefs.LIVE_GATE_PKG_PREFIX)) {
+            String rest = prefKey.substring(WatchLinkPrefs.LIVE_GATE_PKG_PREFIX.length());
+            return rest.isEmpty() ? null : PKG_PREFIX + rest;
+        }
+        if (prefKey.startsWith(WatchLinkPrefs.LIVE_GATE_KEY_PREFIX)) {
+            String rest = prefKey.substring(WatchLinkPrefs.LIVE_GATE_KEY_PREFIX.length());
+            return rest.isEmpty() ? null : STABLE_KEY_PREFIX + rest;
+        }
+        return null;
+    }
+
     /** Preference key for a payload's source, or null when it has no usable gate key. */
     public static String prefKeyOf(LiveWindowPayload card) {
         return prefKey(of(card));

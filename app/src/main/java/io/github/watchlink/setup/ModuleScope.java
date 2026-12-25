@@ -453,6 +453,46 @@ public final class ModuleScope {
         writeRemoteBoolean(WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY, enabled, callback);
     }
 
+    /**
+     * Persists or clears (null/empty value) one per-source gate entry or the scope default.
+     * Only keys under {@link WatchLinkPrefs#LIVE_GATE_PREFIX} are accepted; values are "on"/"off".
+     */
+    public static void writeLiveGate(String prefKey, String value, Consumer<Boolean> callback) {
+        if (prefKey == null || !prefKey.startsWith(WatchLinkPrefs.LIVE_GATE_PREFIX))
+            throw new IllegalArgumentException("Not a live-window gate preference");
+        String stored = value == null ? "" : value.trim();
+        if (!stored.isEmpty() && !io.github.watchlink.live.SourceGate.VALUE_ON.equals(stored)
+                && !io.github.watchlink.live.SourceGate.VALUE_OFF.equals(stored))
+            throw new IllegalArgumentException("Not a live-window gate value");
+        String clear = stored.isEmpty() ? prefKey : null;
+        String write = clear == null ? stored : null;
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    if (clear != null) editor.remove(clear);
+                    else editor.putString(prefKey, write);
+                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        remoteSettings = clear != null ? remoteSettings.without(clear)
+                                : remoteSettings.withValues(Map.of(prefKey, write));
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
+    }
+
     /** Persists the independent Game Flashback sync toggle to LSPosed RemotePreferences. */
     public static void writeRemoteGameFlashbackEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED, enabled, callback);

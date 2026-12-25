@@ -504,4 +504,65 @@ public class HostSettingsTest {
         assertTrue(settings.setLocalBatteryWatchChargeThresholdFallback(0));
         assertEquals(60, new HostSettings(null, local).batteryWatchChargeThreshold());
     }
+
+    @Test public void liveSourceGateReadsRemoteThenLocalThenTheScopeDefault() {
+        var remote = new MemoryPrefs();
+        var local = new MemoryPrefs();
+        var settings = new HostSettings(remote, local);
+        String pkgKey = WatchLinkPrefs.LIVE_GATE_PKG_PREFIX + "com.jd.app.mall";
+        String keyKey = WatchLinkPrefs.LIVE_GATE_KEY_PREFIX + "ums:push:type:426:ab12";
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(pkgKey));
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(null));
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(""));
+
+        // Host-local fallback is honored while remote has no entry.
+        local.edit().putString(pkgKey, "off").apply();
+        assertEquals(io.github.watchlink.live.SourceGate.OFF, settings.liveSourceGate(pkgKey));
+        remote.edit().putString(pkgKey, "on").apply();
+        assertEquals(io.github.watchlink.live.SourceGate.ON, settings.liveSourceGate(pkgKey));
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(keyKey));
+
+        // Unknown stored values never enable or disable a source.
+        remote.edit().putString(keyKey, "maybe").apply();
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(keyKey));
+        remote.edit().putString(keyKey, " ON ").apply();
+        assertEquals(io.github.watchlink.live.SourceGate.ON, settings.liveSourceGate(keyKey));
+
+        // Scope default "off" only affects sources without their own entry.
+        remote.edit().putString(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, "off").apply();
+        String otherKey = WatchLinkPrefs.LIVE_GATE_PKG_PREFIX + "com.sankuai.meituan";
+        assertEquals(io.github.watchlink.live.SourceGate.OFF, settings.liveSourceGate(otherKey));
+        assertEquals(io.github.watchlink.live.SourceGate.ON, settings.liveSourceGate(pkgKey));
+        local.edit().putString(otherKey, "on").apply();
+        assertEquals(io.github.watchlink.live.SourceGate.ON, settings.liveSourceGate(otherKey));
+
+        // Clearing the scope default restores the historical unset behavior.
+        remote.edit().remove(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY).apply();
+        local.edit().remove(otherKey).apply();
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(otherKey));
+
+        var localOnly = new HostSettings(null, local);
+        assertEquals(io.github.watchlink.live.SourceGate.OFF, localOnly.liveSourceGate(pkgKey));
+        local.edit().putString(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, "off").apply();
+        local.edit().remove(pkgKey).apply();
+        assertEquals(io.github.watchlink.live.SourceGate.OFF, localOnly.liveSourceGate(pkgKey));
+        settings.close();
+    }
+
+    @Test public void liveSourceGateChangesReachListenersForGateKeysAndScopeDefault() {
+        var remote = new MemoryPrefs();
+        var settings = new HostSettings(remote, new MemoryPrefs());
+        var changed = new java.util.ArrayList<String>();
+        settings.onLiveSourceGateChanged(changed::add);
+        String pkgKey = WatchLinkPrefs.LIVE_GATE_PKG_PREFIX + "com.jd.app.mall";
+        remote.edit().putString(pkgKey, "off").apply();
+        remote.edit().putString(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, "off").apply();
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, true).apply();
+        assertEquals(java.util.List.of(pkgKey, WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY), changed);
+        for (var listener : new HashSet<>(remote.listeners)) listener.onSharedPreferenceChanged(remote, null);
+        assertEquals(3, changed.size());
+        assertNull(changed.get(2));
+        settings.close();
+        assertTrue(remote.listeners.isEmpty());
+    }
 }

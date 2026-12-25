@@ -51,6 +51,8 @@ public final class WatchLinkPrefs {
     public static final String LIVE_GATE_PREFIX = "live_gate.v1.";
     public static final String LIVE_GATE_PKG_PREFIX = LIVE_GATE_PREFIX + "pkg.";
     public static final String LIVE_GATE_KEY_PREFIX = LIVE_GATE_PREFIX + "key.";
+    // Scope default chosen by the UI's sync-range selector: "off" restricts sync to explicitly enabled sources; absent = unset.
+    public static final String LIVE_GATE_DEFAULT_KEY = LIVE_GATE_PREFIX + "default";
     // Versioned catalog snapshot (official card names/domains + learned source packages) shared with the UI.
     public static final String KEY_LIVE_CATALOG_SNAPSHOT = "live_catalog_snapshot_v1";
     // Kill-switch for the upk profile mapping path; absent means enabled.

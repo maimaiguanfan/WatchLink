@@ -719,11 +719,14 @@ final class HealthLiveWindowBridge {
      */
     private void onLiveSourceGateChanged(String changedPrefKey) {
         if (!installed) return;
+        // A null key (all prefs) or the scope default changes the effective gate of every source.
+        boolean matchAll = changedPrefKey == null
+                || io.github.watchlink.setup.WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY.equals(changedPrefKey);
         java.util.function.Predicate<LiveWindowPayload> revoked = card -> {
             if (card.isGameFlashback()) return false;
             String prefKey = LiveGateKey.prefKeyOf(card);
             if (prefKey == null) return false;
-            if (changedPrefKey != null && !changedPrefKey.equals(prefKey)) return false;
+            if (!matchAll && !changedPrefKey.equals(prefKey)) return false;
             return settings.liveSourceGate(prefKey) == SourceGate.OFF;
         };
         for (LiveWindowPayload close : tracker.closeMatching(revoked)) dispatchCard(close);
