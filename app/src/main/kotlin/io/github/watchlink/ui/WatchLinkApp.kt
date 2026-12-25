@@ -44,6 +44,7 @@ import io.github.watchlink.healthsync.HealthSyncConfig
 import io.github.watchlink.notify.DisconnectNotificationQueue
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
+import io.github.watchlink.setup.HealthTrimConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
 import io.github.watchlink.update.ReleaseUpdateModel
@@ -108,6 +109,7 @@ internal data class WatchLinkUiState(
     val liveWindowSaving: Boolean = false,
     val gameFlashbackSaving: Boolean = false,
     val purificationSaving: Boolean = false,
+    val healthTrimSaving: Boolean = false,
     val notifyMuteDndSaving: Boolean = false,
     val notifySilentPushSaving: Boolean = false,
     val notifySilentFocusSaving: Boolean = false,
@@ -419,6 +421,17 @@ internal data class WatchLinkUiState(
             )
         }
 
+    val healthTrim: HealthTrimConfig
+        get() = HealthTrimConfig(
+            toggle(HealthTrimConfig.ENABLED),
+            toggle(HealthTrimConfig.HOME),
+            toggle(HealthTrimConfig.SPORT),
+            toggle(HealthTrimConfig.DEVICE),
+            toggle(HealthTrimConfig.MINE),
+            toggle(HealthTrimConfig.BADGES),
+            toggle(HealthTrimConfig.DETAIL),
+        )
+
     val enabledFeatureCount: Int
         get() = listOf(
             effectiveEnabled,
@@ -445,7 +458,7 @@ internal data class WatchLinkUiState(
             effectiveSleepStopVideoEnabled,
             effectiveMyDevicesCardEnabled,
             effectiveWifiAutoEnabled,
-        ).count { it } + purification.uiEnabledCount()
+        ).count { it } + purification.uiEnabledCount() + healthTrim.uiEnabledCount()
 }
 
 internal enum class WatchLinkPage(val title: String) {
@@ -453,6 +466,7 @@ internal enum class WatchLinkPage(val title: String) {
     REMINDERS("提醒同步"),
     LIVE("实况窗"),
     PURIFICATION("运动健康净化"),
+    HEALTH_TRIM("界面精简"),
     NOTIFICATIONS("通知管理"),
     SLEEP("入睡联动"),
     HEALTH_SYNC("健康数据同步"),
@@ -481,6 +495,7 @@ internal fun WatchLinkScreen(
     onGameFlashbackEnable: (Boolean) -> Unit,
     onGameFlashbackLeadSec: (Int) -> Unit,
     onPurificationSwitches: (List<String>, Boolean) -> Unit,
+    onHealthTrimSwitches: (List<String>, Boolean) -> Unit,
     onPurificationHours: (String, Int) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
@@ -598,6 +613,7 @@ internal fun WatchLinkScreen(
                                 onRefresh = onRefresh,
                             )
                             WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitches, onPurificationHours)
+                            WatchLinkPage.HEALTH_TRIM -> healthTrimPage(state, onHealthTrimSwitches)
                             WatchLinkPage.LIVE -> livePage(
                                 state = state,
                                 onLiveWindowEnable = onLiveWindowEnable,
@@ -690,6 +706,7 @@ private fun LazyListScope.homePage(
             WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
             WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
+            WatchLinkPage.HEALTH_TRIM to "隐藏广告、推荐卡片与商城入口",
         ),
         "应用与诊断" to listOf(
             WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
@@ -3083,6 +3100,98 @@ private fun LazyListScope.purificationPage(
                     hours = config.tokenHours(),
                     enabled = canSave,
                     onSave = onHours,
+                )
+            }
+        }
+    }
+}
+
+
+private fun LazyListScope.healthTrimPage(
+    state: WatchLinkUiState,
+    onSwitches: (List<String>, Boolean) -> Unit,
+) {
+    val config = state.healthTrim
+    val canSave = state.scope?.remotePrefsSupported() == true && !state.healthTrimSaving
+    val healthVersion = state.checks?.healthVersion
+    val versionMismatch = healthVersion != null && healthVersion != HealthTrimConfig.VERIFIED_HEALTH_VERSION
+    val enabledGroups = config.uiEnabledCount()
+    val allEnabled = config.enabled() && config.allGroupsEnabled()
+    val anyEnabled = config.anyGroupEnabled()
+    val allKeys = HealthTrimConfig.SWITCH_KEYS
+
+    item("health-trim-overview") {
+        Card(Modifier.fillMaxWidth()) {
+            BasicComponent(
+                title = when {
+                    allEnabled -> "已开启全部界面精简"
+                    anyEnabled -> "已开启 $enabledGroups / ${HealthTrimConfig.UI_GROUP_COUNT} 项界面精简"
+                    config.enabled() -> "界面精简已开启，尚未选择范围"
+                    else -> "界面精简（未开启）"
+                },
+                summary = "隐藏华为运动健康内的推广卡片、推荐内容与商城入口，不改动健康数据与核心功能。修改后需停止华为运动健康重新打开生效。",
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!allEnabled) {
+                    TextButton("全部开启", { onSwitches(allKeys, true) }, enabled = canSave)
+                }
+                if (config.enabled() || anyEnabled) {
+                    TextButton("全部关闭", { onSwitches(allKeys, false) }, enabled = canSave)
+                }
+            }
+            if (versionMismatch) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "版本提示",
+                    summary = "当前运动健康 $healthVersion 与精简规则实测基线 ${HealthTrimConfig.VERIFIED_HEALTH_VERSION} 不同，将按跨版本规则兼容",
+                )
+            }
+            if (!canSave && !state.healthTrimSaving) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "远程配置暂不可用",
+                    summary = "请确认 LSPosed 已启用 WatchLink 并勾选华为运动健康",
+                )
+            }
+        }
+    }
+
+    item("health-trim-master-title") { SectionTitle("总开关") }
+    item("health-trim-master-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "启用界面精简",
+                summary = "关闭后恢复华为运动健康原有界面；下方分组仅在开启后生效",
+                checked = config.enabled(),
+                enabled = canSave,
+                onCheckedChange = { onSwitches(listOf(HealthTrimConfig.ENABLED), it) },
+            )
+        }
+    }
+
+    val groups = listOf(
+        Triple(HealthTrimConfig.HOME, "首页推荐与三环推广", "隐藏今日推荐、健康洞察、健康头条、提示卡、穿插推广卡与三环区的推广按钮、挑战卡与动一动入口"),
+        Triple(HealthTrimConfig.SPORT, "运动页推广与推荐", "隐藏跑步、健走、骑行等运动页的挑战横幅与热门计划，以及运动推荐页的最新上线、今日动一动、更多好课与教练区块"),
+        Triple(HealthTrimConfig.DEVICE, "设备页商城与推广", "隐藏内置商城标签、顶部切换栏、活动横幅与推荐设备"),
+        Triple(HealthTrimConfig.MINE, "我的页会员与营销", "隐藏会员横幅与中部活动横幅"),
+        Triple(HealthTrimConfig.BADGES, "红点与角标", "隐藏底栏与「我的」页红点角标"),
+        Triple(HealthTrimConfig.DETAIL, "指标内页精简", "隐藏睡眠 / 心脏 / 情绪 / 血氧 / 体重等指标页的推荐与附属入口"),
+    )
+    item("health-trim-group-title") { SectionTitle("精简范围") }
+    item("health-trim-group-card") {
+        Card(Modifier.fillMaxWidth()) {
+            groups.forEachIndexed { index, (key, title, summary) ->
+                if (index > 0) HorizontalDivider()
+                SwitchRow(
+                    title = title,
+                    summary = summary,
+                    checked = config.enabled() && config.group(key),
+                    enabled = canSave && config.enabled(),
+                    onCheckedChange = { onSwitches(listOf(key), it) },
                 )
             }
         }
