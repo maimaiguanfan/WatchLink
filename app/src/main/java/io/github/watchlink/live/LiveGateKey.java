@@ -1,5 +1,6 @@
 package io.github.watchlink.live;
 
+import io.github.watchlink.setup.WatchLinkPrefs;
 import java.util.Locale;
 
 /**
@@ -24,5 +25,27 @@ public final class LiveGateKey {
         String stableKey = card.stableKey();
         if (stableKey == null || stableKey.isBlank()) return null;
         return STABLE_KEY_PREFIX + stableKey;
+    }
+
+    /**
+     * SharedPreferences key for a gate key. Three-state values ("off"/"on") live under these
+     * keys in the watchlink_settings_v1 group, browsable and writable from both processes.
+     */
+    public static String prefKey(String gateKey) {
+        if (gateKey == null) return null;
+        if (gateKey.startsWith(PKG_PREFIX)) {
+            String rest = gateKey.substring(PKG_PREFIX.length());
+            return rest.isEmpty() ? null : WatchLinkPrefs.LIVE_GATE_PKG_PREFIX + rest;
+        }
+        if (gateKey.startsWith(STABLE_KEY_PREFIX)) {
+            String rest = gateKey.substring(STABLE_KEY_PREFIX.length());
+            return rest.isEmpty() ? null : WatchLinkPrefs.LIVE_GATE_KEY_PREFIX + rest;
+        }
+        return null;
+    }
+
+    /** Preference key for a payload's source, or null when it has no usable gate key. */
+    public static String prefKeyOf(LiveWindowPayload card) {
+        return prefKey(of(card));
     }
 }

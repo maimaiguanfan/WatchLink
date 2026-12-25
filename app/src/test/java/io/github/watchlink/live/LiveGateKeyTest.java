@@ -40,4 +40,21 @@ public class LiveGateKeyTest {
         assertEquals(LiveGateKey.of(create), LiveGateKey.of(update));
         assertEquals(LiveGateKey.of(create), LiveGateKey.of(close));
     }
+
+    @Test public void prefKeyMapsGateKeysIntoSharedPreferenceNamespace() {
+        assertEquals("live_gate.v1.pkg.com.jingdong.app.mall",
+                LiveGateKey.prefKey("pkg:com.jingdong.app.mall"));
+        assertEquals("live_gate.v1.key.ums:push:type:426:ab12",
+                LiveGateKey.prefKey("key:ums:push:type:426:ab12"));
+        assertNull(LiveGateKey.prefKey(null));
+        assertNull(LiveGateKey.prefKey(""));
+        assertNull(LiveGateKey.prefKey("pkg:"));
+        assertNull(LiveGateKey.prefKey("key:"));
+        assertNull(LiveGateKey.prefKey("other:xyz"));
+        assertEquals("live_gate.v1.pkg.com.taobao.taobao",
+                LiveGateKey.prefKeyOf(card("Com.TaoBao.TaoBao", "ums:1:x")));
+        assertEquals("live_gate.v1.key.ums:push:cid:42:abcd",
+                LiveGateKey.prefKeyOf(card("com.oplus.pantanal.ums", "ums:push:cid:42:abcd")));
+        assertNull(LiveGateKey.prefKeyOf(card("com.oplus.pantanal.ums", " ")));
+    }
 }

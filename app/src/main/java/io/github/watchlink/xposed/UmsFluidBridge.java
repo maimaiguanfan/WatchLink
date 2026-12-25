@@ -14,7 +14,9 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.live.CatalogSnapshot;
 import io.github.watchlink.live.CatalogTransport;
 import io.github.watchlink.live.LiveGateKey;
+import io.github.watchlink.live.LiveGatePolicy;
 import io.github.watchlink.live.LiveWindowPayload;
+import io.github.watchlink.live.SourceGate;
 import io.github.watchlink.live.UmsSourceState;
 import io.github.watchlink.live.LiveWindowTracker;
 import io.github.watchlink.live.LiveWindowFlush;
@@ -105,6 +107,9 @@ final class UmsFluidBridge {
         installPolicyUnobserveHook(installer);
         registerDecisionObserver();
 
+        settings.onLiveSourceGateChanged(key -> worker.execute(() -> {
+            if (installed && anyLiveFeatureEnabled()) scheduleDecisionSync(100L);
+        }));
         settings.onLiveWindowChanged(enabled -> {
             if (Boolean.TRUE.equals(enabled)) {
                 scheduleDecisionSync(100L);
@@ -162,6 +167,7 @@ final class UmsFluidBridge {
         installed = false;
         if (refreshEndpoint != null) { refreshEndpoint.close(); refreshEndpoint = null; }
         settings.onLiveWindowChanged(null);
+        settings.onLiveSourceGateChanged(null);
         settings.onGameFlashbackChanged(null);
         decisionSync.close();
         if (decisionObserver != null) {
@@ -475,8 +481,15 @@ final class UmsFluidBridge {
 
     private void sendToHealth(LiveWindowPayload payload, boolean removal) {
         if (payload == null) return;
-        closeLegacyAlias(payload);
         rememberObserved(payload);
+        SourceGate gate = settings.liveSourceGate(LiveGateKey.prefKeyOf(payload));
+        // Policy bypasses removal/OP_CLOSE/game-flashback: a disabled source must still be able
+        // to retire what the watch is already showing.
+        if (!LiveGatePolicy.shouldSend(payload, removal, gate)) {
+            ProbeLog.info("UMS_LIVE_SKIPPED source=UMS live_event=" + payload.eventType() + " reason=SOURCE_DISABLED");
+            return;
+        }
+        closeLegacyAlias(payload);
         try {
             LiveWindowWire.sendToHealth(app, removal ? payload.withObservation(SystemClock.elapsedRealtime()) : payload);
             ProbeLog.info((removal ? "UMS_LIVE_REMOVE" : "UMS_LIVE_FORWARD")
