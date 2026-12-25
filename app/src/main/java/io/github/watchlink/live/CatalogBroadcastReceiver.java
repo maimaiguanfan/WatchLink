@@ -3,7 +3,6 @@ package io.github.watchlink.live;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.os.Build;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import java.util.Objects;
@@ -37,12 +36,21 @@ public final class CatalogBroadcastReceiver extends BroadcastReceiver {
         } catch (RuntimeException ignored) {
             packages = null;
         }
-        if (!trustedSender(packages)) return;
+        if (!trustedSender(packages)) {
+            io.github.watchlink.alarm.probe.ProbeLog.info("LIVE_CHANNEL_REJECTED uid=" + senderUid
+                    + " pkgs=" + (packages == null ? -1 : packages.length));
+            return;
+        }
+        io.github.watchlink.alarm.probe.ProbeLog.info("LIVE_CATALOG_RECEIVED");
         try {
             Context app = context.getApplicationContext();
             if (app == null) app = context;
-            SharedPreferences prefs = app.getSharedPreferences(WatchLinkPrefs.GROUP, Context.MODE_PRIVATE);
-            prefs.edit().putString(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT, snapshot).apply();
+            // The UI reads the app-private copy first; it survives a cold start where LSPosed is
+            // not bound yet. The remote mirror lets the UMS process carry the last catalog over.
+            if (!snapshot.equals(CatalogTransport.readLocal(app, WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT))) {
+                CatalogTransport.writeLocal(app, WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT, snapshot);
+            }
+            io.github.watchlink.setup.ModuleScope.writeLiveCatalogSnapshot(snapshot, ok -> { });
         } catch (RuntimeException ignored) {
             // Storage unavailable: leave the last snapshot in place.
         }

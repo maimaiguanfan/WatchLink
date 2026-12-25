@@ -14,11 +14,13 @@ import androidx.core.net.toUri
 import io.github.watchlink.alarm.probe.SenderVerifier
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.diagnostics.DiagnosticShare
+import io.github.watchlink.live.CatalogTransport
 import io.github.watchlink.live.LiveGateKey
 import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
+import io.github.watchlink.setup.HealthTrimCatalog
 import io.github.watchlink.setup.HealthTrimConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
@@ -480,13 +482,17 @@ internal object WatchLinkController {
             if (gate != SourceGate.UNSET) gates[gateKey] = gate
         }
         val current = ui.liveSources
+        // Receivers cache host broadcasts app-privately first; the remote mirror is the fallback.
+        val localCatalog = CatalogTransport.readLocal(appContext, WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT)
+        val localIconResponse = CatalogTransport.readLocal(appContext, WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE)
         var next = current.copy(
-            snapshotJson = settings.string(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT),
+            snapshotJson = localCatalog.ifEmpty { settings.string(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT) ?: "" },
             gates = gates,
             defaultGate = defaultGate,
             loaded = true,
         )
-        next = consumeLiveIconResponse(settings.string(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE), next)
+        next = consumeLiveIconResponse(
+            localIconResponse.ifEmpty { settings.string(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE) ?: "" }, next)
         next = expireLiveIconTask(next)
         ui = ui.copy(liveSources = next)
         advanceLiveIconQueue()
@@ -832,6 +838,34 @@ internal object WatchLinkController {
                 )
             } finally {
                 ui = ui.copy(healthTrimSaving = false, pendingToggles = ui.pendingToggles - keys.toSet())
+            }
+        }
+    }
+
+    fun setHealthTrimItems(ruleKeys: List<String>, enabled: Boolean) {
+        if (ruleKeys.isEmpty() || ruleKeys.any { !HealthTrimCatalog.isKnownKey(it) }) return
+        val prefKeys = ruleKeys.map { HealthTrimConfig.itemPrefKey(it) }
+        if (ui.healthTrimSaving) return
+        ++switchRevision
+        ui = ui.copy(
+            healthTrimSaving = true,
+            pendingToggles = ui.pendingToggles + prefKeys.associateWith { enabled },
+            message = null,
+        )
+        scope.launch {
+            try {
+                val saved = suspendCancellableCoroutine { continuation ->
+                    ModuleScope.writeHealthTrimItems(ruleKeys, enabled) { ok ->
+                        if (continuation.isActive) continuation.resume(ok)
+                    }
+                }
+                ui = ui.copy(
+                    scope = ModuleScope.inspect(),
+                    message = if (saved) "已保存逐项精简规则。需停止华为运动健康后重新打开生效。"
+                    else "保存失败，请确认 LSPosed 远程配置可用。",
+                )
+            } finally {
+                ui = ui.copy(healthTrimSaving = false, pendingToggles = ui.pendingToggles - prefKeys.toSet())
             }
         }
     }

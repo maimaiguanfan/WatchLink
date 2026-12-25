@@ -325,6 +325,18 @@ public final class ModuleScope {
         writeBooleanSwitches(copy, enabled, callback);
     }
 
+    /** Writes individual rule overrides ({@code health_trim_item.<ruleKey>}) for catalog keys. */
+    public static void writeHealthTrimItems(List<String> ruleKeys, boolean enabled, Consumer<Boolean> callback) {
+        if (ruleKeys == null || ruleKeys.isEmpty()) throw new IllegalArgumentException("Empty health trim items");
+        List<String> prefKeys = new ArrayList<>(ruleKeys.size());
+        for (String ruleKey : ruleKeys) {
+            if (!HealthTrimCatalog.isKnownKey(ruleKey))
+                throw new IllegalArgumentException("Unknown health trim item");
+            prefKeys.add(HealthTrimConfig.itemPrefKey(ruleKey));
+        }
+        writeBooleanSwitches(prefKeys, enabled, callback);
+    }
+
     private static void writeBooleanSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
         worker.execute(() -> {
             listen();
@@ -521,6 +533,49 @@ public final class ModuleScope {
             }
             boolean ok = written;
             new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
+    }
+
+    /** Mirrors one receiver-delivered catalog snapshot into the shared RemotePreferences. */
+    public static void writeLiveCatalogSnapshot(String snapshotJson, Consumer<Boolean> callback) {
+        if (snapshotJson == null || snapshotJson.isEmpty()
+                || snapshotJson.length() > io.github.watchlink.live.CatalogSnapshot.MAX_BYTES * 2
+                || !snapshotJson.startsWith("{\"v\":"))
+            throw new IllegalArgumentException("Not a live catalog snapshot");
+        writeLiveChannelValue(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT, snapshotJson, callback);
+    }
+
+    /** Mirrors one receiver-delivered official-icon response into the shared RemotePreferences. */
+    public static void writeLiveIconResponse(String responseJson, Consumer<Boolean> callback) {
+        if (io.github.watchlink.live.LiveIconWire.decodeResponse(responseJson) == null)
+            throw new IllegalArgumentException("Not a live icon response");
+        writeLiveChannelValue(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, responseJson, callback);
+    }
+
+    private static void writeLiveChannelValue(String key, String value, Consumer<Boolean> callback) {
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    written = prefs.edit()
+                            .putString(key, value)
+                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
+                            .commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        remoteSettings = remoteSettings.withValues(Map.of(key, value));
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            if (callback != null) new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
         });
     }
 

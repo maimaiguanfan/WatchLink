@@ -16,6 +16,7 @@ import io.github.watchlink.live.CatalogSnapshot;
 import io.github.watchlink.live.CatalogTransport;
 import io.github.watchlink.live.LiveIconService;
 import io.github.watchlink.live.LiveIconWire;
+import io.github.watchlink.live.LiveIconResponseReceiver;
 import io.github.watchlink.live.LiveGateKey;
 import io.github.watchlink.live.LiveGatePolicy;
 import io.github.watchlink.live.LiveWindowPayload;
@@ -234,7 +235,13 @@ final class UmsFluidBridge {
         if (!installed || upkScanner == null) return;
         try {
             UpkScanner.Catalog catalog = upkScanner.scanIfNeeded();
-            if (catalog != null) publishCatalogSnapshot();
+            if (catalog == null) {
+                ProbeLog.info("UMS_UPK_SCAN result=EMPTY_or_throttled");
+            } else {
+                ProbeLog.info("UMS_UPK_SCAN cards=" + catalog.cards().size()
+                        + " profiles=" + catalog.profiles().size());
+                publishCatalogSnapshot();
+            }
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_UPK_SCAN", err);
         }
@@ -272,12 +279,20 @@ final class UmsFluidBridge {
             // Before this process completes its first scan, never overwrite a stored catalog with
             // an empty in-memory one: carry the stored catalog forward until the scan lands.
             if (cards.isEmpty() && upkScanner != null && !upkScanner.scannedInProcess()) {
-                cards = CatalogSnapshot.decode(
-                        CatalogTransport.readSnapshot(settings.remotePreferences())).catalog();
+                String stored = CatalogTransport.readSnapshot(settings.remotePreferences());
+                if (stored.isEmpty()) {
+                    ProbeLog.info("UMS_CATALOG_PUBLISH result=WAITING_SCAN mode=" + catalogTransport.mode());
+                    return;
+                }
+                cards = CatalogSnapshot.decode(stored).catalog();
             }
             String json = CatalogSnapshot.encode(cards, LiveSourceLedger.snapshot(), observed);
             if (!catalogTransport.publish(json)) {
-                ProbeLog.info("UMS_CATALOG_PUBLISH result=SKIPPED mode=" + catalogTransport.mode());
+                ProbeLog.info("UMS_CATALOG_PUBLISH result=SKIPPED mode=" + catalogTransport.mode()
+                        + " len=" + json.length() + " cards=" + cards.size());
+            } else {
+                ProbeLog.info("UMS_CATALOG_PUBLISH result=SENT mode=" + catalogTransport.mode()
+                        + " len=" + json.length() + " cards=" + cards.size());
             }
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_CATALOG_PUBLISH", err);
@@ -302,8 +317,24 @@ final class UmsFluidBridge {
             return;
         }
         if (response == null) return;
+        // The host-side RemotePreferences cannot be edited on LSPosed; hand the frame to the
+        // WatchLink app process, which mirrors it into the shared preference the UI reads.
         if (!settings.writeLiveIconResponse(response)) {
             ProbeLog.info("UMS_ICON_RESPONSE_WRITE_FAILED");
+            sendIconResponseBroadcast(response);
+        }
+    }
+
+    private void sendIconResponseBroadcast(String response) {
+        try {
+            android.content.Intent intent = new android.content.Intent(LiveIconResponseReceiver.ACTION)
+                    .setPackage(BuildConfig.APPLICATION_ID)
+                    .putExtra(LiveIconResponseReceiver.EXTRA_RESPONSE, response)
+                    .putExtra(LiveIconResponseReceiver.EXTRA_SENDER_UID, android.os.Process.myUid());
+            CatalogTransport.sendWithIdentity(app, intent);
+            ProbeLog.info("UMS_ICON_RESPONSE_SENT mode=BROADCAST len=" + response.length());
+        } catch (RuntimeException err) {
+            ProbeLog.failure("UMS_ICON_RESPONSE", err);
         }
     }
 

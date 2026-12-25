@@ -47,6 +47,16 @@ public final class SettingsSnapshot {
         return result;
     }
 
+    /** Every boolean value stored under keys starting with the prefix, ordered by key. */
+    public Map<String, Boolean> booleans(String prefix) {
+        Map<String, Boolean> result = new TreeMap<>();
+        if (prefix == null) return result;
+        values.forEach((key, value) -> {
+            if (key.startsWith(prefix) && value instanceof Boolean flag) result.put(key, flag);
+        });
+        return result;
+    }
+
     public Boolean toggle(String key) {
         Object value = values.get(key);
         // Missing remote keys may still have a confirmed host-local fallback.

@@ -135,6 +135,7 @@ internal fun WatchLinkHostScreen(
         onLiveSourceIconRequest = WatchLinkController::requestLiveIcon,
         onPurificationSwitches = WatchLinkController::setPurificationSwitches,
         onHealthTrimSwitches = WatchLinkController::setHealthTrimSwitches,
+        onHealthTrimItems = WatchLinkController::setHealthTrimItems,
         onPurificationHours = WatchLinkController::setPurificationHours,
         onNotifyMuteDndEnable = WatchLinkController::setNotifyMuteDndEnabled,
         onNotifySilentPushEnable = WatchLinkController::setNotifySilentPushEnabled,

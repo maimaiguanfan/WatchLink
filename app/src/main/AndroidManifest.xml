@@ -71,5 +71,14 @@
             </intent-filter>
         </receiver>
 
+        <!-- On-demand official icon responses from the UMS process (sender UID checked). -->
+        <receiver
+            android:name=".live.LiveIconResponseReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="${applicationId}.live.ICON_RESPONSE" />
+            </intent-filter>
+        </receiver>
+
     </application>
 </manifest>

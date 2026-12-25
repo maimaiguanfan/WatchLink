@@ -54,6 +54,7 @@ import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.DisconnectNotificationQueue
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
+import io.github.watchlink.setup.HealthTrimCatalog
 import io.github.watchlink.setup.HealthTrimConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
@@ -433,15 +434,27 @@ internal data class WatchLinkUiState(
         }
 
     val healthTrim: HealthTrimConfig
-        get() = HealthTrimConfig(
-            toggle(HealthTrimConfig.ENABLED),
-            toggle(HealthTrimConfig.HOME),
-            toggle(HealthTrimConfig.SPORT),
-            toggle(HealthTrimConfig.DEVICE),
-            toggle(HealthTrimConfig.MINE),
-            toggle(HealthTrimConfig.BADGES),
-            toggle(HealthTrimConfig.DETAIL),
-        )
+        get() {
+            val overrides = LinkedHashMap<String, Boolean>()
+            scope?.settings()?.booleans(HealthTrimConfig.ITEM_PREFIX)?.forEach { (key, on) ->
+                overrides[key.removePrefix(HealthTrimConfig.ITEM_PREFIX)] = on
+            }
+            pendingToggles.forEach { (key, on) ->
+                if (key.startsWith(HealthTrimConfig.ITEM_PREFIX)) {
+                    overrides[key.removePrefix(HealthTrimConfig.ITEM_PREFIX)] = on
+                }
+            }
+            return HealthTrimConfig(
+                toggle(HealthTrimConfig.ENABLED),
+                toggle(HealthTrimConfig.HOME),
+                toggle(HealthTrimConfig.SPORT),
+                toggle(HealthTrimConfig.DEVICE),
+                toggle(HealthTrimConfig.MINE),
+                toggle(HealthTrimConfig.BADGES),
+                toggle(HealthTrimConfig.DETAIL),
+                overrides,
+            )
+        }
 
     val enabledFeatureCount: Int
         get() = listOf(
@@ -511,6 +524,7 @@ internal fun WatchLinkScreen(
     onLiveSourceIconRequest: (String) -> Unit,
     onPurificationSwitches: (List<String>, Boolean) -> Unit,
     onHealthTrimSwitches: (List<String>, Boolean) -> Unit,
+    onHealthTrimItems: (List<String>, Boolean) -> Unit,
     onPurificationHours: (String, Int) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
@@ -628,7 +642,7 @@ internal fun WatchLinkScreen(
                                 onRefresh = onRefresh,
                             )
                             WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitches, onPurificationHours)
-                            WatchLinkPage.HEALTH_TRIM -> healthTrimPage(state, onHealthTrimSwitches)
+                            WatchLinkPage.HEALTH_TRIM -> healthTrimPage(state, onHealthTrimSwitches, onHealthTrimItems)
                             WatchLinkPage.LIVE -> livePage(
                                 state = state,
                                 onLiveWindowEnable = onLiveWindowEnable,
@@ -3419,6 +3433,7 @@ private fun LazyListScope.purificationPage(
 private fun LazyListScope.healthTrimPage(
     state: WatchLinkUiState,
     onSwitches: (List<String>, Boolean) -> Unit,
+    onItems: (List<String>, Boolean) -> Unit,
 ) {
     val config = state.healthTrim
     val canSave = state.scope?.remotePrefsSupported() == true && !state.healthTrimSaving
@@ -3502,6 +3517,94 @@ private fun LazyListScope.healthTrimPage(
                     enabled = canSave && config.enabled(),
                     onCheckedChange = { onSwitches(listOf(key), it) },
                 )
+            }
+        }
+    }
+
+    item("health-trim-items-title") { SectionTitle("逐项选择") }
+    item("health-trim-items-hint") {
+        BasicComponent(
+            title = "按页面逐项开关",
+            summary = "与上方分组预设叠加：分组开启后可用单项开关排除个别项目，未开启分组时也可单独点亮某一项。所有改动需停止华为运动健康后重新打开生效。",
+        )
+    }
+    HealthTrimCatalog.pages().forEach { page ->
+        item("health-trim-items-$page") {
+            HealthTrimItemsCard(
+                page = page,
+                config = config,
+                enabled = canSave && config.enabled(),
+                onItems = onItems,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HealthTrimItemsCard(
+    page: String,
+    config: HealthTrimConfig,
+    enabled: Boolean,
+    onItems: (List<String>, Boolean) -> Unit,
+) {
+    val sections = remember(page) { HealthTrimCatalog.sectionsForPage(page) }
+    val total = remember(sections) { sections.sumOf { it.items.size } }
+    val selected = sections.sumOf { section ->
+        section.items.count { item -> config.ruleEnabled(item.kind, item.key, item.legacyKey) }
+    }
+    var expanded by rememberSaveable(page) { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "逐项选择 · ${HealthTrimCatalog.pageTitle(page)}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = InterfaceColors.onSurface,
+                )
+                Text(
+                    text = "已选 $selected / $total 项",
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+            }
+            Text(
+                text = if (expanded) "收起" else "展开",
+                fontSize = 13.sp,
+                color = InterfaceColors.primary,
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(Modifier.fillMaxWidth()) {
+                sections.forEach { section ->
+                    HorizontalDivider()
+                    Text(
+                        text = section.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    section.items.forEach { item ->
+                        val keys = buildList {
+                            add(item.key)
+                            item.extraKeys?.let { addAll(it) }
+                        }
+                        SwitchRow(
+                            title = if (item.subgroup != null) "${item.subgroup} · ${item.label}" else item.label,
+                            summary = "",
+                            checked = config.ruleEnabled(item.kind, item.key, item.legacyKey),
+                            enabled = enabled,
+                            onCheckedChange = { onItems(keys, it) },
+                        )
+                    }
+                }
             }
         }
     }
