@@ -97,6 +97,8 @@ public class HealthTrimConfigTest {
         for (String key : HealthTrimConfig.SWITCH_KEYS) assertTrue(HealthTrimConfig.isKey(key));
         assertFalse(HealthTrimConfig.isKey("unrelated"));
         assertFalse(HealthTrimConfig.isKey("hide.health.search"));
+        assertFalse(HealthTrimConfig.isKey(HealthTrimConfig.ITEM_PREFIX));
+        assertTrue(HealthTrimConfig.isKey(HealthTrimConfig.itemPrefKey("hide.health.search")));
         Map<String, Object> values = values(HealthTrimConfig.ENABLED, HealthTrimConfig.MINE);
         values.put("unrelated", true);
         HealthTrimConfig config = HealthTrimConfig.read(values);
@@ -105,5 +107,98 @@ public class HealthTrimConfigTest {
         assertFalse(config.enabled(HealthTrimConfig.BADGES));
         assertFalse(config.enabled("unrelated"));
         assertEquals(Set.of("hide.mine.vip", "hide.mine.marketing"), config.layoutKeys());
+    }
+
+    @Test public void individualItemOverridesNeedMasterSwitchAndAreReadFromPrefixedKeys() {
+        Map<String, Object> map = new HashMap<>();
+        map.put(HealthTrimConfig.itemPrefKey("hide.health.quick_entries"), true);
+        map.put(HealthTrimConfig.itemPrefKey("hide.health.activity_rings"), true);
+        map.put(HealthTrimConfig.itemPrefKey("hide.health.search"), "not-a-boolean");
+        HealthTrimConfig paused = HealthTrimConfig.read(map);
+        assertFalse(paused.layoutRule("hide.health.quick_entries"));
+        assertFalse(paused.layoutRule("hide.health.activity_rings"));
+        assertEquals(0, paused.activeRuleCount());
+
+        map.put(HealthTrimConfig.ENABLED, true);
+        HealthTrimConfig active = HealthTrimConfig.read(map);
+        assertTrue(active.layoutRule("hide.health.quick_entries"));
+        assertTrue(active.layoutRule("hide.health.activity_rings"));
+        assertFalse(active.layoutRule("hide.health.search"));
+        assertFalse(active.itemOverrides().containsKey("hide.health.search"));
+        assertEquals(2, active.activeRuleCount());
+    }
+
+    @Test public void explicitItemOffBeatsEnabledGroupPreset() {
+        Map<String, Object> map = values(HealthTrimConfig.ENABLED, HealthTrimConfig.HOME);
+        map.put(HealthTrimConfig.itemPrefKey("hide.health.tips"), false);
+        map.put(HealthTrimConfig.itemPrefKey("hide.health.quick_entries"), true);
+        HealthTrimConfig config = HealthTrimConfig.read(map);
+        assertFalse(config.layoutRule("hide.health.tips"));
+        assertTrue(config.layoutRule("hide.health.headlines"));
+        assertTrue(config.layoutRule("hide.health.quick_entries"));
+        // HOME preset expands to 5 layout keys + 3 detail rules; -1 (tips off) +1 (quick entries on).
+        assertEquals(8, config.activeRuleCount());
+    }
+
+    @Test public void sportAndDetailItemsResolveOverridesWithLegacyFallback() {
+        Map<String, Object> map = values(HealthTrimConfig.ENABLED);
+        map.put(HealthTrimConfig.itemPrefKey("tab/258"), true);
+        map.put(HealthTrimConfig.itemPrefKey("259/fixed/hide.sport.banner"), true);
+        map.put(HealthTrimConfig.itemPrefKey("500001/fixed/hide.sport.banner"), false);
+        map.put(HealthTrimConfig.itemPrefKey("SLEEP_TAB"), true);
+        HealthTrimConfig config = HealthTrimConfig.read(map);
+        assertTrue(config.sportRule("tab/258", null));
+        assertTrue(config.sportRule("259/fixed/hide.sport.banner", null));
+        assertFalse(config.sportRule("500001/fixed/hide.sport.banner", "hide.sport.banner"));
+        assertFalse(config.sportRule("258/fixed/hide.sport.run.route", "hide.sport.run.route"));
+        assertTrue(config.detailRule("SLEEP_TAB"));
+        assertFalse(config.detailRule("SLEEP_TYPE"));
+        assertTrue(config.hidesDetail("SLEEP_TAB"));
+
+        Map<String, Object> legacy = values(HealthTrimConfig.ENABLED);
+        legacy.put(HealthTrimConfig.itemPrefKey("hide.sport.banner"), true);
+        HealthTrimConfig legacyConfig = HealthTrimConfig.read(legacy);
+        assertTrue(legacyConfig.sportRule("500001/fixed/hide.sport.banner", "hide.sport.banner"));
+    }
+
+    @Test public void catalogCoversExpectedPagesAndKeys() {
+        assertEquals(5, HealthTrimCatalog.pages().size());
+        assertFalse(HealthTrimCatalog.sectionsForPage(HealthTrimCatalog.PAGE_HOME).isEmpty());
+        assertFalse(HealthTrimCatalog.sectionsForPage(HealthTrimCatalog.PAGE_SPORT).isEmpty());
+        assertFalse(HealthTrimCatalog.sectionsForPage(HealthTrimCatalog.PAGE_DEVICE).isEmpty());
+        assertFalse(HealthTrimCatalog.sectionsForPage(HealthTrimCatalog.PAGE_MINE).isEmpty());
+        assertFalse(HealthTrimCatalog.sectionsForPage(HealthTrimCatalog.PAGE_BOTTOM).isEmpty());
+
+        int total = 0;
+        Set<String> keys = new java.util.HashSet<>();
+        for (HealthTrimCatalog.Section section : HealthTrimCatalog.sections()) {
+            assertFalse(section.title.isEmpty());
+            assertFalse(section.items.isEmpty());
+            for (HealthTrimCatalog.Item item : section.items) {
+                total++;
+                assertNotNull(item.kind);
+                assertFalse(item.key.isEmpty());
+                assertFalse(item.label.isEmpty());
+                assertTrue("duplicate key " + item.key, keys.add(item.kind + ":" + item.key));
+                assertTrue(HealthTrimCatalog.isKnownKey(item.key));
+                assertEquals(item.kind, HealthTrimCatalog.kindOf(item.key));
+                if (item.extraKeys != null) {
+                    for (String extra : item.extraKeys) assertTrue(HealthTrimCatalog.isKnownKey(extra));
+                }
+            }
+        }
+        assertTrue(total >= 170);
+        assertTrue(HealthTrimCatalog.isKnownKey("hide.health.quick_entries"));
+        assertTrue(HealthTrimCatalog.isKnownKey("hide.health.activity_rings"));
+        assertTrue(HealthTrimCatalog.isKnownKey("hide.bottom.member"));
+        assertTrue(HealthTrimCatalog.isKnownKey("tab/258"));
+        assertTrue(HealthTrimCatalog.isKnownKey("259/fixed/hide.sport.banner"));
+        assertTrue(HealthTrimCatalog.isKnownKey("SLEEP_TAB"));
+        assertFalse(HealthTrimCatalog.isKnownKey("not.a.rule"));
+        assertFalse(HealthTrimCatalog.isKnownKey(null));
+        assertNull(HealthTrimCatalog.kindOf("not.a.rule"));
+        assertEquals(HealthTrimCatalog.Kind.DETAIL, HealthTrimCatalog.kindOf("HOME_RING_BUTTONS"));
+        assertEquals(HealthTrimCatalog.Kind.SPORT, HealthTrimCatalog.kindOf("258/fixed/hide.sport.banner"));
+        assertEquals(HealthTrimCatalog.Kind.LAYOUT, HealthTrimCatalog.kindOf("hide.health.search"));
     }
 }

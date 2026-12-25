@@ -1,5 +1,7 @@
 package io.github.watchlink.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -9,8 +11,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -24,10 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.Role
@@ -41,9 +49,12 @@ import androidx.compose.ui.unit.sp
 import io.github.watchlink.BuildConfig
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.healthsync.HealthSyncConfig
+import io.github.watchlink.live.LiveIconWire
+import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.DisconnectNotificationQueue
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
+import io.github.watchlink.setup.HealthTrimCatalog
 import io.github.watchlink.setup.HealthTrimConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
@@ -141,6 +152,7 @@ internal data class WatchLinkUiState(
     val pendingToggles: Map<String, Boolean> = emptyMap(),
     val confirmedHostToggles: Map<String, Boolean> = emptyMap(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val liveSources: LiveSourcesState = LiveSourcesState(),
 ) {
     private fun hostToggle(key: String): Boolean? = when (key) {
         WatchLinkPrefs.KEY_ENABLED -> clockHost?.takeIf { it.reachable() }?.enabled() ?: healthHost?.takeIf { it.reachable() }?.enabled()
@@ -422,15 +434,27 @@ internal data class WatchLinkUiState(
         }
 
     val healthTrim: HealthTrimConfig
-        get() = HealthTrimConfig(
-            toggle(HealthTrimConfig.ENABLED),
-            toggle(HealthTrimConfig.HOME),
-            toggle(HealthTrimConfig.SPORT),
-            toggle(HealthTrimConfig.DEVICE),
-            toggle(HealthTrimConfig.MINE),
-            toggle(HealthTrimConfig.BADGES),
-            toggle(HealthTrimConfig.DETAIL),
-        )
+        get() {
+            val overrides = LinkedHashMap<String, Boolean>()
+            scope?.settings()?.booleans(HealthTrimConfig.ITEM_PREFIX)?.forEach { (key, on) ->
+                overrides[key.removePrefix(HealthTrimConfig.ITEM_PREFIX)] = on
+            }
+            pendingToggles.forEach { (key, on) ->
+                if (key.startsWith(HealthTrimConfig.ITEM_PREFIX)) {
+                    overrides[key.removePrefix(HealthTrimConfig.ITEM_PREFIX)] = on
+                }
+            }
+            return HealthTrimConfig(
+                toggle(HealthTrimConfig.ENABLED),
+                toggle(HealthTrimConfig.HOME),
+                toggle(HealthTrimConfig.SPORT),
+                toggle(HealthTrimConfig.DEVICE),
+                toggle(HealthTrimConfig.MINE),
+                toggle(HealthTrimConfig.BADGES),
+                toggle(HealthTrimConfig.DETAIL),
+                overrides,
+            )
+        }
 
     val enabledFeatureCount: Int
         get() = listOf(
@@ -465,6 +489,7 @@ internal enum class WatchLinkPage(val title: String) {
     HOME("WatchLink"),
     REMINDERS("提醒同步"),
     LIVE("实况窗"),
+    LIVE_SOURCES("来源应用"),
     PURIFICATION("运动健康净化"),
     HEALTH_TRIM("界面精简"),
     NOTIFICATIONS("通知管理"),
@@ -494,8 +519,12 @@ internal fun WatchLinkScreen(
     onIndependentDeliveryEnable: (Boolean) -> Unit,
     onGameFlashbackEnable: (Boolean) -> Unit,
     onGameFlashbackLeadSec: (Int) -> Unit,
+    onLiveSourceGate: (String, Boolean) -> Unit,
+    onLiveSourceScope: (LiveSourceScope) -> Unit,
+    onLiveSourceIconRequest: (String) -> Unit,
     onPurificationSwitches: (List<String>, Boolean) -> Unit,
     onHealthTrimSwitches: (List<String>, Boolean) -> Unit,
+    onHealthTrimItems: (List<String>, Boolean) -> Unit,
     onPurificationHours: (String, Int) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
@@ -613,7 +642,7 @@ internal fun WatchLinkScreen(
                                 onRefresh = onRefresh,
                             )
                             WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitches, onPurificationHours)
-                            WatchLinkPage.HEALTH_TRIM -> healthTrimPage(state, onHealthTrimSwitches)
+                            WatchLinkPage.HEALTH_TRIM -> healthTrimPage(state, onHealthTrimSwitches, onHealthTrimItems)
                             WatchLinkPage.LIVE -> livePage(
                                 state = state,
                                 onLiveWindowEnable = onLiveWindowEnable,
@@ -621,6 +650,13 @@ internal fun WatchLinkScreen(
                                 onGameFlashbackEnable = onGameFlashbackEnable,
                                 onGameFlashbackLeadSec = onGameFlashbackLeadSec,
                                 onRequestUmsScope = onRequestUmsScope,
+                                onOpenLiveSources = { onOpenPage(WatchLinkPage.LIVE_SOURCES) },
+                            )
+                            WatchLinkPage.LIVE_SOURCES -> liveSourcesPage(
+                                state = state,
+                                onLiveSourceGate = onLiveSourceGate,
+                                onLiveSourceScope = onLiveSourceScope,
+                                onLiveSourceIconRequest = onLiveSourceIconRequest,
                             )
                             WatchLinkPage.NOTIFICATIONS -> notificationsPage(
                                 state = state,
@@ -900,6 +936,7 @@ private fun LazyListScope.livePage(
     onGameFlashbackEnable: (Boolean) -> Unit,
     onGameFlashbackLeadSec: (Int) -> Unit,
     onRequestUmsScope: () -> Unit,
+    onOpenLiveSources: () -> Unit,
 ) {
     val liveEnabled = state.effectiveLiveWindowEnabled
     val gameEnabled = state.effectiveGameFlashbackEnabled
@@ -926,6 +963,12 @@ private fun LazyListScope.livePage(
         !state.canToggleGameFlashback -> "请先启用模块或打开运动健康"
         else -> "同步游戏复活与起飞倒计时，游戏前台时自动提醒"
     }
+    val sourcesSummary = when {
+        scope?.remotePrefsSupported() != true -> "需连接 LSPosed 远程配置才能更改"
+        !liveEnabled -> "是否同步各来源可单独设置，开启实况窗同步后生效"
+        state.liveSources.defaultGate == SourceGate.OFF -> "按应用管理哪些来源可以同步；当前仅同步选中的应用"
+        else -> "按应用管理哪些来源可以同步；当前除单独关闭外全部同步"
+    }
 
     item("live-regular-title") { SectionTitle("流体云与实况通知") }
     item("live-regular-card") {
@@ -933,6 +976,8 @@ private fun LazyListScope.livePage(
             SwitchRow("同步流体云与实况通知", liveSummary, liveEnabled,
                 state.canToggleLiveWindow && !state.liveWindowSaving, onLiveWindowEnable)
             ExpandableSection(visible = liveEnabled || state.effectiveIndependentDelivery) {
+                HorizontalDivider()
+                Menu("来源应用", sourcesSummary, onOpenLiveSources)
                 HorizontalDivider()
                 SwitchRow("独立同步配送流体云", deliverySummary, state.effectiveIndependentDelivery,
                     state.canToggleIndependentDelivery, onIndependentDeliveryEnable)
@@ -1017,6 +1062,284 @@ private fun LazyListScope.livePage(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun LazyListScope.liveSourcesPage(
+    state: WatchLinkUiState,
+    onLiveSourceGate: (String, Boolean) -> Unit,
+    onLiveSourceScope: (LiveSourceScope) -> Unit,
+    onLiveSourceIconRequest: (String) -> Unit,
+) {
+    item("live-sources-body") {
+        LiveSourcesContent(state, onLiveSourceGate, onLiveSourceScope, onLiveSourceIconRequest)
+    }
+}
+
+@Composable
+private fun LiveSourcesContent(
+    state: WatchLinkUiState,
+    onLiveSourceGate: (String, Boolean) -> Unit,
+    onLiveSourceScope: (LiveSourceScope) -> Unit,
+    onLiveSourceIconRequest: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = state.scope
+    val remoteReady = scope?.remotePrefsSupported() == true
+    val sources = state.liveSources
+    var query by rememberSaveable { mutableStateOf("") }
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    var expandedRow by rememberSaveable { mutableStateOf("") }
+    val resolver = remember(context) { appLabelResolver(context) }
+    val gates = remember(sources.gates, sources.pending) { sources.effectiveGates() }
+    val list = remember(sources.snapshotJson, gates, sources.defaultGate, query, showAll, resolver) {
+        LiveSourceModel.build(
+            snapshotJson = sources.snapshotJson,
+            gates = gates,
+            defaultGate = sources.defaultGate,
+            resolver = resolver,
+            query = query,
+            showAll = showAll,
+        )
+    }
+    val canEditScope = remoteReady && !sources.savingScope
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionTitle("同步范围")
+        Card(Modifier.fillMaxWidth().selectableGroup()) {
+            LiveSourceScope.entries.forEachIndexed { index, choice ->
+                if (index > 0) HorizontalDivider()
+                BasicComponent(
+                    title = choice.title,
+                    summary = choice.summary,
+                    modifier = Modifier.selectable(
+                        selected = sources.scope == choice,
+                        enabled = canEditScope,
+                        role = Role.RadioButton,
+                        onClick = { if (sources.scope != choice) onLiveSourceScope(choice) },
+                    ),
+                    enabled = canEditScope,
+                    endActions = { RadioIndicator(sources.scope == choice) },
+                )
+            }
+        }
+        if (!remoteReady) {
+            Text(
+                text = "需连接 LSPosed 远程配置后才能更改来源开关与同步范围。",
+                fontSize = 12.sp,
+                color = InterfaceColors.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        TextField(
+            value = query,
+            onValueChange = { query = it.replace("\n", " ").take(64) },
+            modifier = Modifier.fillMaxWidth(),
+            label = "搜索应用、包名或官方卡名",
+            singleLine = true,
+        )
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "显示全部",
+                summary = if (list.hiddenFiltered > 0) {
+                    "包含 ${list.hiddenFiltered} 个系统内部或尚未识别归属的条目"
+                } else {
+                    "包含系统内部或尚未识别归属的条目"
+                },
+                checked = showAll,
+                enabled = true,
+                onCheckedChange = { showAll = it },
+            )
+        }
+        when {
+            !sources.loaded -> Text(
+                text = "正在读取智慧服务提供的卡片目录…",
+                fontSize = 13.sp,
+                color = InterfaceColors.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            list.sections.isEmpty() -> Text(
+                text = when {
+                    query.isNotBlank() -> "没有匹配「$query」的来源。"
+                    showAll -> "暂未扫描到可用条目。请确认已开启实况窗同步并保持智慧服务运行。"
+                    else -> "暂未发现可管理的来源。可打开「显示全部」查看系统内部条目，或先使用对应应用触发一张卡片。"
+                },
+                fontSize = 13.sp,
+                color = InterfaceColors.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            else -> list.sections.forEach { section ->
+                SectionTitle(section.title)
+                Card(Modifier.fillMaxWidth()) {
+                    section.rows.forEachIndexed { index, row ->
+                        if (index > 0) HorizontalDivider()
+                        val gateKey = row.gateKey
+                        val sid = row.officialSid
+                        val busy = gateKey != null && sources.pending.containsKey(gateKey)
+                        val enabled = gateKey != null && remoteReady && !busy && !sources.savingScope
+                        val rowId = gateKey ?: "sid:$sid"
+                        val expandable = sid != null
+                        val expanded = expandable && expandedRow == rowId
+                        val iconBase64 = sid?.let { sources.officialIcons[it] }
+                        val iconBitmap = remember(iconBase64) { iconBase64?.let(::decodeLiveIconBitmap) }
+                        val iconLoaded = iconBase64 != null
+                        val iconLoading = sid != null && (sources.iconTask?.sid == sid || sid in sources.iconQueue)
+                        val iconFailed = sid != null && sid in sources.iconFailed
+                        LaunchedEffect(expanded, remoteReady, sid, iconLoaded, iconFailed) {
+                            if (expanded && remoteReady && !iconLoaded && !iconFailed) {
+                                onLiveSourceIconRequest(sid)
+                            }
+                        }
+                        LiveSourceSwitchRow(
+                            row = row,
+                            busy = busy,
+                            enabled = enabled,
+                            expandable = expandable,
+                            expanded = expanded,
+                            iconBitmap = iconBitmap,
+                            iconPayload = iconLoaded,
+                            iconLoading = iconLoading,
+                            iconFailed = iconFailed,
+                            remoteReady = remoteReady,
+                            onToggleExpand = { expandedRow = if (expanded) "" else rowId },
+                            onCheckedChange = { checked -> gateKey?.let { onLiveSourceGate(it, checked) } },
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = "说明：关闭某一来源会立即停止同步，并关闭手表上已显示的该来源实况窗；关闭请求始终放行。" +
+                "未单独设置时跟随系统与华为运动健康原有的通知检查；「仅选中应用」只放行单独开启的来源。" +
+                "游戏闪回由独立开关控制，不受此处影响。列表默认按业务域显示本地矢量图标；" +
+                "点开条目后才会按需向智慧服务请求该卡片的官方图标，失败时回退本地图标。",
+            fontSize = 12.sp,
+            color = InterfaceColors.onSurfaceVariantSummary,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun LiveSourceSwitchRow(
+    row: LiveSourceRow,
+    busy: Boolean,
+    enabled: Boolean,
+    expandable: Boolean,
+    expanded: Boolean,
+    iconBitmap: ImageBitmap?,
+    iconPayload: Boolean,
+    iconLoading: Boolean,
+    iconFailed: Boolean,
+    remoteReady: Boolean,
+    onToggleExpand: () -> Unit,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (expandable) Modifier.clickable(onClick = onToggleExpand) else Modifier)
+                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LiveSourceLeadingIcon(iconBitmap, row.icon)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (busy) "${row.title}（保存中…）" else row.title,
+                    fontSize = 16.sp,
+                    color = InterfaceColors.onSurface,
+                )
+                Text(
+                    text = row.subtitle,
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+            }
+            if (expandable) {
+                Icon(
+                    Next,
+                    if (expanded) "收起详情" else "展开详情",
+                    tint = InterfaceColors.onSurfaceVariantSummary,
+                    modifier = Modifier.size(18.dp).rotate(if (expanded) 90f else 0f),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Switch(checked = row.checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 56.dp, end = 16.dp, top = 0.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                val sid = row.officialSid
+                if (sid != null) {
+                    Text(
+                        text = "官方卡片 ID：$sid",
+                        fontSize = 11.sp,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                    )
+                }
+                Text(
+                    text = when {
+                        iconBitmap != null -> "已加载官方图标（来自智慧服务卡包）"
+                        iconPayload -> "官方图标不可用，已使用本地矢量图标"
+                        iconLoading -> "正在向智慧服务请求官方图标…"
+                        iconFailed -> "官方图标不可用，已使用本地矢量图标"
+                        !remoteReady -> "需连接 LSPosed 远程配置后才能请求官方图标"
+                        else -> "正在准备官方图标…"
+                    },
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveSourceLeadingIcon(bitmap: ImageBitmap?, kind: LiveSourceIconKind) {
+    Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "官方图标",
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(7.dp)),
+            )
+        } else {
+            Icon(
+                liveSourceIcon(kind),
+                null,
+                tint = InterfaceColors.onSurfaceVariantSummary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+/** Decodes an already-validated official icon frame; any decoding problem falls back to the glyph. */
+private fun decodeLiveIconBitmap(base64: String): ImageBitmap? = runCatching {
+    val bytes = java.util.Base64.getDecoder().decode(base64)
+    if (bytes.isEmpty() || bytes.size > LiveIconWire.MAX_BINARY_BYTES) return@runCatching null
+    if (LiveIconWire.sniffMime(bytes).isEmpty()) return@runCatching null
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}.getOrNull()
+
+private fun appLabelResolver(context: Context): LiveAppResolver {
+    val pm = context.packageManager
+    val cache = HashMap<String, LiveAppInfo?>()
+    return LiveAppResolver { pkg ->
+        if (cache.containsKey(pkg)) cache[pkg] else {
+            val info = runCatching {
+                val application = pm.getApplicationInfo(pkg, 0)
+                LiveAppInfo(pm.getApplicationLabel(application).toString().ifBlank { pkg })
+            }.getOrNull()
+            cache[pkg] = info
+            info
         }
     }
 }
@@ -3110,6 +3433,7 @@ private fun LazyListScope.purificationPage(
 private fun LazyListScope.healthTrimPage(
     state: WatchLinkUiState,
     onSwitches: (List<String>, Boolean) -> Unit,
+    onItems: (List<String>, Boolean) -> Unit,
 ) {
     val config = state.healthTrim
     val canSave = state.scope?.remotePrefsSupported() == true && !state.healthTrimSaving
@@ -3193,6 +3517,94 @@ private fun LazyListScope.healthTrimPage(
                     enabled = canSave && config.enabled(),
                     onCheckedChange = { onSwitches(listOf(key), it) },
                 )
+            }
+        }
+    }
+
+    item("health-trim-items-title") { SectionTitle("逐项选择") }
+    item("health-trim-items-hint") {
+        BasicComponent(
+            title = "按页面逐项开关",
+            summary = "与上方分组预设叠加：分组开启后可用单项开关排除个别项目，未开启分组时也可单独点亮某一项。所有改动需停止华为运动健康后重新打开生效。",
+        )
+    }
+    HealthTrimCatalog.pages().forEach { page ->
+        item("health-trim-items-$page") {
+            HealthTrimItemsCard(
+                page = page,
+                config = config,
+                enabled = canSave && config.enabled(),
+                onItems = onItems,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HealthTrimItemsCard(
+    page: String,
+    config: HealthTrimConfig,
+    enabled: Boolean,
+    onItems: (List<String>, Boolean) -> Unit,
+) {
+    val sections = remember(page) { HealthTrimCatalog.sectionsForPage(page) }
+    val total = remember(sections) { sections.sumOf { it.items.size } }
+    val selected = sections.sumOf { section ->
+        section.items.count { item -> config.ruleEnabled(item.kind, item.key, item.legacyKey) }
+    }
+    var expanded by rememberSaveable(page) { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "逐项选择 · ${HealthTrimCatalog.pageTitle(page)}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = InterfaceColors.onSurface,
+                )
+                Text(
+                    text = "已选 $selected / $total 项",
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+            }
+            Text(
+                text = if (expanded) "收起" else "展开",
+                fontSize = 13.sp,
+                color = InterfaceColors.primary,
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(Modifier.fillMaxWidth()) {
+                sections.forEach { section ->
+                    HorizontalDivider()
+                    Text(
+                        text = section.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    section.items.forEach { item ->
+                        val keys = buildList {
+                            add(item.key)
+                            item.extraKeys?.let { addAll(it) }
+                        }
+                        SwitchRow(
+                            title = if (item.subgroup != null) "${item.subgroup} · ${item.label}" else item.label,
+                            summary = "",
+                            checked = config.ruleEnabled(item.kind, item.key, item.legacyKey),
+                            enabled = enabled,
+                            onCheckedChange = { onItems(keys, it) },
+                        )
+                    }
+                }
             }
         }
     }

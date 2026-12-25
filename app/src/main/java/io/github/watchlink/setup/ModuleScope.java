@@ -325,6 +325,18 @@ public final class ModuleScope {
         writeBooleanSwitches(copy, enabled, callback);
     }
 
+    /** Writes individual rule overrides ({@code health_trim_item.<ruleKey>}) for catalog keys. */
+    public static void writeHealthTrimItems(List<String> ruleKeys, boolean enabled, Consumer<Boolean> callback) {
+        if (ruleKeys == null || ruleKeys.isEmpty()) throw new IllegalArgumentException("Empty health trim items");
+        List<String> prefKeys = new ArrayList<>(ruleKeys.size());
+        for (String ruleKey : ruleKeys) {
+            if (!HealthTrimCatalog.isKnownKey(ruleKey))
+                throw new IllegalArgumentException("Unknown health trim item");
+            prefKeys.add(HealthTrimConfig.itemPrefKey(ruleKey));
+        }
+        writeBooleanSwitches(prefKeys, enabled, callback);
+    }
+
     private static void writeBooleanSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
         worker.execute(() -> {
             listen();
@@ -451,6 +463,120 @@ public final class ModuleScope {
 
     public static void writeRemoteIndependentDeliveryEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY, enabled, callback);
+    }
+
+    /**
+     * Persists or clears (null/empty value) one per-source gate entry or the scope default.
+     * Only keys under {@link WatchLinkPrefs#LIVE_GATE_PREFIX} are accepted; values are "on"/"off".
+     */
+    public static void writeLiveGate(String prefKey, String value, Consumer<Boolean> callback) {
+        if (prefKey == null || !prefKey.startsWith(WatchLinkPrefs.LIVE_GATE_PREFIX))
+            throw new IllegalArgumentException("Not a live-window gate preference");
+        String stored = value == null ? "" : value.trim();
+        if (!stored.isEmpty() && !io.github.watchlink.live.SourceGate.VALUE_ON.equals(stored)
+                && !io.github.watchlink.live.SourceGate.VALUE_OFF.equals(stored))
+            throw new IllegalArgumentException("Not a live-window gate value");
+        String clear = stored.isEmpty() ? prefKey : null;
+        String write = clear == null ? stored : null;
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    if (clear != null) editor.remove(clear);
+                    else editor.putString(prefKey, write);
+                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        remoteSettings = clear != null ? remoteSettings.without(clear)
+                                : remoteSettings.withValues(Map.of(prefKey, write));
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
+    }
+
+    /** Sends one bounded official-icon request frame to the UMS process. */
+    public static void writeLiveIconRequest(String requestJson, Consumer<Boolean> callback) {
+        if (io.github.watchlink.live.LiveIconWire.decodeRequest(requestJson) == null)
+            throw new IllegalArgumentException("Not a live-icon request");
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    written = prefs.edit()
+                            .putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson)
+                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
+                            .commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        remoteSettings = remoteSettings.withValues(
+                                Map.of(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson));
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
+    }
+
+    /** Mirrors one receiver-delivered catalog snapshot into the shared RemotePreferences. */
+    public static void writeLiveCatalogSnapshot(String snapshotJson, Consumer<Boolean> callback) {
+        if (snapshotJson == null || snapshotJson.isEmpty()
+                || snapshotJson.length() > io.github.watchlink.live.CatalogSnapshot.MAX_BYTES * 2
+                || !snapshotJson.startsWith("{\"v\":"))
+            throw new IllegalArgumentException("Not a live catalog snapshot");
+        writeLiveChannelValue(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT, snapshotJson, callback);
+    }
+
+    /** Mirrors one receiver-delivered official-icon response into the shared RemotePreferences. */
+    public static void writeLiveIconResponse(String responseJson, Consumer<Boolean> callback) {
+        if (io.github.watchlink.live.LiveIconWire.decodeResponse(responseJson) == null)
+            throw new IllegalArgumentException("Not a live icon response");
+        writeLiveChannelValue(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, responseJson, callback);
+    }
+
+    private static void writeLiveChannelValue(String key, String value, Consumer<Boolean> callback) {
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    written = prefs.edit()
+                            .putString(key, value)
+                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
+                            .commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        remoteSettings = remoteSettings.withValues(Map.of(key, value));
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            if (callback != null) new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
     }
 
     /** Persists the independent Game Flashback sync toggle to LSPosed RemotePreferences. */

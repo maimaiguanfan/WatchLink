@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Live configuration view for the trim submodules. Unlike WristKit's file-backed store,
  * the state is pushed from WatchLink's RemotePreferences by {@link HealthTrimBridge}.
+ * Group switches act as presets; individual {@code health_trim_item.*} switches override them.
  */
 final class TrimConfig {
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
@@ -46,7 +47,7 @@ final class TrimConfig {
     }
 
     boolean layout(String key) {
-        return key != null && state.layoutKeys().contains(key);
+        return state.layoutRule(key);
     }
 
     boolean layout(String key, boolean defaultValue) {
@@ -54,7 +55,7 @@ final class TrimConfig {
     }
 
     boolean isSportTabHidden(int pageId) {
-        return state.sportKeys().contains("tab/" + pageId);
+        return state.sportRule("tab/" + pageId, null);
     }
 
     boolean sportItem(String itemKey) {
@@ -63,13 +64,10 @@ final class TrimConfig {
 
     /**
      * WristKit's per-item default (some banners/tails were on by default) is intentionally
-     * dropped: WatchLink never hides anything until the user enables the matching group.
+     * dropped: WatchLink never hides anything until the user enables the matching group or item.
      */
     boolean sportItem(String itemKey, String legacyLayoutKey, boolean defaultValue) {
-        HealthTrimConfig current = state;
-        if (!current.enabled()) return false;
-        if (itemKey != null && current.sportKeys().contains(itemKey)) return true;
-        return legacyLayoutKey != null && current.layoutKeys().contains(legacyLayoutKey);
+        return state.sportRule(itemKey, legacyLayoutKey);
     }
 
     int countActiveTrimRules() {

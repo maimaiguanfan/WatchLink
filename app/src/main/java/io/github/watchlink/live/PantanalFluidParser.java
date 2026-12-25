@@ -24,9 +24,22 @@ public final class PantanalFluidParser {
         return pkg != null && SOFTWARE_STORE.equals(pkg.trim().toLowerCase(Locale.ROOT));
     }
 
-    /** Retain known identity even when an explicitly excluded source must close an existing card. */
-    public record Capture(String stableKey, LiveWindowPayload payload, boolean excluded) {
-        public Capture { stableKey = LiveWindowPayload.normalizeStableKey(stableKey); }
+    /**
+     * Retain known identity even when an explicitly excluded source must close an existing card.
+     * {@code legacyStableKey} is the key this card would have had before the runtime source ledger
+     * resolved its display package; when it differs, the sender closes it first so no stale card
+     * remains under the pre-learning identity.
+     */
+    public record Capture(String stableKey, LiveWindowPayload payload, boolean excluded, String legacyStableKey) {
+        public Capture {
+            stableKey = LiveWindowPayload.normalizeStableKey(stableKey);
+            String legacy = LiveWindowPayload.normalizeStableKey(legacyStableKey);
+            legacyStableKey = legacy.isEmpty() || legacy.equals(stableKey) ? null : legacy;
+        }
+
+        public Capture(String stableKey, LiveWindowPayload payload, boolean excluded) {
+            this(stableKey, payload, excluded, null);
+        }
     }
 
     private static final Set<String> SOURCE_PACKAGE_FIELDS = Set.of(
@@ -155,20 +168,19 @@ public final class PantanalFluidParser {
 
         flat.putIfAbsent("serviceId", serviceId);
         flat.putIfAbsent("serviceInstanceId", safe(serviceInstanceId));
+        LiveSourceLedger.observe(serviceId, hostPackage, dataSourcePkg(flat));
         String launchPkg = targetPackage(flat);
-        String resolvedPkg = pickDisplayPackage(launchPkg, hostPackage);
-        String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
-        if (safe(serviceInstanceId).isBlank() && !flat.ambiguous.contains("orderId")) {
-            String order = identifier(flat, "orderId");
-            if (!order.isEmpty() && isConcretePackage(resolvedPkg))
-                stableKey = "ums:order:" + DeliveryIdentity.digest(serviceId + "\0" + resolvedPkg + "\0" + order);
-        }
+        String legacyPkg = pickDisplayPackage(launchPkg, hostPackage);
+        String resolvedPkg = pickDisplayPackage(serviceId, launchPkg, hostPackage);
+        String stableKey = decisionStableKey(serviceId, serviceInstanceId, resolvedPkg, flat);
+        String legacyStableKey = decisionStableKey(serviceId, serviceInstanceId, legacyPkg, flat);
         String scene = safe(domain) + " " + safe(subDomain);
         boolean excluded = flat.excludedSource
                 || isExcludedSource(serviceId, hostPackage, launchPkg, subDomain, domain, "", flat)
                 || rejectDisplay(scene, displayEvidence(flat)) || ambiguousPickup(flat);
         return new Capture(stableKey, excluded ? null : deliveryMetadata(extractFromFields(
-                LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg, scene, flat), flat, hostPackage), excluded);
+                LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg, scene, flat), flat, hostPackage),
+                excluded, legacyStableKey);
     }
 
     /** Parses a decoded UIDataClientProto / UIDataProto JSON payload from UMS strategy push. */
@@ -191,36 +203,28 @@ public final class PantanalFluidParser {
 
         long serviceId = parseLongField(flat, "serviceId", "service_id");
         String hostPkg = firstNonEmpty(flat, "hostPackage", "host_package", "packageName", "pkgName");
+        LiveSourceLedger.observe(serviceId, hostPkg, dataSourcePkg(flat));
         String launchPkg = targetPackage(flat);
         String domain = firstNonEmpty(flat, "domain");
         String subDomain = firstNonEmpty(flat, "subDomain", "sub_domain");
         String hints = safe(widgetCode) + " " + safe(layoutName) + " " + safe(cardName);
 
-        String resolvedPkg = pickDisplayPackage(launchPkg, nonEmpty(hostPkg) ? hostPkg : fallbackPackage);
-        String stableKey;
+        String fallbackPkg = nonEmpty(hostPkg) ? hostPkg : fallbackPackage;
+        String legacyPkg = pickDisplayPackage(launchPkg, fallbackPkg);
+        String resolvedPkg = pickDisplayPackage(serviceId, launchPkg, fallbackPkg);
         String inst = identifier(flat, "serviceInstanceId", "instanceId");
         String order = flat.ambiguous.contains("orderId") ? "" : identifier(flat, "orderId");
         boolean ambiguousInstance = flat.ambiguous.stream().anyMatch(IDENTITY_FIELDS::contains);
-        if (serviceId > 0 && !inst.isEmpty() && !ambiguousInstance) {
-            stableKey = buildDecisionStableKey(serviceId, inst, resolvedPkg);
-        } else if (!order.isEmpty() && isConcretePackage(resolvedPkg)) {
-            stableKey = "ums:push:order:" + DeliveryIdentity.digest(resolvedPkg + "\0" + order);
-        } else if (cardId > 0) {
-            stableKey = "ums:push:cid:" + cardId + ":" + DeliveryIdentity.digest(resolvedPkg + "\0" + safe(widgetCode)).substring(0, 16);
-        } else if (nonEmpty(widgetCode)) {
-            stableKey = "ums:push:widget:" + DeliveryIdentity.digest(resolvedPkg + "\0" + widgetCode.trim());
-        } else if (cardType > 0) {
-            stableKey = "ums:push:type:" + cardType + ":" + DeliveryIdentity.digest(resolvedPkg).substring(0, 16);
-        } else {
-            return new Capture("", null, false);
-        }
+        String stableKey = pushStableKey(cardType, cardId, widgetCode, serviceId, inst, order, ambiguousInstance, resolvedPkg);
+        if (stableKey.isEmpty()) return new Capture("", null, false);
+        String legacyStableKey = pushStableKey(cardType, cardId, widgetCode, serviceId, inst, order, ambiguousInstance, legacyPkg);
         boolean excluded = flat.excludedSource || isExcludedPackage(fallbackPackage)
                 || isExcludedSource(serviceId, hostPkg, launchPkg, subDomain, domain, hints, flat)
                 || rejectDisplay(domain + " " + subDomain + " " + hints, displayEvidence(flat)) || ambiguousPickup(flat);
         return new Capture(stableKey, excluded ? null : deliveryMetadata(extractFromFields(
                 LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg,
                 domain + " " + subDomain + " " + hints, flat), flat,
-                nonEmpty(hostPkg) ? hostPkg : fallbackPackage), excluded);
+                fallbackPkg), excluded, legacyStableKey);
     }
 
     /** Parses an Android 16/17 promoted live notification captured in Health :DaemonService (Channel A). */
@@ -405,7 +409,7 @@ public final class PantanalFluidParser {
         merged.put("capsuleContent", capContent);
         if (!progressIndeterminate && progressMax > 0 && progress >= 0)
             merged.put("progressPercent", Math.min(100, Math.round((progress * 100.0) / progressMax)));
-        return deliveryMetadata(buildPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, current, merged),
+        return deliveryMetadata(buildPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, current, merged, null),
                 config, originPackage);
     }
 
@@ -621,8 +625,56 @@ public final class PantanalFluidParser {
 
     private static LiveWindowPayload extractFromFields(
             String source, String stableKey, String packageName, String scene, Map<String, Object> flat) {
-        SceneKind kind = classifyScene(scene, packageName, displayEvidence(flat), flat);
-        return kind == null ? null : buildPayload(source, stableKey, packageName, kind, flat);
+        UpkArchive.Profile profile = LiveWindowPayload.SOURCE_UMS.equals(source) ? slotProfile(flat) : null;
+        String evidence = displayEvidence(flat);
+        if (profile != null) {
+            String slotEvidence = profileEvidence(profile, flat);
+            if (!slotEvidence.isEmpty()) evidence = slotEvidence + " " + evidence;
+        }
+        SceneKind kind = classifyScene(scene, packageName, evidence, flat);
+        if (kind == null) return null;
+        return buildPayload(source, stableKey, packageName, kind, flat, profile);
+    }
+
+    /** Concatenated slot-profile text used as classification evidence when display keys are non-standard. */
+    private static String profileEvidence(UpkArchive.Profile profile, Map<String, Object> flat) {
+        StringBuilder out = new StringBuilder();
+        for (List<String> fields : List.of(profile.titleFields(), profile.bodyFields(),
+                profile.capsuleTitleFields(), profile.capsuleContentFields())) {
+            String value = profileValue(fields, flat);
+            if (value.isEmpty()) continue;
+            if (out.length() > 0) out.append(' ');
+            out.append(value);
+        }
+        return out.toString();
+    }
+
+    /** Slot profile for this card's serviceId from the scanned upk catalog (null when absent/disabled). */
+    private static UpkArchive.Profile slotProfile(Map<String, Object> flat) {
+        if (!UpkScanner.profileEnabled()) return null;
+        long serviceId = parseLongField(flat, "serviceId", "service_id");
+        if (serviceId <= 0) return null;
+        return UpkScanner.current().profile(String.valueOf(serviceId));
+    }
+
+    /** First ranked profile field with a non-blank string value in the flat ui-data. */
+    private static String profileValue(List<String> fields, Map<String, Object> flat) {
+        if (fields == null || fields.isEmpty()) return "";
+        for (String field : fields) {
+            Object value = flat.get(field);
+            if (value instanceof String text && !text.isBlank()) return text.trim();
+        }
+        return "";
+    }
+
+    /** First ranked progress field with a usable numeric value; -1 when none matches. */
+    private static int profileProgress(List<String> fields, Map<String, Object> flat) {
+        if (fields == null || fields.isEmpty()) return -1;
+        for (String field : fields) {
+            int value = extractProgress(flat, field, "");
+            if (value >= 0) return value;
+        }
+        return -1;
     }
 
     private static String primaryTitle(Map<String, Object> flat) {
@@ -645,11 +697,18 @@ public final class PantanalFluidParser {
     }
 
     /** UMS display fields are authoritative. Reconstruct missing presentation only from matching business fields. */
-    private static LiveWindowPayload buildPayload(String source, String key, String pkg, SceneKind kind, Map<String, Object> flat) {
-        String title = primaryTitle(flat);
-        String text = primaryText(flat);
-        String left = firstNonEmpty(flat, "capsuleTitle", "capsuleTextLeft", "capsuleContent1");
-        String right = firstNonEmpty(flat, "capsuleContent", "capsuleTextRight", "capsuleContent2");
+    private static LiveWindowPayload buildPayload(String source, String key, String pkg, SceneKind kind,
+            Map<String, Object> flat, UpkArchive.Profile profile) {
+        // Presentation-labelled ui_data fields stay authoritative; the slot profile (ranked candidates
+        // from the template's pages/*.json) fills gaps when a template binds non-standard field names.
+        String title = firstNonEmptyStr(primaryTitle(flat),
+                profileValue(profile == null ? null : profile.titleFields(), flat));
+        String text = firstNonEmptyStr(primaryText(flat),
+                profileValue(profile == null ? null : profile.bodyFields(), flat));
+        String left = firstNonEmptyStr(firstNonEmpty(flat, "capsuleTitle", "capsuleTextLeft", "capsuleContent1"),
+                profileValue(profile == null ? null : profile.capsuleTitleFields(), flat));
+        String right = firstNonEmptyStr(firstNonEmpty(flat, "capsuleContent", "capsuleTextRight", "capsuleContent2"),
+                profileValue(profile == null ? null : profile.capsuleContentFields(), flat));
         boolean ums = LiveWindowPayload.SOURCE_UMS.equals(source);
         boolean fillLeft = !ums || left.isEmpty();
         boolean fillRight = !ums || right.isEmpty();
@@ -660,6 +719,7 @@ public final class PantanalFluidParser {
         String fallbackText = status;
         String pickupIdentity = "";
         int progress = progress(flat);
+        if (progress < 0 && profile != null) progress = profileProgress(profile.progressFields(), flat);
         switch (kind) {
             case GAME_FLASHBACK -> {
                 int seconds = extractCountdownSecondsField(flat);
@@ -1013,6 +1073,43 @@ public final class PantanalFluidParser {
             return "ums:" + serviceId + ":" + (inst.isEmpty() ? "default" : inst);
         }
         return "ums:pkg:" + DeliveryIdentity.digest(pkg + "\0" + (inst.isEmpty() ? "default" : inst));
+    }
+
+    private static String decisionStableKey(long serviceId, String serviceInstanceId, String resolvedPkg, Fields flat) {
+        String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
+        if (safe(serviceInstanceId).isBlank() && !flat.ambiguous.contains("orderId")) {
+            String order = identifier(flat, "orderId");
+            if (!order.isEmpty() && isConcretePackage(resolvedPkg))
+                stableKey = "ums:order:" + DeliveryIdentity.digest(serviceId + "\0" + resolvedPkg + "\0" + order);
+        }
+        return stableKey;
+    }
+
+    private static String pushStableKey(int cardType, int cardId, String widgetCode, long serviceId,
+            String inst, String order, boolean ambiguousInstance, String resolvedPkg) {
+        if (serviceId > 0 && !inst.isEmpty() && !ambiguousInstance) {
+            return buildDecisionStableKey(serviceId, inst, resolvedPkg);
+        } else if (!order.isEmpty() && isConcretePackage(resolvedPkg)) {
+            return "ums:push:order:" + DeliveryIdentity.digest(resolvedPkg + "\0" + order);
+        } else if (cardId > 0) {
+            return "ums:push:cid:" + cardId + ":" + DeliveryIdentity.digest(resolvedPkg + "\0" + safe(widgetCode)).substring(0, 16);
+        } else if (nonEmpty(widgetCode)) {
+            return "ums:push:widget:" + DeliveryIdentity.digest(resolvedPkg + "\0" + widgetCode.trim());
+        } else if (cardType > 0) {
+            return "ums:push:type:" + cardType + ":" + DeliveryIdentity.digest(resolvedPkg).substring(0, 16);
+        }
+        return "";
+    }
+
+    /** UMS ui-data options carry the real source app package beside generic host placeholders. */
+    private static String dataSourcePkg(Map<String, Object> flat) {
+        return firstNonEmpty(flat, "dataSourcePkgName", "data_source_pkg_name", "dataSourcePkg", "data_source_pkg");
+    }
+
+    private static String pickDisplayPackage(long serviceId, String launchPkg, String hostPkg) {
+        String learned = LiveSourceLedger.bestPkg(serviceId);
+        if (learned != null) return learned;
+        return pickDisplayPackage(launchPkg, hostPkg);
     }
 
     private static String pickDisplayPackage(String launchPkg, String hostPkg) {
