@@ -35,6 +35,8 @@ public final class LiveSourceLedger {
     private static final int MAX_PACKAGES_PER_SERVICE = 8;
     private static final long FLUSH_INTERVAL_MS = 30_000L;
     private static final int FLUSH_PENDING_THRESHOLD = 16;
+    /** lastSeen-only refreshes (e.g. after the weight cap) are persisted at a slower cadence. */
+    private static final long TOUCH_FLUSH_INTERVAL_MS = 5 * 60_000L;
 
     /** Persistence seam; the hook process backs it with a file in the UMS no-backup dir. */
     public interface Backend {
@@ -132,6 +134,9 @@ public final class LiveSourceLedger {
                 if (pendingChanges >= FLUSH_PENDING_THRESHOLD || now - lastFlushMs >= FLUSH_INTERVAL_MS) {
                     flushLocked(now);
                 }
+            } else if (touched && now - lastFlushMs >= TOUCH_FLUSH_INTERVAL_MS) {
+                // Keep persisted lastSeen fresh so a restart does not treat an active source as stale.
+                flushLocked(now);
             }
         }
     }

@@ -42,6 +42,25 @@ public class UpkArchiveTest {
         assertEquals(java.util.List.of("progress", "percentValue"), parsed.profile().progressFields());
     }
 
+    @Test public void deepTemplateTreesParseBeyondDefaultJsonDepth() throws Exception {
+        StringBuilder open = new StringBuilder();
+        StringBuilder close = new StringBuilder();
+        for (int i = 0; i < 18; i++) {
+            open.append("{\"type\":\"div\",\"attr\":{},\"children\":[");
+            close.append("]}");
+        }
+        String page = "{\"template\":[{\"type\":\"card-template\",\"attr\":{},\"children\":["
+                + "{\"type\":\"compact\",\"attr\":{},\"children\":[{\"type\":\"text\",\"attr\":{\"value\":\"{{deepTitle}}\"}}]},"
+                + open + "{\"type\":\"text\",\"attr\":{\"value\":\"{{deepContent}}\"}}" + close
+                + "]}]}";
+        byte[] bytes = UpkTestFixtures.upk(UpkTestFixtures.GAME_CONFIG,
+                java.util.Map.of("pages/index.json", page));
+        UpkArchive.Parsed parsed = UpkArchive.parse(bytes);
+        assertNotNull(parsed.profile());
+        assertTrue(parsed.profile().titleFields().contains("deepTitle"));
+        assertTrue(parsed.profile().bodyFields().contains("deepContent"));
+    }
+
     @Test public void literalNameIsUsedAsIs() throws Exception {
         byte[] bytes = UpkTestFixtures.upk("""
                 {"identifier":{"id":"9001","url":"com.oplus.weather.rain","name":"降雨提醒"},

@@ -27,12 +27,10 @@ public final class CatalogBroadcastReceiver extends BroadcastReceiver {
         String snapshot = intent.getStringExtra(CatalogTransport.EXTRA_SNAPSHOT);
         if (snapshot == null || snapshot.isEmpty() || snapshot.length() > MAX_SNAPSHOT_CHARS) return;
         if (!snapshot.startsWith("{\"v\":")) return;
-        int senderUid;
-        if (Build.VERSION.SDK_INT >= 34) {
-            senderUid = getSentFromUid();
-        } else {
-            senderUid = intent.getIntExtra(CatalogTransport.EXTRA_SENDER_UID, -1);
-        }
+        // Sender UID comes from the system on API 34+; older releases cannot attest the sender,
+        // and the module only ships on ColorOS 17, so reject instead of trusting intent extras.
+        if (Build.VERSION.SDK_INT < 34) return;
+        int senderUid = getSentFromUid();
         String[] packages;
         try {
             packages = context.getPackageManager().getPackagesForUid(senderUid);

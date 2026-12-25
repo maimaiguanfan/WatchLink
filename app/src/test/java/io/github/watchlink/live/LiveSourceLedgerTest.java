@@ -113,6 +113,25 @@ public class LiveSourceLedgerTest {
                         .map(LiveSourceLedger.SourceWeight::pkg).toList());
     }
 
+    @Test public void lastSeenRefreshesPersistAfterWeightCap() {
+        MemoryBackend backend = new MemoryBackend();
+        LiveSourceLedger.install(backend);
+        long t = 100_000_000L;
+        long step = LiveSourceLedger.OBSERVATION_COOLDOWN_MS;
+        int rounds = LiveSourceLedger.MAX_PACKAGE_WEIGHT / LiveSourceLedger.HOST_PACKAGE_WEIGHT;
+        for (int i = 0; i < rounds; i++) {
+            LiveSourceLedger.observe(706L, "com.a.app", "", t + i * step);
+        }
+        assertEquals(LiveSourceLedger.MAX_PACKAGE_WEIGHT,
+                LiveSourceLedger.snapshot().get(706L).get(0).weight());
+        long late = t + rounds * step + 10_000L;
+        LiveSourceLedger.observe(706L, "com.a.app", "", late);
+        long later = late + 5 * 60_000L + 1_000L;
+        LiveSourceLedger.observe(706L, "com.a.app", "", later);
+        assertTrue("expected persisted lastSeen " + later + " in " + backend.blob,
+                backend.blob.contains("|" + later));
+    }
+
     @Test public void legacyFourFieldBlobStillLoads() {
         MemoryBackend backend = new MemoryBackend();
         backend.blob = "705|com.a.app|3|1000";

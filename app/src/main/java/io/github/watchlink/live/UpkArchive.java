@@ -78,6 +78,9 @@ public final class UpkArchive {
     /** Legacy flat-key region: the nearest "region":{ before a binding. */
     private static final Pattern REGION = Pattern.compile("\"([A-Za-z0-9_]+)\"\\s*:\\s*\\{");
     private static final int MAX_ZIP_ENTRY_BYTES = 512 * 1024;
+    /** Real card templates nest deeper than the default SimpleJson depth (observed up to 20). */
+    private static final int PAGE_MAX_CHARS = 512 * 1024;
+    private static final int PAGE_MAX_DEPTH = 48;
 
     public static Parsed parse(byte[] zipBytes) {
         if (zipBytes == null || zipBytes.length == 0) return Parsed.EMPTY;
@@ -220,7 +223,7 @@ public final class UpkArchive {
     private static void collectPageBinds(String json, List<String[]> valueBinds, List<String[]> percentBinds) {
         Map<String, Object> root = null;
         try {
-            root = SimpleJson.parseObject(json);
+            root = SimpleJson.parseObject(json, PAGE_MAX_CHARS, PAGE_MAX_DEPTH);
         } catch (RuntimeException ignored) {
             root = null;
         }

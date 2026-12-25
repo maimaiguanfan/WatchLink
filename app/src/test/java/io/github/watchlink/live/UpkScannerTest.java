@@ -116,14 +116,25 @@ public class UpkScannerTest {
         assertEquals(0L, state.scannedAt);
     }
 
-    @Test public void emptyStorePublishesEmptyCatalog() throws Exception {
+    @Test public void emptyStoreDoesNotPublishOrPersistState() throws Exception {
         File store = temp.newFolder("empty-store");
         MemoryState state = new MemoryState();
         UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
-        UpkScanner.Catalog catalog = scanner.scanIfNeeded();
-        assertNotNull(catalog);
-        assertTrue(catalog.cards().isEmpty());
-        assertTrue(catalog.profiles().isEmpty());
+        assertNull(scanner.scanIfNeeded());
+        assertFalse(scanner.scannedInProcess());
+        assertEquals(0L, state.scannedAt);
+        assertEquals("", state.fingerprint);
+        assertSame(UpkScanner.Catalog.EMPTY, UpkScanner.current());
+    }
+
+    @Test public void allCorruptStoreLeavesStateUntouched() throws Exception {
+        File store = temp.newFolder("corrupt-store");
+        write(store, "a-bad.upk", "garbage".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNull(scanner.scanIfNeeded());
+        assertFalse(scanner.scannedInProcess());
+        assertEquals(0L, state.scannedAt);
     }
 
     @Test public void corruptFileIsSkippedWithoutFailingTheScan() throws Exception {

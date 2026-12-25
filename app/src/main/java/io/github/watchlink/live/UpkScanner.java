@@ -22,8 +22,8 @@ import java.util.function.LongSupplier;
  * periodically (and on card events), so a changed store is picked up quickly; an unchanged store
  * is rescanned at most every 6 hours. The first check in each process always scans: the
  * published catalog lives in memory, so a process restart must not skip the rebuild while the
- * persisted fingerprint still matches. Missing/unreadable stores leave the previous catalog
- * untouched.
+ * persisted fingerprint still matches. Missing/unreadable stores and scans yielding no card
+ * at all leave the previous catalog untouched and are retried on the next check.
  */
 public final class UpkScanner {
     public static final long RESCAN_INTERVAL_MS = 6L * 3600_000L;
@@ -122,7 +122,7 @@ public final class UpkScanner {
         return scannedInProcess;
     }
 
-    /** Rescans unconditionally (still requires a readable store). */
+    /** Rescans unconditionally; null when the store is unreadable or yields no card. */
     public Catalog scanNow() {
         File[] files = upkFiles();
         if (files == null) return null;
@@ -152,6 +152,10 @@ public final class UpkScanner {
             }
         }
         Catalog catalog = new Catalog(profiles, cards);
+        // An empty result (store still empty, or every file unreadable/corrupt) is not a
+        // trustworthy catalog: keep the previous one, do not mark scanned, and retry on the
+        // next check instead of overwriting the UI snapshot or skipping for 6 hours.
+        if (cards.isEmpty()) return null;
         publish(catalog);
         scannedInProcess = true;
         if (state != null) {
