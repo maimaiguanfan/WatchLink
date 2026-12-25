@@ -15,6 +15,7 @@ import io.github.watchlink.live.AndroidIconDownscaler;
 import io.github.watchlink.live.CatalogSnapshot;
 import io.github.watchlink.live.CatalogTransport;
 import io.github.watchlink.live.LiveIconService;
+import io.github.watchlink.live.LiveIconWire;
 import io.github.watchlink.live.LiveGateKey;
 import io.github.watchlink.live.LiveGatePolicy;
 import io.github.watchlink.live.LiveWindowPayload;
@@ -286,6 +287,12 @@ final class UmsFluidBridge {
     /** Answers one UI icon request: reads the scanned package's official icon and replies on the worker. */
     private void handleLiveIconRequestOnWorker(String request) {
         if (!installed) return;
+        // An unaddressable frame cannot be replied to: writing an empty-req error would only
+        // risk overwriting the response of a valid in-flight request in the shared pref.
+        if (LiveIconWire.decodeRequest(request) == null) {
+            ProbeLog.info("UMS_ICON_REQUEST_INVALID");
+            return;
+        }
         String response;
         try {
             response = iconService.handle(request, UpkScanner.current(),

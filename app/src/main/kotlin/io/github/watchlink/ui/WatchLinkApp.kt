@@ -1168,11 +1168,12 @@ private fun LiveSourcesContent(
                         val expandable = sid != null
                         val expanded = expandable && expandedRow == rowId
                         val iconBase64 = sid?.let { sources.officialIcons[it] }
+                        val iconBitmap = remember(iconBase64) { iconBase64?.let(::decodeLiveIconBitmap) }
                         val iconLoaded = iconBase64 != null
                         val iconLoading = sid != null && (sources.iconTask?.sid == sid || sid in sources.iconQueue)
                         val iconFailed = sid != null && sid in sources.iconFailed
                         LaunchedEffect(expanded, remoteReady, sid, iconLoaded, iconFailed) {
-                            if (expanded && remoteReady && sid != null && !iconLoaded && !iconFailed) {
+                            if (expanded && remoteReady && !iconLoaded && !iconFailed) {
                                 onLiveSourceIconRequest(sid)
                             }
                         }
@@ -1182,7 +1183,8 @@ private fun LiveSourcesContent(
                             enabled = enabled,
                             expandable = expandable,
                             expanded = expanded,
-                            iconBase64 = iconBase64,
+                            iconBitmap = iconBitmap,
+                            iconPayload = iconLoaded,
                             iconLoading = iconLoading,
                             iconFailed = iconFailed,
                             remoteReady = remoteReady,
@@ -1212,7 +1214,8 @@ private fun LiveSourceSwitchRow(
     enabled: Boolean,
     expandable: Boolean,
     expanded: Boolean,
-    iconBase64: String?,
+    iconBitmap: ImageBitmap?,
+    iconPayload: Boolean,
     iconLoading: Boolean,
     iconFailed: Boolean,
     remoteReady: Boolean,
@@ -1227,7 +1230,7 @@ private fun LiveSourceSwitchRow(
                 .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiveSourceLeadingIcon(iconBase64, row.icon)
+            LiveSourceLeadingIcon(iconBitmap, row.icon)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1269,7 +1272,8 @@ private fun LiveSourceSwitchRow(
                 }
                 Text(
                     text = when {
-                        iconBase64 != null -> "已加载官方图标（来自智慧服务卡包）"
+                        iconBitmap != null -> "已加载官方图标（来自智慧服务卡包）"
+                        iconPayload -> "官方图标不可用，已使用本地矢量图标"
                         iconLoading -> "正在向智慧服务请求官方图标…"
                         iconFailed -> "官方图标不可用，已使用本地矢量图标"
                         !remoteReady -> "需连接 LSPosed 远程配置后才能请求官方图标"
@@ -1284,8 +1288,7 @@ private fun LiveSourceSwitchRow(
 }
 
 @Composable
-private fun LiveSourceLeadingIcon(iconBase64: String?, kind: LiveSourceIconKind) {
-    val bitmap = remember(iconBase64) { iconBase64?.let { decodeLiveIconBitmap(it) } }
+private fun LiveSourceLeadingIcon(bitmap: ImageBitmap?, kind: LiveSourceIconKind) {
     Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(

@@ -9,10 +9,32 @@ import java.io.ByteArrayOutputStream;
  * Android bitmap downscaler for the UMS process: decodes an oversized raster icon, tries
  * progressively smaller sizes and WebP qualities until the payload fits the byte budget.
  * Only touches Android's in-process bitmap APIs; no Context, files or framework hooks.
+ *
+ * <p>Decoding is bounded in two passes: bounds are inspected first and implausible or
+ * decompression-bomb dimensions are rejected, then the bitmap is decoded with a power-of-two
+ * {@code inSampleSize} so the in-memory bitmap stays small before the resize loop runs.</p>
  */
 public final class AndroidIconDownscaler implements LiveIconService.Downscaler {
     private static final int[] SIZES = {96, 80, 64, 56, 48, 40, 32, 24};
     private static final int[] QUALITIES = {85, 72, 60};
+    static final int MAX_SOURCE_DIMENSION = 4096;
+    static final long MAX_SOURCE_PIXELS = 16L * 1024 * 1024;
+    /** Decoded longest edge is kept in [MIN_DECODE_EDGE, 2 * MIN_DECODE_EDGE) before scaling. */
+    static final int MIN_DECODE_EDGE = 128;
+
+    static boolean acceptableBounds(int width, int height) {
+        return width > 0 && height > 0
+                && width <= MAX_SOURCE_DIMENSION && height <= MAX_SOURCE_DIMENSION
+                && (long) width * height <= MAX_SOURCE_PIXELS;
+    }
+
+    /** Largest power-of-two sample that keeps the decoded edge at least {@link #MIN_DECODE_EDGE}. */
+    static int sampleSizeFor(int width, int height) {
+        int maxEdge = Math.max(width, height);
+        int sample = 1;
+        while (maxEdge / (sample * 2) >= MIN_DECODE_EDGE) sample *= 2;
+        return sample;
+    }
 
     @Override
     @SuppressWarnings("deprecation")
@@ -20,7 +42,14 @@ public final class AndroidIconDownscaler implements LiveIconService.Downscaler {
         if (source == null || source.length == 0 || maxBytes <= 0) return null;
         Bitmap decoded;
         try {
-            decoded = BitmapFactory.decodeByteArray(source, 0, source.length);
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(source, 0, source.length, bounds);
+            if (!acceptableBounds(bounds.outWidth, bounds.outHeight)) return null;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight);
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            decoded = BitmapFactory.decodeByteArray(source, 0, source.length, options);
         } catch (RuntimeException | OutOfMemoryError failure) {
             return null;
         }

@@ -314,6 +314,29 @@ class LiveSourceModelTest {
     }
 
     @Test
+    fun officialSidFollowsTheRowsPrimaryGroupInsteadOfCardOrder() {
+        val json = snapshotJson(
+            cards = listOf(
+                UpkArchive.Card("201", "天气提醒", listOf("weather")),
+                UpkArchive.Card("202", "美团外卖一", listOf("takeout")),
+                UpkArchive.Card("203", "美团外卖二", listOf("takeout")),
+            ),
+            sources = listOf(
+                "201" to "com.sankuai.meituan",
+                "202" to "com.sankuai.meituan",
+                "203" to "com.sankuai.meituan",
+            ),
+        )
+        val list = LiveSourceModel.build(
+            json, emptyMap(), SourceGate.UNSET, resolver("com.sankuai.meituan" to "美团"),
+        )
+        val row = list.row("美团")
+        assertEquals("外卖", list.sections.first { section -> section.rows.any { it.title == "美团" } }.title)
+        assertEquals(LiveSourceIconKind.PACKAGE, row.icon)
+        assertEquals("202", row.officialSid)
+    }
+
+    @Test
     fun everyOfficialDomainGroupMapsToADedicatedLocalGlyphKind() {
         val expected = mapOf(
             "外卖" to LiveSourceIconKind.PACKAGE,

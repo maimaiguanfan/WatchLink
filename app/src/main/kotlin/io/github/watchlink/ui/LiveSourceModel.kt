@@ -2,6 +2,7 @@ package io.github.watchlink.ui
 
 import io.github.watchlink.live.CatalogSnapshot
 import io.github.watchlink.live.SourceGate
+import io.github.watchlink.live.UpkArchive
 import java.text.Collator
 import java.util.Locale
 
@@ -146,17 +147,24 @@ internal object LiveSourceModel {
     private class AppEntry(val pkg: String) {
         val cardNames = LinkedHashSet<String>()
         val domains = LinkedHashMap<String, Int>()
-        var officialSid: String? = null
+        private val groupSids = LinkedHashMap<String, String>()
+        private var firstSid: String? = null
 
-        fun addCard(name: String?) {
-            val trimmed = name?.trim().orEmpty()
+        fun addCard(sid: String, card: UpkArchive.Card) {
+            if (firstSid == null) firstSid = sid
+            val trimmed = card.name()?.trim().orEmpty()
             if (trimmed.isNotEmpty()) cardNames.add(trimmed)
+            for (domain in card.domains()) {
+                val key = domain?.trim()?.lowercase(Locale.US).orEmpty()
+                if (key.isEmpty()) continue
+                domains[key] = (domains[key] ?: 0) + 1
+                val group = DOMAIN_GROUPS[key] ?: continue
+                if (group !in groupSids) groupSids[group] = sid
+            }
         }
 
-        fun addDomain(domain: String?) {
-            val key = domain?.trim()?.lowercase(Locale.US).orEmpty()
-            if (key.isNotEmpty()) domains[key] = (domains[key] ?: 0) + 1
-        }
+        /** First card matching the row's primary group, so the official icon matches its glyph. */
+        fun officialSidFor(group: String): String? = groupSids[group] ?: firstSid
     }
 
     fun build(
@@ -182,9 +190,7 @@ internal object LiveSourceModel {
             ownedSids.add(sid)
             val entry = apps.getOrPut(pkg) { AppEntry(pkg) }
             val card = catalog[sid] ?: continue
-            if (entry.officialSid == null) entry.officialSid = sid
-            entry.addCard(card.name())
-            for (domain in card.domains()) entry.addDomain(domain)
+            entry.addCard(sid, card)
         }
 
         var hiddenFiltered = 0
@@ -250,7 +256,7 @@ internal object LiveSourceModel {
                 checked = isChecked(gate, defaultGate),
                 gate = gate,
                 icon = iconForGroup(group),
-                officialSid = entry.officialSid,
+                officialSid = entry.officialSidFor(group),
             )
             if (!matches(needle, row, entry.pkg, names)) continue
             appRowsByGroup.getOrPut(group) { ArrayList() }.add(row)
