@@ -1,0 +1,116 @@
+package io.github.watchlink.live;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.After;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import static org.junit.Assert.*;
+
+public class UpkScannerTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+    private static final class MemoryState implements UpkScanner.StateStore {
+        String fingerprint = "";
+        long scannedAt;
+
+        @Override public String fingerprint() {
+            return fingerprint;
+        }
+
+        @Override public long scannedAt() {
+            return scannedAt;
+        }
+
+        @Override public void save(String newFingerprint, long at) {
+            fingerprint = newFingerprint;
+            scannedAt = at;
+        }
+    }
+
+    @After public void tearDown() {
+        UpkScanner.clearPublished();
+    }
+
+    private static void write(File dir, String name, byte[] bytes) throws Exception {
+        Files.write(new File(dir, name).toPath(), bytes);
+    }
+
+    @Test public void scansUpkFilesAndPublishesCatalog() throws Exception {
+        File store = temp.newFolder("store");
+        write(store, "a.upk", UpkTestFixtures.gameUpk());
+        write(store, "b.upk", UpkTestFixtures.simpleUpk("9001", "降雨提醒"));
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+
+        UpkScanner.Catalog catalog = scanner.scanIfNeeded();
+        assertNotNull(catalog);
+        assertEquals(2, catalog.cards().size());
+        assertEquals("游戏倒计时", catalog.card("536878737").name());
+        assertEquals("降雨提醒", catalog.card("9001").name());
+        assertNotNull(catalog.profile("536878737"));
+        assertNull(catalog.profile("9001"));
+        assertSame(catalog, UpkScanner.current());
+        assertEquals(1_000L, state.scannedAt);
+        assertFalse(state.fingerprint.isEmpty());
+    }
+
+    @Test public void skipsWhenFingerprintUnchangedWithinInterval() throws Exception {
+        File store = temp.newFolder("store");
+        write(store, "a.upk", UpkTestFixtures.gameUpk());
+        MemoryState state = new MemoryState();
+        AtomicLong clock = new AtomicLong(1_000L);
+        UpkScanner scanner = new UpkScanner(store, state, clock::get, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNotNull(scanner.scanIfNeeded());
+        assertNull(scanner.scanIfNeeded());
+        clock.set(1_000L + UpkScanner.RESCAN_INTERVAL_MS - 1);
+        assertNull(scanner.scanIfNeeded());
+        clock.set(1_000L + UpkScanner.RESCAN_INTERVAL_MS);
+        assertNotNull(scanner.scanIfNeeded());
+    }
+
+    @Test public void rescansWhenStoreChangesWithinInterval() throws Exception {
+        File store = temp.newFolder("store");
+        write(store, "a.upk", UpkTestFixtures.gameUpk());
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNotNull(scanner.scanIfNeeded());
+        assertNull(scanner.scanIfNeeded());
+        write(store, "b.upk", UpkTestFixtures.simpleUpk("9001", "降雨提醒"));
+        UpkScanner.Catalog rescan = scanner.scanIfNeeded();
+        assertNotNull(rescan);
+        assertEquals(2, rescan.cards().size());
+    }
+
+    @Test public void missingStoreLeavesStateUntouched() {
+        File store = temp.getRoot().toPath().resolve("missing").toFile();
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNull(scanner.scanIfNeeded());
+        assertEquals(0L, state.scannedAt);
+    }
+
+    @Test public void emptyStorePublishesEmptyCatalog() throws Exception {
+        File store = temp.newFolder("empty-store");
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        UpkScanner.Catalog catalog = scanner.scanIfNeeded();
+        assertNotNull(catalog);
+        assertTrue(catalog.cards().isEmpty());
+        assertTrue(catalog.profiles().isEmpty());
+    }
+
+    @Test public void corruptFileIsSkippedWithoutFailingTheScan() throws Exception {
+        File store = temp.newFolder("store");
+        write(store, "a-bad.upk", "garbage".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        write(store, "b-good.upk", UpkTestFixtures.simpleUpk("9001", "降雨提醒"));
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        UpkScanner.Catalog catalog = scanner.scanIfNeeded();
+        assertNotNull(catalog);
+        assertEquals(1, catalog.cards().size());
+        assertEquals("降雨提醒", catalog.card("9001").name());
+    }
+}

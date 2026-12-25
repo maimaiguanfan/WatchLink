@@ -252,6 +252,11 @@ final class HostSettings {
         return remote != null;
     }
 
+    /** Shared LSPosed RemotePreferences when available (null otherwise). */
+    SharedPreferences remotePreferences() {
+        return remote;
+    }
+
     boolean isEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_ENABLED);
     }

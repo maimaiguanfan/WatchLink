@@ -1,0 +1,68 @@
+package io.github.watchlink.live;
+
+import java.nio.charset.StandardCharsets;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class UpkArchiveTest {
+    @Test public void resolvesI18nReferenceNameAndOfficialDomains() throws Exception {
+        UpkArchive.Parsed parsed = UpkArchive.parse(UpkTestFixtures.gameUpk());
+        assertNotNull(parsed.card());
+        assertEquals("536878737", parsed.card().serviceId());
+        assertEquals("游戏倒计时", parsed.card().name());
+        assertEquals(java.util.List.of("game"), parsed.card().domains());
+    }
+
+    @Test public void profileRanksSlotBoundFieldsByRegionThenPos() throws Exception {
+        UpkArchive.Parsed parsed = UpkArchive.parse(UpkTestFixtures.gameUpk());
+        assertNotNull(parsed.profile());
+        assertFalse(parsed.profile().isEmpty());
+        // compactCard (4) outranks expandedCard (3) for the title rank.
+        assertEquals(java.util.List.of("capsuleTitle", "fluidTitle"), parsed.profile().titleFields());
+        assertEquals(java.util.List.of("subContent"), parsed.profile().bodyFields());
+        assertEquals(java.util.List.of("currentProgress"), parsed.profile().progressFields());
+    }
+
+    @Test public void literalNameIsUsedAsIs() throws Exception {
+        byte[] bytes = UpkTestFixtures.upk("""
+                {"identifier":{"id":"9001","url":"com.oplus.weather.rain","name":"降雨提醒"},
+                 "intent":{"domain":"weather"}}
+                """, null);
+        UpkArchive.Parsed parsed = UpkArchive.parse(bytes);
+        assertEquals("降雨提醒", parsed.card().name());
+        assertEquals(java.util.List.of("weather"), parsed.card().domains());
+        assertTrue(parsed.profile().isEmpty());
+    }
+
+    @Test public void danglingReferenceFallsBackToUrlTail() throws Exception {
+        byte[] bytes = UpkTestFixtures.upk("""
+                {"identifier":{"id":"268452025","url":"com.oplus.nas","name":"@string:string.ompact_ticket_grabbing_left"},
+                 "intent":{"domain":"business_app_system","action":["pantanal.intent.business.app.system.TICKET_GRABBING_ACCELERATION"]}}
+                """, null);
+        UpkArchive.Parsed parsed = UpkArchive.parse(bytes);
+        assertEquals("nas", parsed.card().name());
+        assertEquals(java.util.List.of("business_app_system", "business"), parsed.card().domains());
+    }
+
+    @Test public void emptyNameFallsBackToUrlTail() throws Exception {
+        byte[] bytes = UpkTestFixtures.upk("""
+                {"identifier":{"id":"268451928","url":"com.oplus.securitypermission.screenshare.protection","name":""},
+                 "intent":{"domain":"common"}}
+                """, null);
+        assertEquals("protection", UpkArchive.parse(bytes).card().name());
+    }
+
+    @Test public void invalidOrEmptyInputYieldsEmptyParsed() {
+        assertNull(UpkArchive.parse(new byte[0]).card());
+        assertTrue(UpkArchive.parse(new byte[0]).profile().isEmpty());
+        assertNull(UpkArchive.parse("not a zip".getBytes(StandardCharsets.UTF_8)).card());
+        assertNull(UpkArchive.parse(new byte[]{'x'}).card());
+    }
+
+    @Test public void missingIdentifierOrIdYieldsNoCard() throws Exception {
+        byte[] noIdentifier = UpkTestFixtures.upk("{\"intent\":{\"domain\":\"game\"}}", null);
+        assertNull(UpkArchive.parse(noIdentifier).card());
+        byte[] noId = UpkTestFixtures.upk("{\"identifier\":{\"url\":\"com.oplus.x.y\",\"name\":\"X\"}}", null);
+        assertNull(UpkArchive.parse(noId).card());
+    }
+}

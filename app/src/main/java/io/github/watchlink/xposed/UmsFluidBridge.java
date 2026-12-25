@@ -1,6 +1,7 @@
 package io.github.watchlink.xposed;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
@@ -8,7 +9,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
+import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.live.CatalogSnapshot;
+import io.github.watchlink.live.CatalogTransport;
+import io.github.watchlink.live.LiveGateKey;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.UmsSourceState;
 import io.github.watchlink.live.LiveWindowTracker;
@@ -18,6 +23,7 @@ import io.github.watchlink.live.LiveSourceLedger;
 import io.github.watchlink.live.LiveWindowWire;
 import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.PantanalFluidParser;
+import io.github.watchlink.live.UpkScanner;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
@@ -44,6 +50,14 @@ final class UmsFluidBridge {
     private final UmsSourceState sourcesState = new UmsSourceState();
     // new stableKey -> pre-learning key for the same card; closed once the new key is sent.
     private final java.util.Map<String, String> legacyAliases = new java.util.concurrent.ConcurrentHashMap<>();
+    // Cards whose display package is generic (no learned ownership): gateKey -> title, for the UI list.
+    private final java.util.LinkedHashMap<String, String> observedUnknown = new java.util.LinkedHashMap<>();
+    private static final int MAX_OBSERVED_UNKNOWN = 24;
+    private static final long CATALOG_PUBLISH_DEBOUNCE_MS = 15_000L;
+    private UpkScanner upkScanner;
+    private CatalogTransport catalogTransport;
+    private java.util.concurrent.ScheduledFuture<?> catalogScanTask;
+    private java.util.concurrent.ScheduledFuture<?> catalogPublishTask;
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
         Thread t = new Thread(r, "WatchLink-ums-fluid");
         t.setDaemon(true);
@@ -76,6 +90,7 @@ final class UmsFluidBridge {
     void install(AlarmObserverInstaller installer, HostStartupCapture early) {
         startup = early;
         LiveSourceLedger.install(new NoBackupLedgerBackend(app));
+        installCatalogPipeline();
         resolveProtoParsers(installer);
 
         ApkSymbolCache cache = new ApkSymbolCache(app, "ums");
@@ -126,6 +141,10 @@ final class UmsFluidBridge {
         if (anyLiveFeatureEnabled()) {
             scheduleDecisionSync(1_000L);
         }
+        if (catalogScanTask != null) catalogScanTask.cancel(false);
+        catalogScanTask = worker.scheduleWithFixedDelay(() -> {
+            if (installed) runCatalogScanOnWorker();
+        }, 3_000L, UpkScanner.RESCAN_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     private boolean anyLiveFeatureEnabled() {
@@ -150,11 +169,79 @@ final class UmsFluidBridge {
         }
         if (startup != null) { startup.close(); startup = null; }
         pendingUpdates.close();
+        if (catalogScanTask != null) { catalogScanTask.cancel(false); catalogScanTask = null; }
+        if (catalogPublishTask != null) { catalogPublishTask.cancel(false); catalogPublishTask = null; }
         tracker.closeAll();
         sourcesState.clear();
         legacyAliases.clear();
+        observedUnknown.clear();
         LiveSourceLedger.shutdown();
+        UpkScanner.clearPublished();
         worker.shutdownNow();
+    }
+
+    private void installCatalogPipeline() {
+        try {
+            SharedPreferences scanState = app.getSharedPreferences(
+                    BuildConfig.APPLICATION_ID + ".upk_scan_v1", Context.MODE_PRIVATE);
+            UpkScanner.StateStore state = new UpkScanner.StateStore() {
+                @Override public String fingerprint() {
+                    return scanState.getString("fingerprint", "");
+                }
+
+                @Override public long scannedAt() {
+                    return scanState.getLong("scanned_at", 0L);
+                }
+
+                @Override public void save(String fingerprint, long at) {
+                    scanState.edit().putString("fingerprint", fingerprint).putLong("scanned_at", at).apply();
+                }
+            };
+            upkScanner = new UpkScanner(UpkScanner.storeDir(app.getFilesDir()), state,
+                    System::currentTimeMillis, UpkScanner.RESCAN_INTERVAL_MS);
+            catalogTransport = new CatalogTransport(app, settings.remotePreferences());
+        } catch (RuntimeException err) {
+            upkScanner = null;
+            catalogTransport = null;
+            ProbeLog.failure("UMS_CATALOG_INIT", err);
+        }
+    }
+
+    /** Runs the upk scan (throttled by fingerprint/interval) and publishes when the catalog changed. */
+    private void runCatalogScanOnWorker() {
+        if (!installed || upkScanner == null) return;
+        try {
+            UpkScanner.Catalog catalog = upkScanner.scanIfNeeded();
+            if (catalog != null) publishCatalogSnapshot();
+        } catch (RuntimeException err) {
+            ProbeLog.failure("UMS_UPK_SCAN", err);
+        }
+    }
+
+    private void scheduleCatalogPublish() {
+        if (!installed || catalogTransport == null) return;
+        if (catalogPublishTask != null) catalogPublishTask.cancel(false);
+        catalogPublishTask = worker.schedule(() -> {
+            catalogPublishTask = null;
+            if (installed) publishCatalogSnapshot();
+        }, CATALOG_PUBLISH_DEBOUNCE_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    private void publishCatalogSnapshot() {
+        if (catalogTransport == null) return;
+        try {
+            java.util.List<CatalogSnapshot.Observed> observed = new java.util.ArrayList<>(observedUnknown.size());
+            for (java.util.Map.Entry<String, String> item : observedUnknown.entrySet()) {
+                observed.add(new CatalogSnapshot.Observed(item.getKey(), item.getValue()));
+            }
+            String json = CatalogSnapshot.encode(
+                    UpkScanner.current().cards(), LiveSourceLedger.snapshot(), observed);
+            if (!catalogTransport.publish(json)) {
+                ProbeLog.info("UMS_CATALOG_PUBLISH result=SKIPPED mode=" + catalogTransport.mode());
+            }
+        } catch (RuntimeException err) {
+            ProbeLog.failure("UMS_CATALOG_PUBLISH", err);
+        }
     }
 
     private void resolveProtoParsers(AlarmObserverInstaller installer) {
@@ -337,6 +424,7 @@ final class UmsFluidBridge {
         long expiryDelay = sourcesState.nextOrderExpiryDelay(SystemClock.elapsedRealtime());
         if (expiryDelay >= 0) scheduleDecisionSync(expiryDelay, false);
         pendingUpdates.schedule();
+        scheduleCatalogPublish();
     }
 
     private void handlePushOnWorker(int cardType, String widgetCode, byte[] raw) {
@@ -367,6 +455,7 @@ final class UmsFluidBridge {
         }
         for (String key : sourcesState.takeRetired()) closeCapturedKey(key);
         pendingUpdates.schedule();
+        scheduleCatalogPublish();
         if (pushVisibilityCheck != null) pushVisibilityCheck.cancel(false);
         pushVisibilityCheck = worker.schedule(() -> {
             pushVisibilityCheck = null;
@@ -383,6 +472,7 @@ final class UmsFluidBridge {
     private void sendToHealth(LiveWindowPayload payload, boolean removal) {
         if (payload == null) return;
         closeLegacyAlias(payload);
+        rememberObserved(payload);
         try {
             LiveWindowWire.sendToHealth(app, removal ? payload.withObservation(SystemClock.elapsedRealtime()) : payload);
             ProbeLog.info((removal ? "UMS_LIVE_REMOVE" : "UMS_LIVE_FORWARD")
@@ -390,6 +480,24 @@ final class UmsFluidBridge {
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_LIVE_FORWARD", err);
         }
+    }
+
+    /** Records cards lacking a concrete source package so the UI can list them as unknown-ownership entries. */
+    private void rememberObserved(LiveWindowPayload payload) {
+        if (payload.isGameFlashback()) return;
+        if (payload.operation() == LiveWindowPayload.OP_CLOSE) return;
+        if (PantanalFluidParser.isConcretePackage(payload.packageName())) return;
+        String gateKey = LiveGateKey.of(payload);
+        if (gateKey == null || payload.title().isEmpty()) return;
+        observedUnknown.remove(gateKey);
+        observedUnknown.put(gateKey, payload.title());
+        while (observedUnknown.size() > MAX_OBSERVED_UNKNOWN) {
+            java.util.Iterator<String> it = observedUnknown.keySet().iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+        scheduleCatalogPublish();
     }
 
     private void rememberLegacyAlias(PantanalFluidParser.Capture capture) {

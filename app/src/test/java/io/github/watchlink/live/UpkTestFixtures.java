@@ -1,0 +1,61 @@
+package io.github.watchlink.live;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/** Builds minimal in-memory upk packages (config.json + i18n + pages) for parser/scanner tests. */
+final class UpkTestFixtures {
+    private UpkTestFixtures() {}
+
+    static final String GAME_CONFIG = """
+            {"identifier":{"id":"536878737","url":"com.coloros.game.count.down.card","name":"@string:strings.appName"},
+             "intent":{"action":["pantanal.intent.game.GAME_COUNTDOWN"],"domain":"game"}}
+            """;
+
+    static final String GAME_ZH = """
+            {"strings":{"appName":"游戏倒计时"}}
+            """;
+
+    static final String GAME_PAGE = """
+            {"expandedCard":{"title":{"value":"{{fluidTitle}}"},"subContent":{"value":"{{subContent}}"},
+             "progress":{"percent":"{{currentProgress}}"}},
+             "compactCard":{"capsuleTitle":{"value":"{{capsuleTitle}}"}}}
+            """;
+
+    static byte[] upk(String configJson, Map<String, String> extras) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            put(zip, "config.json", configJson);
+            if (extras != null) {
+                for (Map.Entry<String, String> entry : extras.entrySet()) {
+                    put(zip, entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    static byte[] gameUpk() throws IOException {
+        Map<String, String> extras = new LinkedHashMap<>();
+        extras.put("i18n/zh-CN.json", GAME_ZH);
+        extras.put("pages/index.json", GAME_PAGE);
+        return upk(GAME_CONFIG, extras);
+    }
+
+    static byte[] simpleUpk(String serviceId, String name) throws IOException {
+        String config = "{\"identifier\":{\"id\":\"" + serviceId + "\",\"url\":\"com.oplus.demo." + serviceId
+                + "\",\"name\":\"" + name + "\"},\"intent\":{\"domain\":\"delivery\"}}";
+        return upk(config, null);
+    }
+
+    private static void put(ZipOutputStream zip, String name, String content) throws IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(content.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+    }
+}
