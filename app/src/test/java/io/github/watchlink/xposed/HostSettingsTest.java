@@ -565,4 +565,33 @@ public class HostSettingsTest {
         settings.close();
         assertTrue(remote.listeners.isEmpty());
     }
+
+    @Test public void liveIconRequestAndResponseShareTheRemoteGroup() {
+        var remote = new MemoryPrefs();
+        var settings = new HostSettings(remote, new MemoryPrefs());
+        var received = new java.util.ArrayList<String>();
+        settings.onLiveIconRequested(received::add);
+
+        String request = "{\"req\":\"r1\",\"sid\":\"536878737\"}";
+        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, request).commit();
+        assertEquals(java.util.List.of(request), received);
+
+        // Empty requests are ignored; unrelated writes never invoke the icon callback.
+        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, "").commit();
+        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, "{}").commit();
+        remote.edit().putLong(WatchLinkPrefs.KEY_UPDATED_AT, 1L).commit();
+        assertEquals(1, received.size());
+
+        String response = "{\"req\":\"r1\",\"sid\":\"536878737\",\"error\":\"NOT_FOUND\"}";
+        assertTrue(settings.writeLiveIconResponse(response));
+        assertEquals(response, remote.getString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, ""));
+        assertFalse(settings.writeLiveIconResponse(""));
+        assertFalse(new HostSettings(null, new MemoryPrefs()).writeLiveIconResponse(response));
+
+        settings.onLiveIconRequested(null);
+        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, "{\"req\":\"r2\",\"sid\":\"a\"}").commit();
+        assertEquals(1, received.size());
+        settings.close();
+        assertTrue(remote.listeners.isEmpty());
+    }
 }

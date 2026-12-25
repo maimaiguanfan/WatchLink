@@ -103,4 +103,50 @@ public class UpkArchiveTest {
         byte[] noId = UpkTestFixtures.upk("{\"identifier\":{\"url\":\"com.oplus.x.y\",\"name\":\"X\"}}", null);
         assertNull(UpkArchive.parse(noId).card());
     }
+
+    @Test public void declaredOfficialIconPathResolvesUnderAssetsAndWinsOverHeuristics() throws Exception {
+        byte[] bytes = UpkTestFixtures.upk("""
+                {"identifier":{"id":"268451904","url":"com.jd.app.mall","name":"京东快递",
+                 "icons":["@image:images/jd_logo.png"]},
+                 "intent":{"domain":"delivery"}}
+                """, null, java.util.Map.of(
+                "assets/images/ic_launcher_jd.png", new byte[]{1, 2, 3},
+                "assets/images/jd_logo.png", new byte[]{4, 5, 6}
+        ));
+        UpkArchive.Parsed parsed = UpkArchive.parse(bytes);
+        assertEquals("assets/images/jd_logo.png", parsed.iconEntry());
+    }
+
+    @Test public void iconHeuristicPrefersLauncherThenLogoAndSkipsDecorativeArt() throws Exception {
+        String config = """
+                {"identifier":{"id":"7001","url":"com.oplus.demo","name":"演示卡"},
+                 "intent":{"domain":"takeout"}}
+                """;
+        java.util.Map<String, byte[]> images = new java.util.LinkedHashMap<>();
+        images.put("assets/images/preview_logo.png", new byte[]{1});
+        images.put("assets/images/background_logo.png", new byte[]{2});
+        images.put("assets/images/app_logo.png", new byte[]{3});
+        images.put("assets/images/ic_launcher_b.png", new byte[]{4});
+        images.put("assets/images/ic_launcher_a.png", new byte[]{5});
+        images.put("assets/images/readme.txt", new byte[]{9});
+        UpkArchive.Parsed withLauncher = UpkArchive.parse(UpkTestFixtures.upk(config, null, images));
+        assertEquals("assets/images/ic_launcher_a.png", withLauncher.iconEntry());
+
+        java.util.Map<String, byte[]> logoOnly = new java.util.LinkedHashMap<>();
+        logoOnly.put("assets/images/preview_logo.png", new byte[]{1});
+        logoOnly.put("assets/images/app_logo.png", new byte[]{3});
+        assertEquals("assets/images/app_logo.png",
+                UpkArchive.parse(UpkTestFixtures.upk(config, null, logoOnly)).iconEntry());
+    }
+
+    @Test public void svgOnlyOfficialIconIsNotSelectedForRasterOnDemand() throws Exception {
+        String config = """
+                {"identifier":{"id":"7002","url":"com.oplus.demo","name":"矢量卡",
+                 "icons":["images/logo.svg"]},
+                 "intent":{"domain":"game"}}
+                """;
+        byte[] bytes = UpkTestFixtures.upk(config, java.util.Map.of(
+                "assets/images/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"), null);
+        assertNull(UpkArchive.parse(bytes).iconEntry());
+    }
 }

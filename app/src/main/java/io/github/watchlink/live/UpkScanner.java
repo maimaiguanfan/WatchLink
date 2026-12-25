@@ -39,13 +39,19 @@ public final class UpkScanner {
         void save(String fingerprint, long scannedAt);
     }
 
-    /** Process-local catalog: profiles (serviceId -> slot candidate fields) and cards (identity). */
-    public record Catalog(Map<String, UpkArchive.Profile> profiles, Map<String, UpkArchive.Card> cards) {
+    /** Process-local catalog: profiles (serviceId -> slot candidates), cards (identity) and icon refs. */
+    public record Catalog(Map<String, UpkArchive.Profile> profiles, Map<String, UpkArchive.Card> cards,
+                          Map<String, UpkArchive.IconRef> icons) {
         public static final Catalog EMPTY = new Catalog(Map.of(), Map.of());
+
+        public Catalog(Map<String, UpkArchive.Profile> profiles, Map<String, UpkArchive.Card> cards) {
+            this(profiles, cards, Map.of());
+        }
 
         public Catalog {
             profiles = Map.copyOf(profiles);
             cards = Map.copyOf(cards);
+            icons = Map.copyOf(icons);
         }
 
         public UpkArchive.Profile profile(String serviceId) {
@@ -54,6 +60,10 @@ public final class UpkScanner {
 
         public UpkArchive.Card card(String serviceId) {
             return cards.get(serviceId);
+        }
+
+        public UpkArchive.IconRef icon(String serviceId) {
+            return icons.get(serviceId);
         }
     }
 
@@ -140,6 +150,7 @@ public final class UpkScanner {
     private Catalog scan(File[] files, String fingerprint, long now) {
         Map<String, UpkArchive.Profile> profiles = new LinkedHashMap<>();
         Map<String, UpkArchive.Card> cards = new LinkedHashMap<>();
+        Map<String, UpkArchive.IconRef> icons = new LinkedHashMap<>();
         for (File file : files) {
             byte[] bytes = readBounded(file);
             if (bytes == null) continue;
@@ -150,8 +161,11 @@ public final class UpkScanner {
             if (parsed.profile() != null && !parsed.profile().isEmpty()) {
                 profiles.put(card.serviceId(), parsed.profile());
             }
+            if (parsed.iconEntry() != null && !parsed.iconEntry().isEmpty()) {
+                icons.put(card.serviceId(), new UpkArchive.IconRef(file.getName(), parsed.iconEntry()));
+            }
         }
-        Catalog catalog = new Catalog(profiles, cards);
+        Catalog catalog = new Catalog(profiles, cards, icons);
         // An empty result (store still empty, or every file unreadable/corrupt) is not a
         // trustworthy catalog: keep the previous one, do not mark scanned, and retry on the
         // next check instead of overwriting the UI snapshot or skipping for 6 hours.

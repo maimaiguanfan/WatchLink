@@ -49,6 +49,7 @@ final class HostSettings {
     private volatile Consumer<String> myDevicesTapTargetChangedCallback;
     private volatile Consumer<Boolean> rawCommandDebugChangedCallback;
     private volatile Consumer<String> liveSourceGateChangedCallback;
+    private volatile Consumer<String> liveIconRequestedCallback;
     private volatile Consumer<Boolean> upkProfileEnabledChangedCallback;
 
     HostSettings(SharedPreferences remote, SharedPreferences local) {
@@ -60,6 +61,15 @@ final class HostSettings {
                     Consumer<String> callback = liveSourceGateChangedCallback;
                     // null key means "any preference changed" and is a full recompute for listeners.
                     if (callback != null) callback.accept(key);
+                }
+                if (key != null && WatchLinkPrefs.KEY_LIVE_ICON_REQUEST.equals(key)) {
+                    Consumer<String> callback = liveIconRequestedCallback;
+                    if (callback != null) {
+                        try {
+                            String request = prefs.getString(key, "");
+                            if (request != null && !request.isEmpty()) callback.accept(request);
+                        } catch (RuntimeException ignored) { /* Treat unreadable request as absent. */ }
+                    }
                 }
                 if (key == null || WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED.equals(key)) {
                     Consumer<Boolean> callback = upkProfileEnabledChangedCallback;
@@ -328,6 +338,21 @@ final class HostSettings {
 
     void onLiveSourceGateChanged(Consumer<String> callback) {
         liveSourceGateChangedCallback = callback;
+    }
+
+    /** UMS side: notified with the request frame whenever the UI writes a new icon request. */
+    void onLiveIconRequested(Consumer<String> callback) {
+        liveIconRequestedCallback = callback;
+    }
+
+    /** UMS side: publishes one icon response frame into the shared preference group. */
+    boolean writeLiveIconResponse(String payload) {
+        if (remote == null || payload == null || payload.isEmpty()) return false;
+        try {
+            return remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, payload).commit();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     /** Kill-switch for the upk slot-profile mapping path; absent means enabled. */
@@ -846,6 +871,7 @@ final class HostSettings {
         myDevicesTapTargetChangedCallback = null;
         rawCommandDebugChangedCallback = null;
         liveSourceGateChangedCallback = null;
+        liveIconRequestedCallback = null;
         upkProfileEnabledChangedCallback = null;
         if (remote != null && remoteListener != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(remoteListener); }

@@ -11,8 +11,10 @@ import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.live.AndroidIconDownscaler;
 import io.github.watchlink.live.CatalogSnapshot;
 import io.github.watchlink.live.CatalogTransport;
+import io.github.watchlink.live.LiveIconService;
 import io.github.watchlink.live.LiveGateKey;
 import io.github.watchlink.live.LiveGatePolicy;
 import io.github.watchlink.live.LiveWindowPayload;
@@ -63,6 +65,8 @@ final class UmsFluidBridge {
     private volatile long lastCatalogScanRequestAt = Long.MIN_VALUE / 2;
     private UpkScanner upkScanner;
     private CatalogTransport catalogTransport;
+    private final LiveIconService iconService = new LiveIconService();
+    private final LiveIconService.Downscaler iconDownscaler = new AndroidIconDownscaler();
     private java.util.concurrent.ScheduledFuture<?> catalogScanTask;
     private java.util.concurrent.ScheduledFuture<?> catalogPublishTask;
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
@@ -115,6 +119,7 @@ final class UmsFluidBridge {
         settings.onLiveSourceGateChanged(key -> worker.execute(() -> {
             if (installed && anyLiveFeatureEnabled()) scheduleDecisionSync(100L);
         }));
+        settings.onLiveIconRequested(request -> worker.execute(() -> handleLiveIconRequestOnWorker(request)));
         settings.onLiveWindowChanged(enabled -> {
             if (Boolean.TRUE.equals(enabled)) {
                 scheduleDecisionSync(100L);
@@ -173,6 +178,7 @@ final class UmsFluidBridge {
         if (refreshEndpoint != null) { refreshEndpoint.close(); refreshEndpoint = null; }
         settings.onLiveWindowChanged(null);
         settings.onLiveSourceGateChanged(null);
+        settings.onLiveIconRequested(null);
         settings.onGameFlashbackChanged(null);
         decisionSync.close();
         if (decisionObserver != null) {
@@ -274,6 +280,23 @@ final class UmsFluidBridge {
             }
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_CATALOG_PUBLISH", err);
+        }
+    }
+
+    /** Answers one UI icon request: reads the scanned package's official icon and replies on the worker. */
+    private void handleLiveIconRequestOnWorker(String request) {
+        if (!installed) return;
+        String response;
+        try {
+            response = iconService.handle(request, UpkScanner.current(),
+                    UpkScanner.storeDir(app.getFilesDir()), iconDownscaler);
+        } catch (RuntimeException err) {
+            ProbeLog.failure("UMS_ICON_REQUEST", err);
+            return;
+        }
+        if (response == null) return;
+        if (!settings.writeLiveIconResponse(response)) {
+            ProbeLog.info("UMS_ICON_RESPONSE_WRITE_FAILED");
         }
     }
 

@@ -148,4 +148,26 @@ public class UpkScannerTest {
         assertEquals(1, catalog.cards().size());
         assertEquals("降雨提醒", catalog.card("9001").name());
     }
+
+    @Test public void scanRecordsOfficialIconReferenceForCards() throws Exception {
+        File store = temp.newFolder("icon-store");
+        String config = """
+                {"identifier":{"id":"8001","url":"com.oplus.clock","name":"时钟计时",
+                 "icons":["@image:images/timerLogo.png"]},
+                 "intent":{"domain":"tips"}}
+                """;
+        byte[] bytes = UpkTestFixtures.upk(config, null,
+                java.util.Map.of("assets/images/timerLogo.png", new byte[]{1, 2, 3}));
+        write(store, "clock-card.upk", bytes);
+        MemoryState state = new MemoryState();
+        UpkScanner scanner = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+
+        UpkScanner.Catalog catalog = scanner.scanIfNeeded();
+        assertNotNull(catalog);
+        UpkArchive.IconRef ref = catalog.icon("8001");
+        assertNotNull(ref);
+        assertEquals("clock-card.upk", ref.upkName());
+        assertEquals("assets/images/timerLogo.png", ref.entryName());
+        assertEquals(ref, UpkScanner.current().icon("8001"));
+    }
 }

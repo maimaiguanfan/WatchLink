@@ -18,6 +18,16 @@ internal fun interface LiveAppResolver {
     fun resolve(pkg: String): LiveAppInfo?
 }
 
+/**
+ * Local glyph kind shown at the start of a source row. The default icon is a built-in stroked
+ * vector bound to the row's official business domain (zero transfer cost); the official upk icon
+ * is fetched only on demand when the row is opened.
+ */
+internal enum class LiveSourceIconKind {
+    PACKAGE, CAR, TRANSIT, TRAFFIC, BOLT, CARD, MEDIA, GAME, WEATHER, CALENDAR,
+    ALERT, HEALTH, MESSAGE, WIFI, TOOLS, WIDGET, IMAGE, BELL, OTHER, UNKNOWN, PENDING,
+}
+
 /** One switch row. A null gateKey is an informational row that cannot be toggled. */
 internal data class LiveSourceRow(
     val gateKey: String?,
@@ -25,6 +35,9 @@ internal data class LiveSourceRow(
     val subtitle: String,
     val checked: Boolean,
     val gate: SourceGate,
+    val icon: LiveSourceIconKind = LiveSourceIconKind.OTHER,
+    /** First official card for this row; the official icon is requested on demand for this id. */
+    val officialSid: String? = null,
 )
 
 internal data class LiveSourceSection(
@@ -37,6 +50,9 @@ internal data class LiveSourceList(
     val hiddenFiltered: Int,
 )
 
+/** One in-flight official icon request; the controller serialises them so responses cannot race. */
+internal data class LiveIconRequest(val sid: String, val req: String, val startedAt: Long)
+
 /** UI-side view of the shared snapshot and per-source gate preferences. */
 internal data class LiveSourcesState(
     val snapshotJson: String? = null,
@@ -45,6 +61,13 @@ internal data class LiveSourcesState(
     val pending: Map<String, Boolean> = emptyMap(),
     val savingScope: Boolean = false,
     val loaded: Boolean = false,
+    /** sid -> base64 official icon payload received from UMS, validated by LiveIconWire. */
+    val officialIcons: Map<String, String> = emptyMap(),
+    val iconTask: LiveIconRequest? = null,
+    val iconQueue: List<String> = emptyList(),
+    val iconFailed: Set<String> = emptySet(),
+    /** Last response frame already applied, so polling does not replay it. */
+    val handledIconResponse: String? = null,
 ) {
     val scope: LiveSourceScope
         get() = if (defaultGate == SourceGate.OFF) LiveSourceScope.SELECTED else LiveSourceScope.ALL
@@ -123,6 +146,7 @@ internal object LiveSourceModel {
     private class AppEntry(val pkg: String) {
         val cardNames = LinkedHashSet<String>()
         val domains = LinkedHashMap<String, Int>()
+        var officialSid: String? = null
 
         fun addCard(name: String?) {
             val trimmed = name?.trim().orEmpty()
@@ -158,6 +182,7 @@ internal object LiveSourceModel {
             ownedSids.add(sid)
             val entry = apps.getOrPut(pkg) { AppEntry(pkg) }
             val card = catalog[sid] ?: continue
+            if (entry.officialSid == null) entry.officialSid = sid
             entry.addCard(card.name())
             for (domain in card.domains()) entry.addDomain(domain)
         }
@@ -176,6 +201,7 @@ internal object LiveSourceModel {
                     subtitle = "未识别来源 · 无法归属到具体应用",
                     checked = isChecked(gate, defaultGate),
                     gate = gate,
+                    icon = LiveSourceIconKind.UNKNOWN,
                 ),
             )
         }
@@ -192,6 +218,7 @@ internal object LiveSourceModel {
                             subtitle = "未识别来源 · 已单独设置",
                             checked = isChecked(gate, defaultGate),
                             gate = gate,
+                            icon = LiveSourceIconKind.UNKNOWN,
                         ),
                     )
                 }
@@ -212,6 +239,7 @@ internal object LiveSourceModel {
                 hiddenFiltered++
                 continue
             }
+            val group = primaryGroup(entry.domains)
             val row = LiveSourceRow(
                 gateKey = gateKey,
                 title = info?.label?.trim()?.takeIf { it.isNotEmpty() } ?: entry.pkg,
@@ -221,9 +249,11 @@ internal object LiveSourceModel {
                 },
                 checked = isChecked(gate, defaultGate),
                 gate = gate,
+                icon = iconForGroup(group),
+                officialSid = entry.officialSid,
             )
             if (!matches(needle, row, entry.pkg, names)) continue
-            appRowsByGroup.getOrPut(primaryGroup(entry.domains)) { ArrayList() }.add(row)
+            appRowsByGroup.getOrPut(group) { ArrayList() }.add(row)
         }
 
         val pendingRows = ArrayList<LiveSourceRow>()
@@ -236,6 +266,8 @@ internal object LiveSourceModel {
                 subtitle = "官方卡片 · 待学习归属，暂不支持单独关闭",
                 checked = false,
                 gate = SourceGate.UNSET,
+                icon = LiveSourceIconKind.PENDING,
+                officialSid = sid,
             )
             if (!showAll) {
                 hiddenFiltered++
@@ -259,6 +291,29 @@ internal object LiveSourceModel {
             sections.add(LiveSourceSection(PENDING_SECTION, pendingRows))
         }
         return LiveSourceList(sections = sections, hiddenFiltered = hiddenFiltered)
+    }
+
+    /** Local vector glyph for one official business-domain group (see DOMAIN_GROUPS). */
+    internal fun iconForGroup(group: String): LiveSourceIconKind = when (group) {
+        "外卖", "快递配送" -> LiveSourceIconKind.PACKAGE
+        "打车出行", "车辆提醒" -> LiveSourceIconKind.CAR
+        "出行服务" -> LiveSourceIconKind.TRANSIT
+        "红绿灯提醒" -> LiveSourceIconKind.TRAFFIC
+        "充电服务" -> LiveSourceIconKind.BOLT
+        "刷卡出行" -> LiveSourceIconKind.CARD
+        "影音娱乐" -> LiveSourceIconKind.MEDIA
+        "游戏" -> LiveSourceIconKind.GAME
+        "天气" -> LiveSourceIconKind.WEATHER
+        "考勤打卡", "日历日程" -> LiveSourceIconKind.CALENDAR
+        "违章提醒", "提示提醒" -> LiveSourceIconKind.ALERT
+        "疫情提醒" -> LiveSourceIconKind.HEALTH
+        "内容咨询" -> LiveSourceIconKind.MESSAGE
+        "无线网络" -> LiveSourceIconKind.WIFI
+        "快捷工具", "系统工具" -> LiveSourceIconKind.TOOLS
+        "桌面小组件" -> LiveSourceIconKind.WIDGET
+        "图片处理" -> LiveSourceIconKind.IMAGE
+        "事件服务" -> LiveSourceIconKind.BELL
+        else -> LiveSourceIconKind.OTHER
     }
 
     private fun isChecked(gate: SourceGate, defaultGate: SourceGate): Boolean = when (gate) {

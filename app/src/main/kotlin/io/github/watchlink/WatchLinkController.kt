@@ -15,6 +15,7 @@ import io.github.watchlink.alarm.probe.SenderVerifier
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.diagnostics.DiagnosticShare
 import io.github.watchlink.live.LiveGateKey
+import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
@@ -26,7 +27,9 @@ import io.github.watchlink.ui.AppUpdateUiState
 import io.github.watchlink.ui.AppearanceMode
 import io.github.watchlink.ui.InterfaceStyle
 import io.github.watchlink.ui.HomeChecks
+import io.github.watchlink.ui.LiveIconRequest
 import io.github.watchlink.ui.LiveSourceScope
+import io.github.watchlink.ui.LiveSourcesState
 import io.github.watchlink.ui.WatchLinkUiState
 import io.github.watchlink.ui.WifiBulkSession
 import io.github.watchlink.update.AppUpdater
@@ -61,12 +64,14 @@ internal object WatchLinkController {
     private const val KEY_APPEARANCE_MODE = "appearance_mode"
     private const val KEY_INTERFACE_STYLE = "interface_style"
     private const val KEY_PREDICTIVE_BACK_ENABLED = "predictive_back_enabled"
+    private const val LIVE_ICON_TIMEOUT_MS = 12_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var appContext: Context
     private var initialized = false
     private var switchRevision = 0
+    private var liveIconSequence = 0L
     private var resumedActivities = 0
     private var pollJob: Job? = null
     private var updateJob: Job? = null
@@ -475,12 +480,99 @@ internal object WatchLinkController {
             if (gate != SourceGate.UNSET) gates[gateKey] = gate
         }
         val current = ui.liveSources
-        ui = ui.copy(liveSources = current.copy(
+        var next = current.copy(
             snapshotJson = settings.string(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT),
             gates = gates,
             defaultGate = defaultGate,
             loaded = true,
+        )
+        next = consumeLiveIconResponse(settings.string(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE), next)
+        next = expireLiveIconTask(next)
+        ui = ui.copy(liveSources = next)
+        advanceLiveIconQueue()
+    }
+
+    /** Applies one official-icon response frame; only the frame matching the in-flight task counts. */
+    private fun consumeLiveIconResponse(raw: String?, current: LiveSourcesState): LiveSourcesState {
+        if (raw.isNullOrEmpty() || raw == current.handledIconResponse) return current
+        val response = LiveIconWire.decodeResponse(raw) ?: return current.copy(handledIconResponse = raw)
+        var next = current.copy(handledIconResponse = raw)
+        val task = next.iconTask ?: return next
+        if (task.req != response.req() || task.sid != response.sid()) return next
+        next = if (response.ok() && response.data().isNotEmpty()) {
+            next.copy(
+                officialIcons = next.officialIcons + (task.sid to response.data()),
+                iconTask = null,
+            )
+        } else {
+            next.copy(iconTask = null, iconFailed = next.iconFailed + task.sid)
+        }
+        return next
+    }
+
+    private fun expireLiveIconTask(current: LiveSourcesState): LiveSourcesState {
+        val task = current.iconTask ?: return current
+        if (System.currentTimeMillis() - task.startedAt <= LIVE_ICON_TIMEOUT_MS) return current
+        return current.copy(iconTask = null, iconFailed = current.iconFailed + task.sid)
+    }
+
+    private fun advanceLiveIconQueue() {
+        val current = ui.liveSources
+        if (current.iconTask != null || current.iconQueue.isEmpty()) return
+        val nextSid = current.iconQueue.first()
+        val rest = current.iconQueue.drop(1)
+        ui = ui.copy(liveSources = current.copy(iconQueue = rest))
+        if (nextSid.isBlank() || current.officialIcons.containsKey(nextSid) || nextSid in current.iconFailed) {
+            advanceLiveIconQueue()
+            return
+        }
+        launchLiveIconTask(nextSid)
+    }
+
+    private fun launchLiveIconTask(sid: String) {
+        val req = "ic" + (++liveIconSequence) + "-" + System.currentTimeMillis().toString(36)
+        ui = ui.copy(liveSources = ui.liveSources.copy(
+            iconTask = LiveIconRequest(sid = sid, req = req, startedAt = System.currentTimeMillis()),
         ))
+        val payload = LiveIconWire.encodeRequest(req, sid)
+        if (payload == null) {
+            finishLiveIconTask(sid, null)
+            return
+        }
+        scope.launch {
+            val written = suspendCancellableCoroutine { continuation ->
+                ModuleScope.writeLiveIconRequest(payload) { ok ->
+                    if (continuation.isActive) continuation.resume(ok)
+                }
+            }
+            if (!written) finishLiveIconTask(sid, null)
+        }
+    }
+
+    private fun finishLiveIconTask(sid: String, data: String?) {
+        val current = ui.liveSources
+        val task = current.iconTask
+        if (task == null || task.sid != sid) return
+        ui = ui.copy(liveSources = if (data != null) {
+            current.copy(iconTask = null, officialIcons = current.officialIcons + (sid to data))
+        } else {
+            current.copy(iconTask = null, iconFailed = current.iconFailed + sid)
+        })
+        advanceLiveIconQueue()
+    }
+
+    /**
+     * Requests the official icon of one card on demand (called when the user opens a source row).
+     * Requests are serialised so a single shared response key never drops concurrent answers.
+     */
+    fun requestLiveIcon(sid: String) {
+        if (!LiveIconWire.validSid(sid)) return
+        if (ui.scope?.remotePrefsSupported() != true) return
+        val current = ui.liveSources
+        if (current.officialIcons.containsKey(sid) || sid in current.iconFailed) return
+        if (current.iconTask?.sid == sid || sid in current.iconQueue) return
+        if (current.iconTask == null) launchLiveIconTask(sid)
+        else ui = ui.copy(liveSources = current.copy(iconQueue = current.iconQueue + sid))
     }
 
     /** Persists one per-source gate switch; optimistic while writing, rolled back on failure. */

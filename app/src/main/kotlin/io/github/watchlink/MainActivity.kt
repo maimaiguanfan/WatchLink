@@ -132,6 +132,7 @@ internal fun WatchLinkHostScreen(
         onGameFlashbackLeadSec = WatchLinkController::setGameFlashbackLeadSec,
         onLiveSourceGate = WatchLinkController::setLiveSourceGate,
         onLiveSourceScope = WatchLinkController::setLiveSourceScope,
+        onLiveSourceIconRequest = WatchLinkController::requestLiveIcon,
         onPurificationSwitches = WatchLinkController::setPurificationSwitches,
         onHealthTrimSwitches = WatchLinkController::setHealthTrimSwitches,
         onPurificationHours = WatchLinkController::setPurificationHours,

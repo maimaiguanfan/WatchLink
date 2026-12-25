@@ -493,6 +493,37 @@ public final class ModuleScope {
         });
     }
 
+    /** Sends one bounded official-icon request frame to the UMS process. */
+    public static void writeLiveIconRequest(String requestJson, Consumer<Boolean> callback) {
+        if (io.github.watchlink.live.LiveIconWire.decodeRequest(requestJson) == null)
+            throw new IllegalArgumentException("Not a live-icon request");
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    written = prefs.edit()
+                            .putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson)
+                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
+                            .commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        remoteSettings = remoteSettings.withValues(
+                                Map.of(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson));
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
+    }
+
     /** Persists the independent Game Flashback sync toggle to LSPosed RemotePreferences. */
     public static void writeRemoteGameFlashbackEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED, enabled, callback);

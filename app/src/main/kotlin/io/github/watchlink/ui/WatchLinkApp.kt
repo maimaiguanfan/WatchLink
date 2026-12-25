@@ -1,6 +1,7 @@
 package io.github.watchlink.ui
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -10,6 +11,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
@@ -27,10 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.Role
@@ -44,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import io.github.watchlink.BuildConfig
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.healthsync.HealthSyncConfig
+import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.DisconnectNotificationQueue
 import io.github.watchlink.notify.SleepVideoStopPolicy
@@ -502,6 +508,7 @@ internal fun WatchLinkScreen(
     onGameFlashbackLeadSec: (Int) -> Unit,
     onLiveSourceGate: (String, Boolean) -> Unit,
     onLiveSourceScope: (LiveSourceScope) -> Unit,
+    onLiveSourceIconRequest: (String) -> Unit,
     onPurificationSwitches: (List<String>, Boolean) -> Unit,
     onHealthTrimSwitches: (List<String>, Boolean) -> Unit,
     onPurificationHours: (String, Int) -> Unit,
@@ -635,6 +642,7 @@ internal fun WatchLinkScreen(
                                 state = state,
                                 onLiveSourceGate = onLiveSourceGate,
                                 onLiveSourceScope = onLiveSourceScope,
+                                onLiveSourceIconRequest = onLiveSourceIconRequest,
                             )
                             WatchLinkPage.NOTIFICATIONS -> notificationsPage(
                                 state = state,
@@ -1048,9 +1056,10 @@ private fun LazyListScope.liveSourcesPage(
     state: WatchLinkUiState,
     onLiveSourceGate: (String, Boolean) -> Unit,
     onLiveSourceScope: (LiveSourceScope) -> Unit,
+    onLiveSourceIconRequest: (String) -> Unit,
 ) {
     item("live-sources-body") {
-        LiveSourcesContent(state, onLiveSourceGate, onLiveSourceScope)
+        LiveSourcesContent(state, onLiveSourceGate, onLiveSourceScope, onLiveSourceIconRequest)
     }
 }
 
@@ -1059,6 +1068,7 @@ private fun LiveSourcesContent(
     state: WatchLinkUiState,
     onLiveSourceGate: (String, Boolean) -> Unit,
     onLiveSourceScope: (LiveSourceScope) -> Unit,
+    onLiveSourceIconRequest: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = state.scope
@@ -1066,6 +1076,7 @@ private fun LiveSourcesContent(
     val sources = state.liveSources
     var query by rememberSaveable { mutableStateOf("") }
     var showAll by rememberSaveable { mutableStateOf(false) }
+    var expandedRow by rememberSaveable { mutableStateOf("") }
     val resolver = remember(context) { appLabelResolver(context) }
     val gates = remember(sources.gates, sources.pending) { sources.effectiveGates() }
     val list = remember(sources.snapshotJson, gates, sources.defaultGate, query, showAll, resolver) {
@@ -1150,13 +1161,32 @@ private fun LiveSourcesContent(
                     section.rows.forEachIndexed { index, row ->
                         if (index > 0) HorizontalDivider()
                         val gateKey = row.gateKey
+                        val sid = row.officialSid
                         val busy = gateKey != null && sources.pending.containsKey(gateKey)
                         val enabled = gateKey != null && remoteReady && !busy && !sources.savingScope
-                        SwitchRow(
-                            title = if (busy) "${row.title}（保存中…）" else row.title,
-                            summary = row.subtitle,
-                            checked = row.checked,
+                        val rowId = gateKey ?: "sid:$sid"
+                        val expandable = sid != null
+                        val expanded = expandable && expandedRow == rowId
+                        val iconBase64 = sid?.let { sources.officialIcons[it] }
+                        val iconLoaded = iconBase64 != null
+                        val iconLoading = sid != null && (sources.iconTask?.sid == sid || sid in sources.iconQueue)
+                        val iconFailed = sid != null && sid in sources.iconFailed
+                        LaunchedEffect(expanded, remoteReady, sid, iconLoaded, iconFailed) {
+                            if (expanded && remoteReady && sid != null && !iconLoaded && !iconFailed) {
+                                onLiveSourceIconRequest(sid)
+                            }
+                        }
+                        LiveSourceSwitchRow(
+                            row = row,
+                            busy = busy,
                             enabled = enabled,
+                            expandable = expandable,
+                            expanded = expanded,
+                            iconBase64 = iconBase64,
+                            iconLoading = iconLoading,
+                            iconFailed = iconFailed,
+                            remoteReady = remoteReady,
+                            onToggleExpand = { expandedRow = if (expanded) "" else rowId },
                             onCheckedChange = { checked -> gateKey?.let { onLiveSourceGate(it, checked) } },
                         )
                     }
@@ -1166,13 +1196,121 @@ private fun LiveSourcesContent(
         Text(
             text = "说明：关闭某一来源会立即停止同步，并关闭手表上已显示的该来源实况窗；关闭请求始终放行。" +
                 "未单独设置时跟随系统与华为运动健康原有的通知检查；「仅选中应用」只放行单独开启的来源。" +
-                "游戏闪回由独立开关控制，不受此处影响。",
+                "游戏闪回由独立开关控制，不受此处影响。列表默认按业务域显示本地矢量图标；" +
+                "点开条目后才会按需向智慧服务请求该卡片的官方图标，失败时回退本地图标。",
             fontSize = 12.sp,
             color = InterfaceColors.onSurfaceVariantSummary,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }
+
+@Composable
+private fun LiveSourceSwitchRow(
+    row: LiveSourceRow,
+    busy: Boolean,
+    enabled: Boolean,
+    expandable: Boolean,
+    expanded: Boolean,
+    iconBase64: String?,
+    iconLoading: Boolean,
+    iconFailed: Boolean,
+    remoteReady: Boolean,
+    onToggleExpand: () -> Unit,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (expandable) Modifier.clickable(onClick = onToggleExpand) else Modifier)
+                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LiveSourceLeadingIcon(iconBase64, row.icon)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (busy) "${row.title}（保存中…）" else row.title,
+                    fontSize = 16.sp,
+                    color = InterfaceColors.onSurface,
+                )
+                Text(
+                    text = row.subtitle,
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+            }
+            if (expandable) {
+                Icon(
+                    Next,
+                    if (expanded) "收起详情" else "展开详情",
+                    tint = InterfaceColors.onSurfaceVariantSummary,
+                    modifier = Modifier.size(18.dp).rotate(if (expanded) 90f else 0f),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Switch(checked = row.checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 56.dp, end = 16.dp, top = 0.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                val sid = row.officialSid
+                if (sid != null) {
+                    Text(
+                        text = "官方卡片 ID：$sid",
+                        fontSize = 11.sp,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                    )
+                }
+                Text(
+                    text = when {
+                        iconBase64 != null -> "已加载官方图标（来自智慧服务卡包）"
+                        iconLoading -> "正在向智慧服务请求官方图标…"
+                        iconFailed -> "官方图标不可用，已使用本地矢量图标"
+                        !remoteReady -> "需连接 LSPosed 远程配置后才能请求官方图标"
+                        else -> "正在准备官方图标…"
+                    },
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveSourceLeadingIcon(iconBase64: String?, kind: LiveSourceIconKind) {
+    val bitmap = remember(iconBase64) { iconBase64?.let { decodeLiveIconBitmap(it) } }
+    Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "官方图标",
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(7.dp)),
+            )
+        } else {
+            Icon(
+                liveSourceIcon(kind),
+                null,
+                tint = InterfaceColors.onSurfaceVariantSummary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+/** Decodes an already-validated official icon frame; any decoding problem falls back to the glyph. */
+private fun decodeLiveIconBitmap(base64: String): ImageBitmap? = runCatching {
+    val bytes = java.util.Base64.getDecoder().decode(base64)
+    if (bytes.isEmpty() || bytes.size > LiveIconWire.MAX_BINARY_BYTES) return@runCatching null
+    if (LiveIconWire.sniffMime(bytes).isEmpty()) return@runCatching null
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}.getOrNull()
 
 private fun appLabelResolver(context: Context): LiveAppResolver {
     val pm = context.packageManager

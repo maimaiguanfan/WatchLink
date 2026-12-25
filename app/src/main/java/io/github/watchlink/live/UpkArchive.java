@@ -66,8 +66,20 @@ public final class UpkArchive {
     }
 
     /** A parsed package; either half may be absent when the file is incomplete. */
-    public record Parsed(Profile profile, Card card) {
-        public static final Parsed EMPTY = new Parsed(Profile.EMPTY, null);
+    public record Parsed(Profile profile, Card card, String iconEntry) {
+        public static final Parsed EMPTY = new Parsed(Profile.EMPTY, null, null);
+
+        public Parsed(Profile profile, Card card) {
+            this(profile, card, null);
+        }
+    }
+
+    /** On-demand official icon location: package file name inside {@code store/} plus zip entry. */
+    public record IconRef(String upkName, String entryName) {
+        public IconRef {
+            upkName = upkName == null ? "" : upkName;
+            entryName = entryName == null ? "" : entryName;
+        }
     }
 
     /** Slot binding in the legacy flat-key format: attr (value/percent/...) = {{field}}. */
@@ -87,11 +99,15 @@ public final class UpkArchive {
         String configJson = null;
         Map<String, String> pages = new LinkedHashMap<>();
         Map<String, String> chineseI18n = new LinkedHashMap<>();
+        List<String> imageEntries = new ArrayList<>();
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
                 String name = entry.getName();
+                if (name.startsWith("assets/images/") && isImageName(name)) {
+                    imageEntries.add(name);
+                }
                 if (name.equals("config.json")) {
                     configJson = readText(zip);
                 } else if (name.startsWith("pages/") && name.endsWith(".json")) {
@@ -122,12 +138,13 @@ public final class UpkArchive {
         String name = resolveName(str(identifier.get("name")), chineseI18n);
         if (name.isEmpty()) name = urlTail(str(identifier.get("url")));
         Card card = new Card(serviceId, name, domainsOf(root));
+        String iconEntry = pickIconEntry(identifier, imageEntries);
 
         List<String[]> valueBinds = new ArrayList<>();
         List<String[]> percentBinds = new ArrayList<>();
         for (String page : pages.values()) collectPageBinds(page, valueBinds, percentBinds);
         if (valueBinds.isEmpty() && percentBinds.isEmpty()) {
-            return new Parsed(Profile.EMPTY, card);
+            return new Parsed(Profile.EMPTY, card, iconEntry);
         }
         Profile profile = new Profile(
                 splitRank(rank(valueBinds, true)),
@@ -135,7 +152,7 @@ public final class UpkArchive {
                 progressFields(percentBinds),
                 capsuleFields(valueBinds, true),
                 capsuleFields(valueBinds, false));
-        return new Parsed(profile, card);
+        return new Parsed(profile, card, iconEntry);
     }
 
     // ------------------------------------------------------------------ identity
@@ -210,6 +227,86 @@ public final class UpkArchive {
         if (url.isEmpty()) return "";
         int dot = url.lastIndexOf('.');
         return dot >= 0 && dot + 1 < url.length() ? url.substring(dot + 1) : url;
+    }
+
+    // ------------------------------------------------------------------ official icon
+
+    private static boolean isImageName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".jpg")
+                || lower.endsWith(".jpeg") || lower.endsWith(".svg");
+    }
+
+    private static boolean isRasterName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".jpg")
+                || lower.endsWith(".jpeg");
+    }
+
+    /**
+     * Locates the package's official icon entry. Declared {@code identifier.icons} paths
+     * ({@code @image:images/x.png} or {@code images/x.png}) win; packages without a usable
+     * declaration fall back to a conservative launcher/logo/icon name heuristic. Only raster
+     * entries under {@code assets/images/} qualify (SVG cannot be shown as a bitmap and falls
+     * back to the local vector icon).
+     */
+    private static String pickIconEntry(Map<String, Object> identifier, List<String> imageEntries) {
+        if (identifier == null || imageEntries == null || imageEntries.isEmpty()) return null;
+        Object rawIcons = identifier.get("icons");
+        List<String> declared = new ArrayList<>();
+        if (rawIcons instanceof String single) {
+            declared.add(single);
+        } else if (rawIcons instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof String text) declared.add(text);
+            }
+        }
+        for (String raw : declared) {
+            String path = raw == null ? "" : raw.trim();
+            if (path.startsWith("@image:")) path = path.substring("@image:".length()).trim();
+            while (path.startsWith("/")) path = path.substring(1);
+            if (path.isEmpty() || path.contains("..") || path.contains("\\") || path.length() > 200) continue;
+            String resolved = null;
+            if (imageEntries.contains(path)) resolved = path;
+            else if (imageEntries.contains("assets/" + path)) resolved = "assets/" + path;
+            else {
+                for (String entry : imageEntries) {
+                    if (entry.endsWith("/" + path)) {
+                        resolved = entry;
+                        break;
+                    }
+                }
+            }
+            if (resolved != null && isRasterName(resolved)) return resolved;
+        }
+        String best = null;
+        int bestRank = Integer.MAX_VALUE;
+        for (String entry : imageEntries) {
+            if (!isRasterName(entry)) continue;
+            String base = baseName(entry).toLowerCase(Locale.ROOT);
+            if (base.contains("preview") || base.contains("background") || base.startsWith("bg_")
+                    || base.startsWith("text_") || base.contains("_dark") || base.contains("splash")
+                    || base.contains("shadow") || base.contains("banner") || base.contains("cover")
+                    || base.contains("guide") || base.contains("mask") || base.contains("lottie")) {
+                continue;
+            }
+            int rank;
+            if (base.contains("ic_launcher")) rank = 0;
+            else if (base.contains("app_icon")) rank = 1;
+            else if (base.contains("logo")) rank = 2;
+            else if (base.contains("icon")) rank = 3;
+            else continue;
+            if (rank < bestRank || (rank == bestRank && (best == null || entry.compareTo(best) < 0))) {
+                best = entry;
+                bestRank = rank;
+            }
+        }
+        return best;
+    }
+
+    private static String baseName(String entry) {
+        int slash = entry.lastIndexOf('/');
+        return slash >= 0 ? entry.substring(slash + 1) : entry;
     }
 
     // ------------------------------------------------------------------ slots

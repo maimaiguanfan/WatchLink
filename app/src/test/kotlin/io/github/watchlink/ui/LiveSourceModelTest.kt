@@ -272,4 +272,78 @@ class LiveSourceModelTest {
         assertEquals(LiveSourceScope.ALL, LiveSourcesState().scope)
         assertTrue(LiveSourcesState().effectiveGates().isEmpty())
     }
+
+    @Test
+    fun rowsExposeDomainGlyphAndFirstOfficialCardSid() {
+        val json = snapshotJson(
+            cards = listOf(
+                UpkArchive.Card("101", "京东快递", listOf("delivery")),
+                UpkArchive.Card("102", "美团外卖", listOf("takeout")),
+                UpkArchive.Card("103", "京东白条", listOf("wallet_nfc_card_swipe")),
+                UpkArchive.Card("999", "待学习卡片", listOf("takeout")),
+            ),
+            sources = listOf(
+                "101" to "com.jingdong.app.mall",
+                "103" to "com.jingdong.app.mall",
+                "102" to "com.sankuai.meituan",
+            ),
+            observed = listOf(CatalogSnapshot.Observed("key:ums:push:type:426:ab12", "未知归属卡")),
+        )
+        val labels = resolver("com.jingdong.app.mall" to "京东", "com.sankuai.meituan" to "美团")
+        val list = LiveSourceModel.build(json, emptyMap(), SourceGate.UNSET, labels, showAll = true)
+
+        // 京东 ties between 快递配送 and 刷卡出行; the earlier group wins and drives the local glyph.
+        val jd = list.row("京东")
+        assertEquals("快递配送", list.sections.first { row -> row.rows.any { it.title == "京东" } }.title)
+        assertEquals(LiveSourceIconKind.PACKAGE, jd.icon)
+        // The first card encountered for the package is the on-demand official icon target.
+        assertEquals("101", jd.officialSid)
+
+        val meituan = list.row("美团")
+        assertEquals(LiveSourceIconKind.PACKAGE, meituan.icon)
+        assertEquals("102", meituan.officialSid)
+
+        val pending = list.sections.first { it.title == "待学习卡片" }.rows.single()
+        assertEquals("999", pending.officialSid)
+        assertEquals(LiveSourceIconKind.PENDING, pending.icon)
+        assertNull(pending.gateKey)
+
+        val unknown = list.sections.first { it.title == "未识别来源" }.rows.single()
+        assertEquals(LiveSourceIconKind.UNKNOWN, unknown.icon)
+        assertNull(unknown.officialSid)
+    }
+
+    @Test
+    fun everyOfficialDomainGroupMapsToADedicatedLocalGlyphKind() {
+        val expected = mapOf(
+            "外卖" to LiveSourceIconKind.PACKAGE,
+            "快递配送" to LiveSourceIconKind.PACKAGE,
+            "打车出行" to LiveSourceIconKind.CAR,
+            "出行服务" to LiveSourceIconKind.TRANSIT,
+            "红绿灯提醒" to LiveSourceIconKind.TRAFFIC,
+            "充电服务" to LiveSourceIconKind.BOLT,
+            "刷卡出行" to LiveSourceIconKind.CARD,
+            "影音娱乐" to LiveSourceIconKind.MEDIA,
+            "游戏" to LiveSourceIconKind.GAME,
+            "天气" to LiveSourceIconKind.WEATHER,
+            "考勤打卡" to LiveSourceIconKind.CALENDAR,
+            "日历日程" to LiveSourceIconKind.CALENDAR,
+            "违章提醒" to LiveSourceIconKind.ALERT,
+            "提示提醒" to LiveSourceIconKind.ALERT,
+            "疫情提醒" to LiveSourceIconKind.HEALTH,
+            "内容咨询" to LiveSourceIconKind.MESSAGE,
+            "无线网络" to LiveSourceIconKind.WIFI,
+            "快捷工具" to LiveSourceIconKind.TOOLS,
+            "系统工具" to LiveSourceIconKind.TOOLS,
+            "桌面小组件" to LiveSourceIconKind.WIDGET,
+            "图片处理" to LiveSourceIconKind.IMAGE,
+            "事件服务" to LiveSourceIconKind.BELL,
+            "车辆提醒" to LiveSourceIconKind.CAR,
+            "其他" to LiveSourceIconKind.OTHER,
+            "unknown-domain" to LiveSourceIconKind.OTHER,
+        )
+        for ((group, kind) in expected) {
+            assertEquals("group=$group", kind, LiveSourceModel.iconForGroup(group))
+        }
+    }
 }

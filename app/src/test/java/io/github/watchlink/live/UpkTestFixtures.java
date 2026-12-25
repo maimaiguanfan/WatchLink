@@ -60,12 +60,24 @@ final class UpkTestFixtures {
     }
 
     static byte[] upk(String configJson, Map<String, String> extras) throws IOException {
+        return upk(configJson, extras, null);
+    }
+
+    static byte[] upk(String configJson, Map<String, String> extras, Map<String, byte[]> binaryExtras)
+            throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             put(zip, "config.json", configJson);
             if (extras != null) {
                 for (Map.Entry<String, String> entry : extras.entrySet()) {
                     put(zip, entry.getKey(), entry.getValue());
+                }
+            }
+            if (binaryExtras != null) {
+                for (Map.Entry<String, byte[]> entry : binaryExtras.entrySet()) {
+                    zip.putNextEntry(new ZipEntry(entry.getKey()));
+                    zip.write(entry.getValue());
+                    zip.closeEntry();
                 }
             }
         }
