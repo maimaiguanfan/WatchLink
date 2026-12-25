@@ -27,6 +27,38 @@ final class UpkTestFixtures {
              "compactCard":{"capsuleTitle":{"value":"{{capsuleTitle}}"}}}
             """;
 
+    /** Mirrors the real upk page layout: template -> card-template -> compact/expanded/leading/trailing/widget. */
+    static final String REAL_PAGE = """
+            {"template":[{"type":"card-template","attr":{},"children":[
+              {"type":"compact","attr":{},"children":[
+                {"type":"leading","attr":{},"children":[
+                  {"type":"image","attr":{"src":"{{capsuleIcon}}"}},
+                  {"type":"text","attr":{"value":"{{capsuleTitle}}"}}
+                ]},
+                {"type":"trailing","attr":{},"children":[
+                  {"type":"text","attr":{"value":"{{capsuleStatus}}"}}
+                ]}
+              ]},
+              {"type":"expanded","attr":{},"children":[
+                {"type":"center","attr":{},"children":[
+                  {"type":"text","attr":{"value":"{{fluidTitle}}"}},
+                  {"type":"text","attr":{"value":"{{descriptionB}}"}},
+                  {"type":"widget","attr":{"type":"progress","value":"{{progress}}"},"children":[
+                    {"type":"text","attr":{"value":"{{percentValue}}"}},
+                    {"type":"text","attr":{"value":"{{currentUnit}}"}}
+                  ]}
+                ]}
+              ]}
+            ]}],"data":{}}
+            """;
+
+    static byte[] realUpk() throws IOException {
+        Map<String, String> extras = new LinkedHashMap<>();
+        extras.put("i18n/zh-CN.json", GAME_ZH);
+        extras.put("pages/index.json", REAL_PAGE);
+        return upk(GAME_CONFIG, extras);
+    }
+
     static byte[] upk(String configJson, Map<String, String> extras) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {

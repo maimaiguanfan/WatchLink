@@ -146,10 +146,11 @@ public final class CatalogSnapshot {
         }
         out.append("},\"observed\":[");
         if (observed != null) {
-            for (int i = 0; i < observed.size(); i++) {
-                Observed entry = observed.get(i);
+            boolean firstObserved = true;
+            for (Observed entry : observed) {
                 if (entry == null || entry.key() == null || entry.key().isEmpty()) continue;
-                if (i > 0) out.append(',');
+                if (!firstObserved) out.append(',');
+                firstObserved = false;
                 out.append("{\"k\":");
                 SimpleJson.appendQuoted(out, entry.key());
                 out.append(",\"t\":");

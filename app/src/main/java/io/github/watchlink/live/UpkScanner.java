@@ -18,9 +18,12 @@ import java.util.function.LongSupplier;
  * the parsed catalog: field profiles for card mapping and official card identities for the
  * source list. No root, no su: the store is the UMS process's own directory.
  *
- * A fingerprint over the sorted file list (name|size|mtime) drives rescans; an unchanged
- * store is rescanned at most every 6 hours. Missing/unreadable stores leave the previously
- * published catalog untouched.
+ * A fingerprint over the sorted file list (name|size|mtime) drives rescans. The caller checks
+ * periodically (and on card events), so a changed store is picked up quickly; an unchanged store
+ * is rescanned at most every 6 hours. The first check in each process always scans: the
+ * published catalog lives in memory, so a process restart must not skip the rebuild while the
+ * persisted fingerprint still matches. Missing/unreadable stores leave the previous catalog
+ * untouched.
  */
 public final class UpkScanner {
     public static final long RESCAN_INTERVAL_MS = 6L * 3600_000L;
@@ -61,6 +64,8 @@ public final class UpkScanner {
     private final StateStore state;
     private final LongSupplier clock;
     private final long rescanIntervalMs;
+    /** True once a scan ran in this process instance; guards the persisted skip state. */
+    private volatile boolean scannedInProcess;
 
     public UpkScanner(File storeDir, StateStore state, LongSupplier clock, long rescanIntervalMs) {
         this.storeDir = storeDir;
@@ -96,18 +101,25 @@ public final class UpkScanner {
     }
 
     /**
-     * Rescans when the store fingerprint changed or the throttle window elapsed.
-     * Returns the new catalog, or null when the store is unavailable or the scan was skipped.
+     * Rescans when this process has not scanned yet, the store fingerprint changed, or the
+     * throttle window elapsed. Returns the new catalog, or null when the store is unavailable
+     * or the scan was skipped.
      */
     public Catalog scanIfNeeded() {
         File[] files = upkFiles();
         if (files == null) return null;
         String fingerprint = fingerprint(files);
         long now = clock.getAsLong();
-        if (fingerprint.equals(state.fingerprint()) && now - state.scannedAt() < rescanIntervalMs) {
+        if (scannedInProcess && fingerprint.equals(state.fingerprint())
+                && now - state.scannedAt() < rescanIntervalMs) {
             return null;
         }
         return scan(files, fingerprint, now);
+    }
+
+    /** True once a scan completed in this process instance (the in-memory catalog is trustworthy). */
+    public boolean scannedInProcess() {
+        return scannedInProcess;
     }
 
     /** Rescans unconditionally (still requires a readable store). */
@@ -141,6 +153,7 @@ public final class UpkScanner {
         }
         Catalog catalog = new Catalog(profiles, cards);
         publish(catalog);
+        scannedInProcess = true;
         if (state != null) {
             try {
                 state.save(fingerprint, now);

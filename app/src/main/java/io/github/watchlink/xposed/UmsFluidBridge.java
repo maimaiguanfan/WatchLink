@@ -56,6 +56,11 @@ final class UmsFluidBridge {
     private final java.util.LinkedHashMap<String, String> observedUnknown = new java.util.LinkedHashMap<>();
     private static final int MAX_OBSERVED_UNKNOWN = 24;
     private static final long CATALOG_PUBLISH_DEBOUNCE_MS = 15_000L;
+    // Cheap fingerprint checks every few minutes (and after card events) pick up new upk files;
+    // UpkScanner still throttles actual rescans of an unchanged store to the 6h interval.
+    private static final long CATALOG_SCAN_CHECK_MS = 5 * 60_000L;
+    private static final long CATALOG_SCAN_REQUEST_MIN_MS = 30_000L;
+    private volatile long lastCatalogScanRequestAt = Long.MIN_VALUE / 2;
     private UpkScanner upkScanner;
     private CatalogTransport catalogTransport;
     private java.util.concurrent.ScheduledFuture<?> catalogScanTask;
@@ -151,7 +156,7 @@ final class UmsFluidBridge {
         if (catalogScanTask != null) catalogScanTask.cancel(false);
         catalogScanTask = worker.scheduleWithFixedDelay(() -> {
             if (installed) runCatalogScanOnWorker();
-        }, 3_000L, UpkScanner.RESCAN_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }, 1_000L, CATALOG_SCAN_CHECK_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     private boolean anyLiveFeatureEnabled() {
@@ -228,6 +233,17 @@ final class UmsFluidBridge {
         }
     }
 
+    /** Card activity asks for an early fingerprint check (throttled so polling stays cheap). */
+    private void requestCatalogScan() {
+        if (!installed || upkScanner == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastCatalogScanRequestAt < CATALOG_SCAN_REQUEST_MIN_MS) return;
+        lastCatalogScanRequestAt = now;
+        worker.execute(() -> {
+            if (installed) runCatalogScanOnWorker();
+        });
+    }
+
     private void scheduleCatalogPublish() {
         if (!installed || catalogTransport == null) return;
         if (catalogPublishTask != null) catalogPublishTask.cancel(false);
@@ -244,8 +260,15 @@ final class UmsFluidBridge {
             for (java.util.Map.Entry<String, String> item : observedUnknown.entrySet()) {
                 observed.add(new CatalogSnapshot.Observed(item.getKey(), item.getValue()));
             }
-            String json = CatalogSnapshot.encode(
-                    UpkScanner.current().cards(), LiveSourceLedger.snapshot(), observed);
+            java.util.Map<String, io.github.watchlink.live.UpkArchive.Card> cards =
+                    UpkScanner.current().cards();
+            // Before this process completes its first scan, never overwrite a stored catalog with
+            // an empty in-memory one: carry the stored catalog forward until the scan lands.
+            if (cards.isEmpty() && upkScanner != null && !upkScanner.scannedInProcess()) {
+                cards = CatalogSnapshot.decode(
+                        CatalogTransport.readSnapshot(settings.remotePreferences())).catalog();
+            }
+            String json = CatalogSnapshot.encode(cards, LiveSourceLedger.snapshot(), observed);
             if (!catalogTransport.publish(json)) {
                 ProbeLog.info("UMS_CATALOG_PUBLISH result=SKIPPED mode=" + catalogTransport.mode());
             }
@@ -435,6 +458,7 @@ final class UmsFluidBridge {
         if (expiryDelay >= 0) scheduleDecisionSync(expiryDelay, false);
         pendingUpdates.schedule();
         scheduleCatalogPublish();
+        requestCatalogScan();
     }
 
     private void handlePushOnWorker(int cardType, String widgetCode, byte[] raw) {
@@ -466,6 +490,7 @@ final class UmsFluidBridge {
         for (String key : sourcesState.takeRetired()) closeCapturedKey(key);
         pendingUpdates.schedule();
         scheduleCatalogPublish();
+        requestCatalogScan();
         if (pushVisibilityCheck != null) pushVisibilityCheck.cancel(false);
         pushVisibilityCheck = worker.schedule(() -> {
             pushVisibilityCheck = null;
@@ -482,6 +507,8 @@ final class UmsFluidBridge {
     private void sendToHealth(LiveWindowPayload payload, boolean removal) {
         if (payload == null) return;
         rememberObserved(payload);
+        // The pre-learning key must be retired even when the new key is gated off.
+        closeLegacyAlias(payload);
         SourceGate gate = settings.liveSourceGate(LiveGateKey.prefKeyOf(payload));
         // Policy bypasses removal/OP_CLOSE/game-flashback: a disabled source must still be able
         // to retire what the watch is already showing.
@@ -489,7 +516,6 @@ final class UmsFluidBridge {
             ProbeLog.info("UMS_LIVE_SKIPPED source=UMS live_event=" + payload.eventType() + " reason=SOURCE_DISABLED");
             return;
         }
-        closeLegacyAlias(payload);
         try {
             LiveWindowWire.sendToHealth(app, removal ? payload.withObservation(SystemClock.elapsedRealtime()) : payload);
             ProbeLog.info((removal ? "UMS_LIVE_REMOVE" : "UMS_LIVE_FORWARD")
@@ -502,8 +528,11 @@ final class UmsFluidBridge {
     /** Records cards lacking a concrete source package so the UI can list them as unknown-ownership entries. */
     private void rememberObserved(LiveWindowPayload payload) {
         if (payload.isGameFlashback()) return;
-        if (payload.operation() == LiveWindowPayload.OP_CLOSE) return;
-        if (PantanalFluidParser.isConcretePackage(payload.packageName())) return;
+        if (payload.operation() == LiveWindowPayload.OP_CLOSE
+                || PantanalFluidParser.isConcretePackage(payload.packageName())) {
+            clearObserved(payload);
+            return;
+        }
         String gateKey = LiveGateKey.of(payload);
         if (gateKey == null || payload.title().isEmpty()) return;
         observedUnknown.remove(gateKey);
@@ -515,6 +544,20 @@ final class UmsFluidBridge {
             it.remove();
         }
         scheduleCatalogPublish();
+    }
+
+    /**
+     * Once a card's source package is learned (or the card closes), drop any unknown-ownership
+     * entry left over from its pre-learning key so the same card does not appear in both lists.
+     */
+    private void clearObserved(LiveWindowPayload payload) {
+        String stableKey = payload.stableKey();
+        boolean removed = observedUnknown.remove("key:" + stableKey) != null;
+        String legacyKey = legacyAliases.get(stableKey);
+        if (legacyKey != null && !legacyKey.equals(stableKey)) {
+            removed |= observedUnknown.remove("key:" + legacyKey) != null;
+        }
+        if (removed) scheduleCatalogPublish();
     }
 
     private void rememberLegacyAlias(PantanalFluidParser.Capture capture) {
@@ -624,9 +667,27 @@ final class UmsFluidBridge {
 
         @Override public void write(String blob) {
             synchronized (io) {
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file(), false)) {
-                    out.write((blob == null ? "" : blob).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                java.io.File target = file();
+                java.io.File parent = target.getParentFile();
+                java.io.File temp = new java.io.File(parent, FILE_NAME + ".tmp");
+                try {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp, false)) {
+                        out.write((blob == null ? "" : blob)
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        out.getFD().sync();
+                    }
+                    if (!temp.renameTo(target)) {
+                        // rename(2) replaces atomically on Linux/Android; if a filesystem refuses
+                        // to replace, remove the target first and retry once.
+                        if (!target.exists() || target.delete()) {
+                            if (!temp.renameTo(target)) throw new java.io.IOException("rename failed");
+                        } else {
+                            throw new java.io.IOException("target delete failed");
+                        }
+                    }
                 } catch (java.io.IOException | RuntimeException err) {
+                    //noinspection ResultOfMethodCallIgnored
+                    temp.delete();
                     throw new IllegalStateException("LIVE_LEDGER_WRITE", err);
                 }
             }

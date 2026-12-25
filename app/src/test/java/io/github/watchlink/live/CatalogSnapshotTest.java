@@ -45,6 +45,22 @@ public class CatalogSnapshotTest {
         assertEquals("他说\"你好\"\n第二行", CatalogSnapshot.decode(json).catalog().get("1").name());
     }
 
+    @Test public void skipsInvalidObservedEntriesWithoutLeakingCommas() {
+        List<CatalogSnapshot.Observed> observed = new ArrayList<>();
+        observed.add(null);
+        observed.add(new CatalogSnapshot.Observed("", "空键"));
+        observed.add(new CatalogSnapshot.Observed("key:ums:push:type:426:ab12", "淘宝闪购订单履约"));
+        observed.add(new CatalogSnapshot.Observed(null, "空"));
+        String json = CatalogSnapshot.encode(cards(), sources(), observed);
+        assertFalse(json.contains("[,"));
+        assertFalse(json.contains(",{,\"k\")"));
+        assertFalse(json.contains(",,{"));
+        CatalogSnapshot.Decoded decoded = CatalogSnapshot.decode(json);
+        assertEquals(1, decoded.observed().size());
+        assertEquals("key:ums:push:type:426:ab12", decoded.observed().get(0).key());
+        assertEquals("淘宝闪购订单履约", decoded.observed().get(0).title());
+    }
+
     @Test public void corruptOrEmptyInputDecodesToEmptySnapshot() {
         assertTrue(CatalogSnapshot.decode(null).catalog().isEmpty());
         assertTrue(CatalogSnapshot.decode("").catalog().isEmpty());

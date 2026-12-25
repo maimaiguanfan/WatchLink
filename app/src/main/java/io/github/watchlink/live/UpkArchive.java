@@ -70,10 +70,12 @@ public final class UpkArchive {
         public static final Parsed EMPTY = new Parsed(Profile.EMPTY, null);
     }
 
-    /** Slot binding: attr (value/percent/shown/src/current/progress) = {{field}}. */
+    /** Slot binding in the legacy flat-key format: attr (value/percent/...) = {{field}}. */
     private static final Pattern BIND = Pattern.compile(
             "\"(value|percent|shown|src|current|progress)\"\\s*:\\s*\"\\{\\{([^}]+)\\}\\}\"");
-    /** Region key: the nearest "region":{ before a binding is the slot's card region. */
+    /** Placeholder inside a real template node's attr string: {{field}}. */
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([^{}]+?)\\s*\\}\\}");
+    /** Legacy flat-key region: the nearest "region":{ before a binding. */
     private static final Pattern REGION = Pattern.compile("\"([A-Za-z0-9_]+)\"\\s*:\\s*\\{");
     private static final int MAX_ZIP_ENTRY_BYTES = 512 * 1024;
 
@@ -120,7 +122,7 @@ public final class UpkArchive {
 
         List<String[]> valueBinds = new ArrayList<>();
         List<String[]> percentBinds = new ArrayList<>();
-        for (String page : pages.values()) collectBinds(page, valueBinds, percentBinds);
+        for (String page : pages.values()) collectPageBinds(page, valueBinds, percentBinds);
         if (valueBinds.isEmpty() && percentBinds.isEmpty()) {
             return new Parsed(Profile.EMPTY, card);
         }
@@ -210,11 +212,107 @@ public final class UpkArchive {
     // ------------------------------------------------------------------ slots
 
     /**
-     * Extracts slot bindings from one page JSON. Only slot-semantic keys ({@link #isSlotKey})
-     * from the ancestor chain are kept; structural keys (styles/actions/btnonclick...) would
-     * otherwise suppress every binding.
+     * Real upk pages are component trees ({@code template -> card-template -> compact/expanded/...})
+     * whose slot region is the ancestor node's {@code type} and whose bindings live in
+     * {@code attr.value / attr.percent}; legacy/flat fixtures keep object-key regions
+     * ({@code "compactCard": {...}}) and fall back to the regex collector.
      */
-    private static void collectBinds(String json, List<String[]> valueBinds, List<String[]> percentBinds) {
+    private static void collectPageBinds(String json, List<String[]> valueBinds, List<String[]> percentBinds) {
+        Map<String, Object> root = null;
+        try {
+            root = SimpleJson.parseObject(json);
+        } catch (RuntimeException ignored) {
+            root = null;
+        }
+        if (root != null && isComponentTree(root)) {
+            int[] order = {0};
+            Object template = root.get("template");
+            if (template instanceof List<?> list) {
+                for (Object item : list) {
+                    walkComponent(item, List.of(), false, order, valueBinds, percentBinds);
+                }
+            } else {
+                walkComponent(root, List.of(), false, order, valueBinds, percentBinds);
+            }
+            return;
+        }
+        collectLegacyBinds(json, valueBinds, percentBinds);
+    }
+
+    private static boolean isComponentTree(Map<String, Object> root) {
+        if (root.get("template") instanceof List<?>) return true;
+        return root.get("type") instanceof String
+                && (root.get("attr") instanceof Map<?, ?> || root.get("children") instanceof List<?>);
+    }
+
+    private static void walkComponent(Object node, List<String> chain, boolean inWidget,
+            int[] order, List<String[]> valueBinds, List<String[]> percentBinds) {
+        if (node instanceof List<?> list) {
+            for (Object item : list) walkComponent(item, chain, inWidget, order, valueBinds, percentBinds);
+            return;
+        }
+        if (!(node instanceof Map<?, ?> raw)) return;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> map = (Map<String, Object>) raw;
+        String type = map.get("type") instanceof String text ? text : "";
+        boolean component = !type.isEmpty()
+                && (map.get("attr") instanceof Map<?, ?> || map.get("children") instanceof List<?>);
+        List<String> next = chain;
+        boolean widget = inWidget;
+        if (component) {
+            next = new ArrayList<>(chain.size() + 1);
+            next.addAll(chain);
+            next.add(type);
+            if (type.equalsIgnoreCase("widget")) widget = true;
+        }
+        if (map.get("attr") instanceof Map<?, ?> attr) {
+            for (Map.Entry<?, ?> item : attr.entrySet()) {
+                if (!(item.getKey() instanceof String key) || !(item.getValue() instanceof String value)) {
+                    continue;
+                }
+                boolean valueAttr = key.equals("value");
+                boolean progressAttr = key.equals("percent") || key.equals("current") || key.equals("progress");
+                if (!valueAttr && !progressAttr) continue;
+                Matcher matcher = PLACEHOLDER.matcher(value);
+                while (matcher.find()) {
+                    String field = matcher.group(1).trim();
+                    boolean progressOnly = progressAttr || widget;
+                    List<String[]> target = progressOnly ? percentBinds : valueBinds;
+                    addTreeBind(field, next, order, target);
+                }
+            }
+        }
+        if (map.get("children") instanceof List<?> children) {
+            for (Object child : children) {
+                walkComponent(child, next, widget, order, valueBinds, percentBinds);
+            }
+        }
+    }
+
+    /** Adds one binding with slot context derived from the component chain (root -> leaf). */
+    private static void addTreeBind(String field, List<String> chain, int[] order, List<String[]> target) {
+        if (field.isEmpty() || field.startsWith("$") || field.startsWith("!")) return;
+        if (field.indexOf('(') >= 0 || field.indexOf(')') >= 0 || field.indexOf(' ') >= 0) return;
+        StringBuilder slots = new StringBuilder();
+        String region = "";
+        int bestWeight = 0;
+        for (String part : chain) {
+            String key = part.toLowerCase(Locale.ROOT);
+            if (!isSlotKey(key)) continue;
+            if (slots.length() > 0) slots.append(',');
+            slots.append(key);
+            int weight = regionWeight(key);
+            if (weight > bestWeight) {
+                bestWeight = weight;
+                region = key;
+            }
+        }
+        String context = field.toLowerCase(Locale.ROOT) + (slots.length() > 0 ? "," + slots : "");
+        target.add(new String[]{field, context, region, String.valueOf(order[0]++)});
+    }
+
+    /** Extracts legacy flat-key slot bindings (fixtures and older templates). */
+    private static void collectLegacyBinds(String json, List<String[]> valueBinds, List<String[]> percentBinds) {
         Matcher regions = REGION.matcher(json);
         List<int[]> regionStarts = new ArrayList<>();
         List<String> names = new ArrayList<>();
@@ -357,18 +455,34 @@ public final class UpkArchive {
         return out;
     }
 
-    /** Progress candidates: current/curr first, then region weight; up to 5 distinct fields. */
+    /** Progress candidates: numeric-like progress fields, current/percent first, then region weight. */
     private static List<String> progressFields(List<String[]> percentBinds) {
         List<String[]> pool = new ArrayList<>();
         for (String[] bind : percentBinds) {
             String field = bind[0].toLowerCase(Locale.ROOT);
-            int bonus = field.contains("current") || field.contains("curr") ? 5
+            if (!isProgressFieldName(field)) continue;
+            int bonus = field.contains("current") || field.contains("curr")
+                    || field.contains("percent") || field.contains("progress")
+                    || field.contains("value") || field.contains("step") ? 5
                     : field.contains("middle") ? 2 : 0;
             pool.add(new String[]{bind[0], String.valueOf(bonus * 10 + regionWeight(bind[2])), bind[3]});
         }
         List<String> out = new ArrayList<>();
         for (String[] item : sortedPool(pool)) out.add(item[0]);
         return out;
+    }
+
+    /** Widgets also bind labels/units/titles; keep progress-like value fields only. */
+    private static boolean isProgressFieldName(String field) {
+        boolean valueLike = field.contains("progress") || field.contains("percent")
+                || field.contains("current") || field.contains("value") || field.contains("step")
+                || field.contains("rate") || field.contains("max") || field.contains("min");
+        if (!valueLike) return false;
+        return !(field.contains("title") || field.contains("name") || field.contains("desc")
+                || field.contains("text") || field.contains("txt") || field.contains("unit")
+                || field.contains("label") || field.contains("icon") || field.contains("image")
+                || field.contains("color") || field.contains("btn") || field.contains("button")
+                || field.contains("time") || field.contains("date"));
     }
 
     // ------------------------------------------------------------------ helpers

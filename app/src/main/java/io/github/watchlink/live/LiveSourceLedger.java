@@ -13,8 +13,14 @@ import java.util.Map;
  *
  * Two signals vote per observation: the decision row's hostPackage (+2) and the
  * ui-data {@code dataSourcePkgName} (+1). The winning package (highest weight, then
- * newest lastSeen) feeds the display-package chain, so the watch shows the real app
- * name and icon instead of falling back to the generic UMS package.
+ * newest lastSeen, then package name) feeds the display-package chain, so the watch shows
+ * the real app name and icon instead of falling back to the generic UMS package.
+ *
+ * Polling decision snapshots repeat the same observation; per-package weights only grow once
+ * per {@link #OBSERVATION_COOLDOWN_MS}, are capped at {@link #MAX_PACKAGE_WEIGHT}, and
+ * candidates not seen for a while decay with a 7-day half-life, so one bad observation cannot
+ * permanently outrank the real source. Persisted lastSeen/weightAt are written on weight changes
+ * (throttled) and on shutdown.
  *
  * Pure Java with a replaceable {@link Backend} so JVM tests run without Android.
  * When no backend is installed every entry point is a no-op and reads return null,
@@ -23,9 +29,12 @@ import java.util.Map;
 public final class LiveSourceLedger {
     public static final int HOST_PACKAGE_WEIGHT = 2;
     public static final int DATA_SOURCE_PACKAGE_WEIGHT = 1;
+    public static final int MAX_PACKAGE_WEIGHT = 64;
+    public static final long OBSERVATION_COOLDOWN_MS = 60_000L;
+    private static final long WEIGHT_HALF_LIFE_MS = 7L * 24 * 3600_000L;
     private static final int MAX_PACKAGES_PER_SERVICE = 8;
-    private static final long FLUSH_INTERVAL_MS = 5_000L;
-    private static final int FLUSH_PENDING_THRESHOLD = 8;
+    private static final long FLUSH_INTERVAL_MS = 30_000L;
+    private static final int FLUSH_PENDING_THRESHOLD = 16;
 
     /** Persistence seam; the hook process backs it with a file in the UMS no-backup dir. */
     public interface Backend {
@@ -42,10 +51,13 @@ public final class LiveSourceLedger {
     private static final class Entry {
         final int weight;
         final long lastSeen;
+        /** When weight last grew; cooldown is measured from here, not from lastSeen. */
+        final long lastWeightAt;
 
-        Entry(int weight, long lastSeen) {
+        Entry(int weight, long lastSeen, long lastWeightAt) {
             this.weight = weight;
             this.lastSeen = lastSeen;
+            this.lastWeightAt = lastWeightAt;
         }
     }
 
@@ -53,6 +65,7 @@ public final class LiveSourceLedger {
     private static Backend backend;
     private static boolean loaded;
     private static boolean dirty;
+    private static boolean touched;
     private static int pendingChanges;
     private static long lastFlushMs;
     private static final Map<Long, Map<String, Entry>> entries = new HashMap<>();
@@ -64,6 +77,7 @@ public final class LiveSourceLedger {
             backend = newBackend;
             loaded = false;
             dirty = false;
+            touched = false;
             pendingChanges = 0;
             lastFlushMs = 0L;
             entries.clear();
@@ -79,10 +93,11 @@ public final class LiveSourceLedger {
     /** Persists pending changes (if any) and detaches the backend; later calls are no-ops. */
     public static void shutdown() {
         synchronized (LOCK) {
-            flushLocked();
+            if (dirty || touched) flushLocked(System.currentTimeMillis());
             backend = null;
             loaded = false;
             dirty = false;
+            touched = false;
             pendingChanges = 0;
             lastFlushMs = 0L;
             entries.clear();
@@ -107,13 +122,16 @@ public final class LiveSourceLedger {
             }
             if (host == null && source == null) return;
             Map<String, Entry> service = entries.computeIfAbsent(serviceId, ignored -> new LinkedHashMap<>());
-            if (host != null) addWeight(service, host, HOST_PACKAGE_WEIGHT, now);
-            if (source != null) addWeight(service, source, DATA_SOURCE_PACKAGE_WEIGHT, now);
-            trim(service);
-            dirty = true;
-            pendingChanges++;
-            if (pendingChanges >= FLUSH_PENDING_THRESHOLD || now - lastFlushMs >= FLUSH_INTERVAL_MS) {
-                flushLocked(now);
+            boolean changed = decayService(service, now);
+            if (host != null) changed |= addWeight(service, host, HOST_PACKAGE_WEIGHT, now);
+            if (source != null) changed |= addWeight(service, source, DATA_SOURCE_PACKAGE_WEIGHT, now);
+            if (changed) trim(service);
+            if (changed) {
+                dirty = true;
+                pendingChanges++;
+                if (pendingChanges >= FLUSH_PENDING_THRESHOLD || now - lastFlushMs >= FLUSH_INTERVAL_MS) {
+                    flushLocked(now);
+                }
             }
         }
     }
@@ -131,7 +149,9 @@ public final class LiveSourceLedger {
             for (Map.Entry<String, Entry> item : service.entrySet()) {
                 Entry value = item.getValue();
                 if (bestEntry == null || value.weight > bestEntry.weight
-                        || (value.weight == bestEntry.weight && value.lastSeen > bestEntry.lastSeen)) {
+                        || (value.weight == bestEntry.weight && value.lastSeen > bestEntry.lastSeen)
+                        || (value.weight == bestEntry.weight && value.lastSeen == bestEntry.lastSeen
+                        && item.getKey().compareTo(best) < 0)) {
                     best = item.getKey();
                     bestEntry = value;
                 }
@@ -160,16 +180,56 @@ public final class LiveSourceLedger {
         }
     }
 
-    /** Forces a flush of pending writes; no-op when nothing is dirty or not installed. */
+    /** Forces a flush of pending writes; no-op when nothing changed or not installed. */
     public static void flush() {
         synchronized (LOCK) {
-            flushLocked();
+            flushLocked(System.currentTimeMillis());
         }
     }
 
-    private static void addWeight(Map<String, Entry> service, String pkg, int weight, long now) {
+    /** Lazily decays a service's candidates: half-life 7 days since last observation. */
+    private static boolean decayService(Map<String, Entry> service, long now) {
+        boolean changed = false;
+        for (Map.Entry<String, Entry> item : service.entrySet()) {
+            Entry old = item.getValue();
+            int next = decayed(old.weight, old.lastSeen, now);
+            if (next != old.weight) {
+                item.setValue(new Entry(next, old.lastSeen, old.lastWeightAt));
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static int decayed(int weight, long lastSeen, long now) {
+        long elapsed = now - lastSeen;
+        if (elapsed < WEIGHT_HALF_LIFE_MS || weight <= 1) return weight;
+        long halvings = elapsed / WEIGHT_HALF_LIFE_MS;
+        if (halvings >= 31) return 1;
+        return (int) Math.max(1L, weight >> halvings);
+    }
+
+    private static boolean addWeight(Map<String, Entry> service, String pkg, int weight, long now) {
         Entry old = service.get(pkg);
-        service.put(pkg, new Entry((old == null ? 0 : old.weight) + weight, now));
+        if (old == null) {
+            service.put(pkg, new Entry(Math.min(MAX_PACKAGE_WEIGHT, weight), now, now));
+            touched = true;
+            return true;
+        }
+        long seen = Math.max(old.lastSeen, now);
+        if (now - old.lastWeightAt >= OBSERVATION_COOLDOWN_MS) {
+            int next = Math.min(MAX_PACKAGE_WEIGHT, old.weight + weight);
+            if (next != old.weight) {
+                service.put(pkg, new Entry(next, seen, now));
+                touched = true;
+                return true;
+            }
+        }
+        if (seen != old.lastSeen) {
+            service.put(pkg, new Entry(old.weight, seen, old.lastWeightAt));
+            touched = true;
+        }
+        return false;
     }
 
     private static void trim(Map<String, Entry> service) {
@@ -197,13 +257,9 @@ public final class LiveSourceLedger {
         return trimmed;
     }
 
-    private static void flushLocked() {
-        flushLocked(System.currentTimeMillis());
-    }
-
     private static void flushLocked(long now) {
         lastFlushMs = now;
-        if (backend == null || !dirty) return;
+        if (backend == null || (!dirty && !touched)) return;
         String blob;
         try {
             blob = encode();
@@ -213,6 +269,7 @@ public final class LiveSourceLedger {
         try {
             backend.write(blob);
             dirty = false;
+            touched = false;
             pendingChanges = 0;
         } catch (RuntimeException ignored) {
             // Keep dirty so a later observation or shutdown retries the write.
@@ -236,7 +293,8 @@ public final class LiveSourceLedger {
             for (Map.Entry<String, Entry> item : sid.getValue().entrySet()) {
                 if (out.length() > 0) out.append('\n');
                 out.append(sid.getKey()).append('|').append(item.getKey()).append('|')
-                        .append(item.getValue().weight).append('|').append(item.getValue().lastSeen);
+                        .append(item.getValue().weight).append('|').append(item.getValue().lastSeen)
+                        .append('|').append(item.getValue().lastWeightAt);
             }
         }
         return out.toString();
@@ -247,16 +305,22 @@ public final class LiveSourceLedger {
             String trimmed = line.trim();
             if (trimmed.isEmpty()) continue;
             String[] parts = trimmed.split("\\|");
-            if (parts.length != 4) continue;
+            if (parts.length != 4 && parts.length != 5) continue;
             try {
                 long sid = Long.parseLong(parts[0]);
                 String pkg = normalizePackage(parts[1]);
                 int weight = Integer.parseInt(parts[2]);
                 long lastSeen = Long.parseLong(parts[3]);
+                long lastWeightAt = parts.length == 5 ? Long.parseLong(parts[4]) : lastSeen;
                 if (sid <= 0 || pkg == null || weight <= 0) continue;
+                if (lastWeightAt < 0) lastWeightAt = lastSeen;
+                int capped = Math.min(MAX_PACKAGE_WEIGHT, weight);
+                long weightAt = Math.min(lastWeightAt, lastSeen);
                 entries.computeIfAbsent(sid, ignored -> new LinkedHashMap<>())
-                        .merge(pkg, new Entry(weight, lastSeen),
-                                (a, b) -> new Entry(a.weight + b.weight, Math.max(a.lastSeen, b.lastSeen)));
+                        .merge(pkg, new Entry(capped, lastSeen, weightAt),
+                                (a, b) -> new Entry(Math.min(MAX_PACKAGE_WEIGHT, a.weight + b.weight),
+                                        Math.max(a.lastSeen, b.lastSeen),
+                                        Math.max(a.lastWeightAt, b.lastWeightAt)));
             } catch (NumberFormatException ignored) {
                 // Skip a malformed line; other services still load.
             }

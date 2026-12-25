@@ -62,5 +62,14 @@
             android:name=".SubPageActivity"
             android:exported="false" />
 
+        <!-- Fallback catalog snapshot transport (see CatalogBroadcastReceiver; sender UID checked). -->
+        <receiver
+            android:name=".live.CatalogBroadcastReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="${applicationId}.live.CATALOG_SNAPSHOT" />
+            </intent-filter>
+        </receiver>
+
     </application>
 </manifest>

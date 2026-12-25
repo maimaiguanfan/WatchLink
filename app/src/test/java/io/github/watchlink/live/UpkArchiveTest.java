@@ -26,6 +26,22 @@ public class UpkArchiveTest {
         assertTrue(parsed.profile().capsuleContentFields().isEmpty());
     }
 
+    @Test public void realTemplateTreeDrivesRegionWeightsCapsuleAndProgressFields() throws Exception {
+        UpkArchive.Parsed parsed = UpkArchive.parse(UpkTestFixtures.realUpk());
+        assertNotNull(parsed.card());
+        assertEquals("游戏倒计时", parsed.card().name());
+        assertNotNull(parsed.profile());
+        // compact (4) outranks expanded (3); leading slot supplies the title position.
+        assertEquals(java.util.List.of("capsuleTitle", "fluidTitle"), parsed.profile().titleFields());
+        // compact trailing text outranks the expanded description.
+        assertEquals(java.util.List.of("capsuleStatus", "descriptionB"), parsed.profile().bodyFields());
+        // Real capsule slots come from type=compact ancestors, not object keys.
+        assertEquals(java.util.List.of("capsuleTitle"), parsed.profile().capsuleTitleFields());
+        assertEquals(java.util.List.of("capsuleStatus"), parsed.profile().capsuleContentFields());
+        // Widget value is a progress binding; its label/unit child is filtered out.
+        assertEquals(java.util.List.of("progress", "percentValue"), parsed.profile().progressFields());
+    }
+
     @Test public void literalNameIsUsedAsIs() throws Exception {
         byte[] bytes = UpkTestFixtures.upk("""
                 {"identifier":{"id":"9001","url":"com.oplus.weather.rain","name":"降雨提醒"},

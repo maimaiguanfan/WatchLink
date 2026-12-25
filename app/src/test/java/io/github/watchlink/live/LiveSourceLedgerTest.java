@@ -60,11 +60,67 @@ public class LiveSourceLedgerTest {
 
     @Test public void weightsAccumulateAndFlipWinner() {
         LiveSourceLedger.install(new MemoryBackend());
+        long step = LiveSourceLedger.OBSERVATION_COOLDOWN_MS;
         LiveSourceLedger.observe(700L, "com.a.app", "com.b.app", 1_000L);
         assertEquals("com.a.app", LiveSourceLedger.bestPkg(700L));
-        LiveSourceLedger.observe(700L, "com.b.app", "", 2_000L);
-        LiveSourceLedger.observe(700L, "com.b.app", "", 3_000L);
+        LiveSourceLedger.observe(700L, "com.b.app", "", 1_000L + step);
+        // B has 1+2=3 > A 2; another round for A brings it back ahead.
         assertEquals("com.b.app", LiveSourceLedger.bestPkg(700L));
+        LiveSourceLedger.observe(700L, "com.a.app", "", 1_000L + step * 2);
+        assertEquals("com.a.app", LiveSourceLedger.bestPkg(700L));
+    }
+
+    @Test public void pollingWithinCooldownDoesNotInflateWeight() {
+        LiveSourceLedger.install(new MemoryBackend());
+        long t = 10_000_000L;
+        for (int i = 0; i < 20; i++) {
+            LiveSourceLedger.observe(701L, "com.a.app", "", t + i * 1_000L);
+        }
+        List<LiveSourceLedger.SourceWeight> candidates = LiveSourceLedger.snapshot().get(701L);
+        assertEquals(1, candidates.size());
+        assertEquals(LiveSourceLedger.HOST_PACKAGE_WEIGHT, candidates.get(0).weight());
+        // lastSeen still follows the latest observation for tie-breaking.
+        assertEquals(t + 19_000L, candidates.get(0).lastSeen());
+    }
+
+    @Test public void repeatedObservationsRespectWeightCap() {
+        LiveSourceLedger.install(new MemoryBackend());
+        long t = 20_000_000L;
+        for (int i = 0; i < 80; i++) {
+            LiveSourceLedger.observe(702L, "com.a.app", "", t + i * LiveSourceLedger.OBSERVATION_COOLDOWN_MS);
+        }
+        assertEquals(LiveSourceLedger.MAX_PACKAGE_WEIGHT,
+                LiveSourceLedger.snapshot().get(702L).get(0).weight());
+    }
+
+    @Test public void staleCandidateDecaysSoNewerSourceCanOvertake() {
+        LiveSourceLedger.install(new MemoryBackend());
+        long t = 30_000_000L;
+        LiveSourceLedger.observe(703L, "com.a.app", "", t);
+        long week = 7L * 24 * 3600_000L;
+        LiveSourceLedger.observe(703L, "com.b.app", "", t + 8 * week);
+        assertEquals("com.b.app", LiveSourceLedger.bestPkg(703L));
+        assertEquals(1, LiveSourceLedger.snapshot().get(703L).get(1).weight());
+    }
+
+    @Test public void equalWeightAndTimeTieBreakMatchesSnapshotOrdering() {
+        LiveSourceLedger.install(new MemoryBackend());
+        LiveSourceLedger.observe(704L, "com.b.app", "", 1_000L);
+        LiveSourceLedger.observe(704L, "com.a.app", "", 1_000L);
+        assertEquals("com.a.app", LiveSourceLedger.bestPkg(704L));
+        assertEquals(List.of("com.a.app", "com.b.app"),
+                LiveSourceLedger.snapshot().get(704L).stream()
+                        .map(LiveSourceLedger.SourceWeight::pkg).toList());
+    }
+
+    @Test public void legacyFourFieldBlobStillLoads() {
+        MemoryBackend backend = new MemoryBackend();
+        backend.blob = "705|com.a.app|3|1000";
+        LiveSourceLedger.install(backend);
+        assertEquals("com.a.app", LiveSourceLedger.bestPkg(705L));
+        assertEquals(3, LiveSourceLedger.snapshot().get(705L).get(0).weight());
+        LiveSourceLedger.observe(705L, "com.a.app", "", 1_000L + LiveSourceLedger.OBSERVATION_COOLDOWN_MS);
+        assertEquals(5, LiveSourceLedger.snapshot().get(705L).get(0).weight());
     }
 
     @Test public void equalWeightsPreferNewestObservation() {

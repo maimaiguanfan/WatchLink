@@ -71,6 +71,30 @@ public class UpkScannerTest {
         assertNotNull(scanner.scanIfNeeded());
     }
 
+    @Test public void firstScanInNewProcessIsNotSkippedByPersistedState() throws Exception {
+        File store = temp.newFolder("restart-store");
+        write(store, "a.upk", UpkTestFixtures.gameUpk());
+        MemoryState state = new MemoryState();
+        UpkScanner first = new UpkScanner(store, state, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNotNull(first.scanIfNeeded());
+        assertNotNull(state.fingerprint);
+        UpkScanner.clearPublished();
+
+        // Simulated process restart: same persisted fingerprint/timestamp, fresh in-memory catalog.
+        clockless:
+        {
+            UpkScanner restarted = new UpkScanner(store, state, () -> 2_000L, UpkScanner.RESCAN_INTERVAL_MS);
+            assertFalse(restarted.scannedInProcess());
+            UpkScanner.Catalog catalog = restarted.scanIfNeeded();
+            assertNotNull(catalog);
+            assertTrue(restarted.scannedInProcess());
+            assertEquals("游戏倒计时", catalog.card("536878737").name());
+            assertNotNull(UpkScanner.current().card("536878737"));
+            // After the first scan the persisted fingerprint suppresses repeats again.
+            assertNull(restarted.scanIfNeeded());
+        }
+    }
+
     @Test public void rescansWhenStoreChangesWithinInterval() throws Exception {
         File store = temp.newFolder("store");
         write(store, "a.upk", UpkTestFixtures.gameUpk());
