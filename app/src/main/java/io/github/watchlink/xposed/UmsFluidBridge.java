@@ -14,6 +14,7 @@ import io.github.watchlink.live.UmsSourceState;
 import io.github.watchlink.live.LiveWindowTracker;
 import io.github.watchlink.live.LiveWindowFlush;
 import io.github.watchlink.live.LiveRefreshScheduler;
+import io.github.watchlink.live.LiveSourceLedger;
 import io.github.watchlink.live.LiveWindowWire;
 import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.PantanalFluidParser;
@@ -41,6 +42,8 @@ final class UmsFluidBridge {
     private final String[] sources;
     private final LiveWindowTracker tracker = new LiveWindowTracker();
     private final UmsSourceState sourcesState = new UmsSourceState();
+    // new stableKey -> pre-learning key for the same card; closed once the new key is sent.
+    private final java.util.Map<String, String> legacyAliases = new java.util.concurrent.ConcurrentHashMap<>();
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
         Thread t = new Thread(r, "WatchLink-ums-fluid");
         t.setDaemon(true);
@@ -72,6 +75,7 @@ final class UmsFluidBridge {
 
     void install(AlarmObserverInstaller installer, HostStartupCapture early) {
         startup = early;
+        LiveSourceLedger.install(new NoBackupLedgerBackend(app));
         resolveProtoParsers(installer);
 
         ApkSymbolCache cache = new ApkSymbolCache(app, "ums");
@@ -148,6 +152,8 @@ final class UmsFluidBridge {
         pendingUpdates.close();
         tracker.closeAll();
         sourcesState.clear();
+        legacyAliases.clear();
+        LiveSourceLedger.shutdown();
         worker.shutdownNow();
     }
 
@@ -294,7 +300,8 @@ final class UmsFluidBridge {
                                 readLong(c, service), readString(c, instance), readString(c, host),
                                 readString(c, domain), readString(c, subDomain), readString(c, business), readString(c, param));
                         if (capture.payload() != null) capture = new PantanalFluidParser.Capture(capture.stableKey(),
-                                capture.payload().withObservation(now), capture.excluded());
+                                capture.payload().withObservation(now), capture.excluded(), capture.legacyStableKey());
+                        rememberLegacyAlias(capture);
                         collector.accept(capture);
                     }
                 }
@@ -342,6 +349,7 @@ final class UmsFluidBridge {
         PantanalFluidParser.Capture capture = PantanalFluidParser.capturePushData(
                 cardType, decoded.cardId(), widgetCode, decoded.layoutName(), decoded.cardName(),
                 decoded.json(), "", "");
+        rememberLegacyAlias(capture);
         if (capture.excluded()) {
             closeCapturedKey(capture.stableKey());
             for (String key : sourcesState.remove(new UmsSourceState.Selector(cardType, widgetCode),
@@ -373,12 +381,39 @@ final class UmsFluidBridge {
     }
 
     private void sendToHealth(LiveWindowPayload payload, boolean removal) {
+        if (payload == null) return;
+        closeLegacyAlias(payload);
         try {
             LiveWindowWire.sendToHealth(app, removal ? payload.withObservation(SystemClock.elapsedRealtime()) : payload);
             ProbeLog.info((removal ? "UMS_LIVE_REMOVE" : "UMS_LIVE_FORWARD")
                     + " source=UMS live_event=" + payload.eventType());
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_LIVE_FORWARD", err);
+        }
+    }
+
+    private void rememberLegacyAlias(PantanalFluidParser.Capture capture) {
+        if (capture == null || capture.legacyStableKey() == null) return;
+        if (!capture.legacyStableKey().equals(capture.stableKey())) {
+            legacyAliases.put(capture.stableKey(), capture.legacyStableKey());
+        }
+    }
+
+    /**
+     * After the runtime ledger learns a source's real package, that card's stable key can change.
+     * Close the pre-learning key once so the watch does not keep a stale duplicate card.
+     */
+    private void closeLegacyAlias(LiveWindowPayload payload) {
+        if (payload.isGameFlashback()) return;
+        String legacyKey = legacyAliases.remove(payload.stableKey());
+        if (legacyKey == null || legacyKey.equals(payload.stableKey())) return;
+        try {
+            LiveWindowWire.sendToHealth(app, payload.withStableKey(legacyKey)
+                    .withOperation(LiveWindowPayload.OP_CLOSE)
+                    .withObservation(SystemClock.elapsedRealtime()));
+            ProbeLog.info("UMS_LIVE_MIGRATE source=UMS live_event=" + payload.eventType());
+        } catch (RuntimeException err) {
+            ProbeLog.failure("UMS_LIVE_MIGRATE", err);
         }
     }
 
@@ -423,6 +458,53 @@ final class UmsFluidBridge {
             return v instanceof Integer n ? n : fallback;
         } catch (Throwable ignored) {
             return fallback;
+        }
+    }
+
+    /** Ledger storage in the UMS process's own no-backup dir; never needs root or another app's files. */
+    private static final class NoBackupLedgerBackend implements LiveSourceLedger.Backend {
+        private static final int MAX_BYTES = 64 * 1024;
+        private static final String FILE_NAME = "live_sources_v1.txt";
+        private final Context app;
+        private final Object io = new Object();
+
+        NoBackupLedgerBackend(Context app) {
+            this.app = app;
+        }
+
+        private java.io.File file() {
+            return new java.io.File(app.getNoBackupFilesDir(), FILE_NAME);
+        }
+
+        @Override public String read() {
+            synchronized (io) {
+                try {
+                    java.io.File f = file();
+                    if (!f.isFile() || f.length() <= 0 || f.length() > MAX_BYTES) return "";
+                    byte[] buf = new byte[(int) f.length()];
+                    int off = 0;
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                        while (off < buf.length) {
+                            int n = in.read(buf, off, buf.length - off);
+                            if (n < 0) break;
+                            off += n;
+                        }
+                    }
+                    return new String(buf, 0, off, java.nio.charset.StandardCharsets.UTF_8);
+                } catch (java.io.IOException | RuntimeException ignored) {
+                    return "";
+                }
+            }
+        }
+
+        @Override public void write(String blob) {
+            synchronized (io) {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file(), false)) {
+                    out.write((blob == null ? "" : blob).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                } catch (java.io.IOException | RuntimeException err) {
+                    throw new IllegalStateException("LIVE_LEDGER_WRITE", err);
+                }
+            }
         }
     }
 }
