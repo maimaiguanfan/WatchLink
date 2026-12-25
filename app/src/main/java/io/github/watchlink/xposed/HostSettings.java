@@ -2,6 +2,7 @@ package io.github.watchlink.xposed;
 
 import android.content.SharedPreferences;
 import io.github.watchlink.alarm.probe.TargetProfile;
+import io.github.watchlink.live.SourceGate;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -47,12 +48,18 @@ final class HostSettings {
     private volatile Consumer<Boolean> healthNativePanelChangedCallback;
     private volatile Consumer<String> myDevicesTapTargetChangedCallback;
     private volatile Consumer<Boolean> rawCommandDebugChangedCallback;
+    private volatile Consumer<String> liveSourceGateChangedCallback;
 
     HostSettings(SharedPreferences remote, SharedPreferences local) {
         this.remote = remote;
         this.local = Objects.requireNonNull(local);
         if (remote != null) {
             remoteListener = (prefs, key) -> {
+                if (key == null || key.startsWith(WatchLinkPrefs.LIVE_GATE_PREFIX)) {
+                    Consumer<String> callback = liveSourceGateChangedCallback;
+                    // null key means "any preference changed" and is a full recompute for listeners.
+                    if (callback != null) callback.accept(key);
+                }
                 if (key == null || WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY.equals(key)) {
                     Consumer<Boolean> callback = independentDeliveryChangedCallback;
                     if (callback != null) callback.accept(isIndependentDeliveryEnabled());
@@ -276,6 +283,25 @@ final class HostSettings {
         } catch (RuntimeException unavailable) {
             return false;
         }
+    }
+
+    /** Three-state per-source gate: remote entry wins, otherwise host-local, otherwise unset. */
+    SourceGate liveSourceGate(String gateKey) {
+        if (gateKey == null || gateKey.isEmpty()) return SourceGate.UNSET;
+        if (remote != null) {
+            try {
+                if (remote.contains(gateKey)) return SourceGate.parse(remote.getString(gateKey, ""));
+            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
+        }
+        try {
+            return SourceGate.parse(local.getString(gateKey, ""));
+        } catch (RuntimeException ignored) {
+            return SourceGate.UNSET;
+        }
+    }
+
+    void onLiveSourceGateChanged(Consumer<String> callback) {
+        liveSourceGateChangedCallback = callback;
     }
 
     boolean isGameFlashbackEnabled() {
@@ -773,6 +799,7 @@ final class HostSettings {
         healthNativePanelChangedCallback = null;
         myDevicesTapTargetChangedCallback = null;
         rawCommandDebugChangedCallback = null;
+        liveSourceGateChangedCallback = null;
         if (remote != null && remoteListener != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(remoteListener); }
             catch (RuntimeException ignored) { /* Closing. */ }

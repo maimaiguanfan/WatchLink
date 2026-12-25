@@ -47,6 +47,15 @@ public final class WatchLinkPrefs {
     public static final String KEY_UI_RECOVERY_TOKEN = "ui_recovery_token";
     public static final String KEY_UPDATED_AT = "updated_at";
 
+    // Per-source live-window gate: three-state strings ("off"/"on"; absent = unset) under these prefixes.
+    public static final String LIVE_GATE_PREFIX = "live_gate.v1.";
+    public static final String LIVE_GATE_PKG_PREFIX = LIVE_GATE_PREFIX + "pkg.";
+    public static final String LIVE_GATE_KEY_PREFIX = LIVE_GATE_PREFIX + "key.";
+    // Versioned catalog snapshot (official card names/domains + learned source packages) shared with the UI.
+    public static final String KEY_LIVE_CATALOG_SNAPSHOT = "live_catalog_snapshot_v1";
+    // Kill-switch for the upk profile mapping path; absent means enabled.
+    public static final String KEY_LIVE_UPK_PROFILE_ENABLED = "live_upk_profile_enabled";
+
     public static final String TAP_TARGET_HEALTH = "HEALTH";
     public static final String TAP_TARGET_WATCHLINK = "WATCHLINK";
 
