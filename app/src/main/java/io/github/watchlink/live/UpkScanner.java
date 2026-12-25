@@ -55,6 +55,7 @@ public final class UpkScanner {
     }
 
     private static volatile Catalog published = Catalog.EMPTY;
+    private static volatile boolean profileEnabled = true;
 
     private final File storeDir;
     private final StateStore state;
@@ -83,6 +84,15 @@ public final class UpkScanner {
 
     public static void clearPublished() {
         published = Catalog.EMPTY;
+    }
+
+    /** Kill-switch for slot-profile mapping: false keeps the pure heuristic parser path. */
+    public static boolean profileEnabled() {
+        return profileEnabled;
+    }
+
+    public static void setProfileEnabled(boolean enabled) {
+        profileEnabled = enabled;
     }
 
     /**

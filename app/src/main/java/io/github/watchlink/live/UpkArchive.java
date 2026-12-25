@@ -34,17 +34,25 @@ public final class UpkArchive {
     private UpkArchive() {}
 
     /** Field-candidate profile for one card template. Field names are ui_data keys. */
-    public record Profile(List<String> titleFields, List<String> bodyFields, List<String> progressFields) {
-        public static final Profile EMPTY = new Profile(List.of(), List.of(), List.of());
+    public record Profile(List<String> titleFields, List<String> bodyFields, List<String> progressFields,
+            List<String> capsuleTitleFields, List<String> capsuleContentFields) {
+        public static final Profile EMPTY = new Profile(List.of(), List.of(), List.of(), List.of(), List.of());
+
+        public Profile(List<String> titleFields, List<String> bodyFields, List<String> progressFields) {
+            this(titleFields, bodyFields, progressFields, List.of(), List.of());
+        }
 
         public Profile {
             titleFields = List.copyOf(titleFields);
             bodyFields = List.copyOf(bodyFields);
             progressFields = List.copyOf(progressFields);
+            capsuleTitleFields = List.copyOf(capsuleTitleFields);
+            capsuleContentFields = List.copyOf(capsuleContentFields);
         }
 
         public boolean isEmpty() {
-            return titleFields.isEmpty() && bodyFields.isEmpty() && progressFields.isEmpty();
+            return titleFields.isEmpty() && bodyFields.isEmpty() && progressFields.isEmpty()
+                    && capsuleTitleFields.isEmpty() && capsuleContentFields.isEmpty();
         }
     }
 
@@ -119,7 +127,9 @@ public final class UpkArchive {
         Profile profile = new Profile(
                 splitRank(rank(valueBinds, true)),
                 splitRank(rank(valueBinds, false)),
-                progressFields(percentBinds));
+                progressFields(percentBinds),
+                capsuleFields(valueBinds, true),
+                capsuleFields(valueBinds, false));
         return new Parsed(profile, card);
     }
 
@@ -310,6 +320,21 @@ public final class UpkArchive {
             out.append(field[0]);
         }
         return out.toString();
+    }
+
+    /** Compact-region (weight 4) value bindings: the capsule slot's title/content candidates. */
+    private static List<String> capsuleFields(List<String[]> valueBinds, boolean title) {
+        List<String[]> pool = new ArrayList<>();
+        for (String[] bind : valueBinds) {
+            if (regionWeight(bind[2]) < 4) continue;
+            int pos = posWeight(bind[1], title);
+            boolean keep = title ? pos >= 2 : pos > 0;
+            if (!keep) continue;
+            pool.add(new String[]{bind[0], String.valueOf(regionWeight(bind[2]) * 10 + pos), bind[3]});
+        }
+        List<String> out = new ArrayList<>();
+        for (String[] item : sortedPool(pool)) out.add(item[0]);
+        return out;
     }
 
     private static List<String[]> sortedPool(List<String[]> pool) {

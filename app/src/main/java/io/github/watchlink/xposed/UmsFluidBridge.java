@@ -91,6 +91,8 @@ final class UmsFluidBridge {
         startup = early;
         LiveSourceLedger.install(new NoBackupLedgerBackend(app));
         installCatalogPipeline();
+        UpkScanner.setProfileEnabled(settings.liveUpkProfileEnabled());
+        settings.onUpkProfileEnabledChanged(enabled -> UpkScanner.setProfileEnabled(Boolean.TRUE.equals(enabled)));
         resolveProtoParsers(installer);
 
         ApkSymbolCache cache = new ApkSymbolCache(app, "ums");
@@ -175,6 +177,8 @@ final class UmsFluidBridge {
         sourcesState.clear();
         legacyAliases.clear();
         observedUnknown.clear();
+        settings.onUpkProfileEnabledChanged(null);
+        UpkScanner.setProfileEnabled(true);
         LiveSourceLedger.shutdown();
         UpkScanner.clearPublished();
         worker.shutdownNow();

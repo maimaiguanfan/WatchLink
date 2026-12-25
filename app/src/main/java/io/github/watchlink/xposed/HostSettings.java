@@ -49,6 +49,7 @@ final class HostSettings {
     private volatile Consumer<String> myDevicesTapTargetChangedCallback;
     private volatile Consumer<Boolean> rawCommandDebugChangedCallback;
     private volatile Consumer<String> liveSourceGateChangedCallback;
+    private volatile Consumer<Boolean> upkProfileEnabledChangedCallback;
 
     HostSettings(SharedPreferences remote, SharedPreferences local) {
         this.remote = remote;
@@ -59,6 +60,10 @@ final class HostSettings {
                     Consumer<String> callback = liveSourceGateChangedCallback;
                     // null key means "any preference changed" and is a full recompute for listeners.
                     if (callback != null) callback.accept(key);
+                }
+                if (key == null || WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED.equals(key)) {
+                    Consumer<Boolean> callback = upkProfileEnabledChangedCallback;
+                    if (callback != null) callback.accept(liveUpkProfileEnabled());
                 }
                 if (key == null || WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY.equals(key)) {
                     Consumer<Boolean> callback = independentDeliveryChangedCallback;
@@ -307,6 +312,26 @@ final class HostSettings {
 
     void onLiveSourceGateChanged(Consumer<String> callback) {
         liveSourceGateChangedCallback = callback;
+    }
+
+    /** Kill-switch for the upk slot-profile mapping path; absent means enabled. */
+    boolean liveUpkProfileEnabled() {
+        if (remote != null) {
+            try {
+                if (remote.contains(WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED)) {
+                    return remote.getBoolean(WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED, true);
+                }
+            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
+        }
+        try {
+            return local.getBoolean(WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED, true);
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    void onUpkProfileEnabledChanged(Consumer<Boolean> callback) {
+        upkProfileEnabledChangedCallback = callback;
     }
 
     boolean isGameFlashbackEnabled() {
@@ -805,6 +830,7 @@ final class HostSettings {
         myDevicesTapTargetChangedCallback = null;
         rawCommandDebugChangedCallback = null;
         liveSourceGateChangedCallback = null;
+        upkProfileEnabledChangedCallback = null;
         if (remote != null && remoteListener != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(remoteListener); }
             catch (RuntimeException ignored) { /* Closing. */ }

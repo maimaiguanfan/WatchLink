@@ -409,7 +409,7 @@ public final class PantanalFluidParser {
         merged.put("capsuleContent", capContent);
         if (!progressIndeterminate && progressMax > 0 && progress >= 0)
             merged.put("progressPercent", Math.min(100, Math.round((progress * 100.0) / progressMax)));
-        return deliveryMetadata(buildPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, current, merged),
+        return deliveryMetadata(buildPayload(LiveWindowPayload.SOURCE_DAEMON, baseKey, packageName, current, merged, null),
                 config, originPackage);
     }
 
@@ -625,8 +625,56 @@ public final class PantanalFluidParser {
 
     private static LiveWindowPayload extractFromFields(
             String source, String stableKey, String packageName, String scene, Map<String, Object> flat) {
-        SceneKind kind = classifyScene(scene, packageName, displayEvidence(flat), flat);
-        return kind == null ? null : buildPayload(source, stableKey, packageName, kind, flat);
+        UpkArchive.Profile profile = LiveWindowPayload.SOURCE_UMS.equals(source) ? slotProfile(flat) : null;
+        String evidence = displayEvidence(flat);
+        if (profile != null) {
+            String slotEvidence = profileEvidence(profile, flat);
+            if (!slotEvidence.isEmpty()) evidence = slotEvidence + " " + evidence;
+        }
+        SceneKind kind = classifyScene(scene, packageName, evidence, flat);
+        if (kind == null) return null;
+        return buildPayload(source, stableKey, packageName, kind, flat, profile);
+    }
+
+    /** Concatenated slot-profile text used as classification evidence when display keys are non-standard. */
+    private static String profileEvidence(UpkArchive.Profile profile, Map<String, Object> flat) {
+        StringBuilder out = new StringBuilder();
+        for (List<String> fields : List.of(profile.titleFields(), profile.bodyFields(),
+                profile.capsuleTitleFields(), profile.capsuleContentFields())) {
+            String value = profileValue(fields, flat);
+            if (value.isEmpty()) continue;
+            if (out.length() > 0) out.append(' ');
+            out.append(value);
+        }
+        return out.toString();
+    }
+
+    /** Slot profile for this card's serviceId from the scanned upk catalog (null when absent/disabled). */
+    private static UpkArchive.Profile slotProfile(Map<String, Object> flat) {
+        if (!UpkScanner.profileEnabled()) return null;
+        long serviceId = parseLongField(flat, "serviceId", "service_id");
+        if (serviceId <= 0) return null;
+        return UpkScanner.current().profile(String.valueOf(serviceId));
+    }
+
+    /** First ranked profile field with a non-blank string value in the flat ui-data. */
+    private static String profileValue(List<String> fields, Map<String, Object> flat) {
+        if (fields == null || fields.isEmpty()) return "";
+        for (String field : fields) {
+            Object value = flat.get(field);
+            if (value instanceof String text && !text.isBlank()) return text.trim();
+        }
+        return "";
+    }
+
+    /** First ranked progress field with a usable numeric value; -1 when none matches. */
+    private static int profileProgress(List<String> fields, Map<String, Object> flat) {
+        if (fields == null || fields.isEmpty()) return -1;
+        for (String field : fields) {
+            int value = extractProgress(flat, field, "");
+            if (value >= 0) return value;
+        }
+        return -1;
     }
 
     private static String primaryTitle(Map<String, Object> flat) {
@@ -649,11 +697,18 @@ public final class PantanalFluidParser {
     }
 
     /** UMS display fields are authoritative. Reconstruct missing presentation only from matching business fields. */
-    private static LiveWindowPayload buildPayload(String source, String key, String pkg, SceneKind kind, Map<String, Object> flat) {
-        String title = primaryTitle(flat);
-        String text = primaryText(flat);
-        String left = firstNonEmpty(flat, "capsuleTitle", "capsuleTextLeft", "capsuleContent1");
-        String right = firstNonEmpty(flat, "capsuleContent", "capsuleTextRight", "capsuleContent2");
+    private static LiveWindowPayload buildPayload(String source, String key, String pkg, SceneKind kind,
+            Map<String, Object> flat, UpkArchive.Profile profile) {
+        // Presentation-labelled ui_data fields stay authoritative; the slot profile (ranked candidates
+        // from the template's pages/*.json) fills gaps when a template binds non-standard field names.
+        String title = firstNonEmptyStr(primaryTitle(flat),
+                profileValue(profile == null ? null : profile.titleFields(), flat));
+        String text = firstNonEmptyStr(primaryText(flat),
+                profileValue(profile == null ? null : profile.bodyFields(), flat));
+        String left = firstNonEmptyStr(firstNonEmpty(flat, "capsuleTitle", "capsuleTextLeft", "capsuleContent1"),
+                profileValue(profile == null ? null : profile.capsuleTitleFields(), flat));
+        String right = firstNonEmptyStr(firstNonEmpty(flat, "capsuleContent", "capsuleTextRight", "capsuleContent2"),
+                profileValue(profile == null ? null : profile.capsuleContentFields(), flat));
         boolean ums = LiveWindowPayload.SOURCE_UMS.equals(source);
         boolean fillLeft = !ums || left.isEmpty();
         boolean fillRight = !ums || right.isEmpty();
@@ -664,6 +719,7 @@ public final class PantanalFluidParser {
         String fallbackText = status;
         String pickupIdentity = "";
         int progress = progress(flat);
+        if (progress < 0 && profile != null) progress = profileProgress(profile.progressFields(), flat);
         switch (kind) {
             case GAME_FLASHBACK -> {
                 int seconds = extractCountdownSecondsField(flat);

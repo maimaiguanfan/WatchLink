@@ -21,6 +21,9 @@ public class UpkArchiveTest {
         assertEquals(java.util.List.of("capsuleTitle", "fluidTitle"), parsed.profile().titleFields());
         assertEquals(java.util.List.of("subContent"), parsed.profile().bodyFields());
         assertEquals(java.util.List.of("currentProgress"), parsed.profile().progressFields());
+        // Only compact-region bindings feed the capsule candidates.
+        assertEquals(java.util.List.of("capsuleTitle"), parsed.profile().capsuleTitleFields());
+        assertTrue(parsed.profile().capsuleContentFields().isEmpty());
     }
 
     @Test public void literalNameIsUsedAsIs() throws Exception {
