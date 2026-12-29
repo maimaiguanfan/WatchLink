@@ -84,7 +84,9 @@ final class DiagnosticEvents {
             + "MYDEVICES_PANEL_BLUETOOTH_DETAIL_FALLBACK MYDEVICES_PANEL_DEVICE_LOOKUP_FAILED MYDEVICES_PANEL_IDENTITY_CACHE_FAILED MYDEVICES_PANEL_IDENTITY_SUBSCRIBE_FAILED MYDEVICES_PANEL_IDENTITY_SYNC_FAILED "
             + "MYDEVICES_PANEL_STATE_FAILED MYDEVICES_PANEL_STATE_PULL_FAILED MYDEVICES_PANEL_STATE_SUBSCRIBE_FAILED MYDEVICES_PANEL_UNAVAILABLE "
             + "HEALTH_PURIFY_COMPATIBLE HEALTH_PURIFY_UNSUPPORTED_HOST HEALTH_PURIFY_FAILED "
-            + "UMS_LIVE_READY UMS_LIVE_FORWARD UMS_LIVE_REMOVE "
+            + "UMS_LIVE_READY UMS_LIVE_FORWARD UMS_LIVE_REMOVE UMS_LIVE_SKIPPED UMS_LIVE_MIGRATE "
+            + "UMS_CATALOG_INIT UMS_UPK_SCAN UMS_CATALOG_PUBLISH CATALOG_WRITE_FAILED CATALOG_WRITE_UNAVAILABLE UMS_ICON_REQUEST_INVALID UMS_ICON_REQUEST UMS_ICON_RESPONSE_WRITE_FAILED UMS_ICON_RESPONSE_SENT UMS_ICON_RESPONSE "
+            + "LIVE_CHANNEL_REJECTED LIVE_CATALOG_RECEIVED LIVE_ICON_RECEIVED "
             + "HEALTH_DISPATCH_START_SERVICE HEALTH_DISPATCH_BG_RESTRICTED HEALTH_DISPATCH_DENIED "
             + "HEALTH_DISPATCH_FALLBACK_DIRECT HEALTH_DISPATCH_FAILED "
             + "HEALTH_DEVICE_ACTION_INTENT HEALTH_SDK_ACTION HEALTH_ACTION_DUAL_CONFIRMED "
@@ -145,19 +147,24 @@ final class DiagnosticEvents {
             + "remote_prefs=true remote_prefs=false sdk_observer=true sdk_observer=false "
             + "type=SecurityException type=IllegalStateException type=BackgroundServiceStartNotAllowedException "
             + "type=NoSuchMethodException type=ClassNotFoundException type=UnsupportedOperationException "
-            + "type=LinkageError type=NoClassDefFoundError type=NoSuchFieldException type=IllegalAccessException type=InvocationTargetException type=IOException type=IllegalArgumentException type=RejectedExecutionException");
+            + "type=LinkageError type=NoClassDefFoundError type=NoSuchFieldException type=IllegalAccessException type=InvocationTargetException type=IOException type=IllegalArgumentException type=RejectedExecutionException "
+            + "mode=REMOTE_PREFS mode=BROADCAST result=SKIPPED result=EMPTY_or_throttled result=WAITING_SCAN reason=SOURCE_DISABLED ");
 
     static String event(String raw) {
         if (raw == null || raw.length() > 512 || raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) return null;
         int space = raw.indexOf(' ');
         String name = space < 0 ? raw : raw.substring(0, space);
-        if (!EVENTS.contains(name)) return null;
+        boolean trimEvent = name.matches("HEALTH_TRIM_[A-Z0-9_]{1,44}") && !name.equals("HEALTH_TRIM_DETAIL");
+        if (!EVENTS.contains(name) && !trimEvent) return null;
         boolean clockRetry = name.equals("DAILY_CLOCK_HEALTH_READY") || name.equals("DAILY_CLOCK_DELIVERY");
         StringBuilder safe = new StringBuilder(name);
         if (space >= 0) for (String field : raw.substring(space + 1).split(" ")) {
             if (SAFE_FIELDS.contains(field) || field.matches("repeated=[1-9][0-9]{0,5}")
                     || (clockRetry && CLOCK_RETRY_FIELD.matcher(field).matches())
                     || (name.equals("HEALTH_LIVE_SNAPSHOT") && LIVE_SNAPSHOT_COUNT.matcher(field).matches())
+                    || (name.equals("LIVE_CHANNEL_REJECTED") && field.matches("(?:uid|pkgs)=-?[0-9]{1,6}"))
+                    || (trimEvent && field.matches("(?:modules|config)=[0-9]{1,4}(?:/[0-9]{1,2})?"))
+                    || (name.startsWith("UMS_") && field.matches("(?:cards|profiles|len)=[0-9]{1,6}"))
                     || (name.equals("HEALTH_LIVE_SKIPPED") && LIVE_SKIP_REASONS.contains(field))
                     || ((name.equals("CLOCK_RING_WAIT") || name.equals("CLOCK_RING_BOUND")) && CLOCK_BINDINGS.contains(field))
                     || (name.equals("DAILY_HEALTH_WATCH_CHECK") && field.equals("result=WATCH_DISCONNECTED"))

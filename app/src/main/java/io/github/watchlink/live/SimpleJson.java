@@ -15,16 +15,23 @@ public final class SimpleJson {
 
     private final String src;
     private final int len;
+    private final int maxDepth;
     private int pos;
 
-    private SimpleJson(String src) {
+    private SimpleJson(String src, int maxDepth) {
         this.src = src;
         this.len = src.length();
+        this.maxDepth = maxDepth;
     }
 
     public static Object parse(String raw) {
-        if (raw == null || raw.isEmpty() || raw.length() > MAX_LEN) return null;
-        SimpleJson parser = new SimpleJson(raw);
+        return parse(raw, MAX_LEN, MAX_DEPTH);
+    }
+
+    /** Package-internal entry for larger documents (e.g. upk card templates); same grammar. */
+    static Object parse(String raw, int maxLen, int maxDepth) {
+        if (raw == null || raw.isEmpty() || raw.length() > maxLen) return null;
+        SimpleJson parser = new SimpleJson(raw, maxDepth);
         parser.skipWs();
         if (parser.pos >= parser.len) return null;
         Object value = parser.parseValue(0);
@@ -39,8 +46,14 @@ public final class SimpleJson {
         return parsed instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
     }
 
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> parseObject(String raw, int maxLen, int maxDepth) {
+        Object parsed = parse(raw, maxLen, maxDepth);
+        return parsed instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+    }
+
     private Object parseValue(int depth) {
-        if (depth > MAX_DEPTH || pos >= len) return null;
+        if (depth > maxDepth || pos >= len) return null;
         char c = src.charAt(pos);
         return switch (c) {
             case '{' -> parseObjectNode(depth + 1);

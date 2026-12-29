@@ -2,6 +2,7 @@ package io.github.watchlink.xposed;
 
 import android.content.SharedPreferences;
 import io.github.watchlink.alarm.probe.TargetProfile;
+import io.github.watchlink.live.SourceGate;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -47,12 +48,33 @@ final class HostSettings {
     private volatile Consumer<Boolean> healthNativePanelChangedCallback;
     private volatile Consumer<String> myDevicesTapTargetChangedCallback;
     private volatile Consumer<Boolean> rawCommandDebugChangedCallback;
+    private volatile Consumer<String> liveSourceGateChangedCallback;
+    private volatile Consumer<String> liveIconRequestedCallback;
+    private volatile Consumer<Boolean> upkProfileEnabledChangedCallback;
 
     HostSettings(SharedPreferences remote, SharedPreferences local) {
         this.remote = remote;
         this.local = Objects.requireNonNull(local);
         if (remote != null) {
             remoteListener = (prefs, key) -> {
+                if (key == null || key.startsWith(WatchLinkPrefs.LIVE_GATE_PREFIX)) {
+                    Consumer<String> callback = liveSourceGateChangedCallback;
+                    // null key means "any preference changed" and is a full recompute for listeners.
+                    if (callback != null) callback.accept(key);
+                }
+                if (key != null && WatchLinkPrefs.KEY_LIVE_ICON_REQUEST.equals(key)) {
+                    Consumer<String> callback = liveIconRequestedCallback;
+                    if (callback != null) {
+                        try {
+                            String request = prefs.getString(key, "");
+                            if (request != null && !request.isEmpty()) callback.accept(request);
+                        } catch (RuntimeException ignored) { /* Treat unreadable request as absent. */ }
+                    }
+                }
+                if (key == null || WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED.equals(key)) {
+                    Consumer<Boolean> callback = upkProfileEnabledChangedCallback;
+                    if (callback != null) callback.accept(liveUpkProfileEnabled());
+                }
                 if (key == null || WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY.equals(key)) {
                     Consumer<Boolean> callback = independentDeliveryChangedCallback;
                     if (callback != null) callback.accept(isIndependentDeliveryEnabled());
@@ -245,6 +267,11 @@ final class HostSettings {
         return remote != null;
     }
 
+    /** Shared LSPosed RemotePreferences when available (null otherwise). */
+    SharedPreferences remotePreferences() {
+        return remote;
+    }
+
     boolean isEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_ENABLED);
     }
@@ -276,6 +303,76 @@ final class HostSettings {
         } catch (RuntimeException unavailable) {
             return false;
         }
+    }
+
+    /** Three-state per-source gate: remote entry wins, then host-local, then the sync-scope default. */
+    SourceGate liveSourceGate(String gateKey) {
+        if (gateKey == null || gateKey.isEmpty()) return SourceGate.UNSET;
+        if (remote != null) {
+            try {
+                if (remote.contains(gateKey)) return SourceGate.parse(remote.getString(gateKey, ""));
+            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
+        }
+        try {
+            if (local.contains(gateKey)) return SourceGate.parse(local.getString(gateKey, ""));
+        } catch (RuntimeException ignored) { /* Fall through to the scope default. */ }
+        return defaultLiveSourceGate();
+    }
+
+    /**
+     * Default for sources without their own entry. Written only by the UI's sync-range choice:
+     * "off" means only explicitly enabled sources sync; absent keeps the historical unset state.
+     */
+    private SourceGate defaultLiveSourceGate() {
+        String key = WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY;
+        if (remote != null) {
+            try {
+                if (remote.contains(key)) return SourceGate.parse(remote.getString(key, ""));
+            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
+        }
+        try {
+            if (local.contains(key)) return SourceGate.parse(local.getString(key, ""));
+        } catch (RuntimeException ignored) { /* Treat an unreadable default as unset. */ }
+        return SourceGate.UNSET;
+    }
+
+    void onLiveSourceGateChanged(Consumer<String> callback) {
+        liveSourceGateChangedCallback = callback;
+    }
+
+    /** UMS side: notified with the request frame whenever the UI writes a new icon request. */
+    void onLiveIconRequested(Consumer<String> callback) {
+        liveIconRequestedCallback = callback;
+    }
+
+    /** UMS side: publishes one icon response frame into the shared preference group. */
+    boolean writeLiveIconResponse(String payload) {
+        if (remote == null || payload == null || payload.isEmpty()) return false;
+        try {
+            return remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, payload).commit();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** Kill-switch for the upk slot-profile mapping path; absent means enabled. */
+    boolean liveUpkProfileEnabled() {
+        if (remote != null) {
+            try {
+                if (remote.contains(WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED)) {
+                    return remote.getBoolean(WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED, true);
+                }
+            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
+        }
+        try {
+            return local.getBoolean(WatchLinkPrefs.KEY_LIVE_UPK_PROFILE_ENABLED, true);
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    void onUpkProfileEnabledChanged(Consumer<Boolean> callback) {
+        upkProfileEnabledChangedCallback = callback;
     }
 
     boolean isGameFlashbackEnabled() {
@@ -773,6 +870,9 @@ final class HostSettings {
         healthNativePanelChangedCallback = null;
         myDevicesTapTargetChangedCallback = null;
         rawCommandDebugChangedCallback = null;
+        liveSourceGateChangedCallback = null;
+        liveIconRequestedCallback = null;
+        upkProfileEnabledChangedCallback = null;
         if (remote != null && remoteListener != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(remoteListener); }
             catch (RuntimeException ignored) { /* Closing. */ }

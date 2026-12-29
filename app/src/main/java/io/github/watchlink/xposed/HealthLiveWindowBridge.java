@@ -26,7 +26,9 @@ import io.github.watchlink.live.LiveRefreshSession;
 import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.LivePickupSources;
 import io.github.watchlink.live.LiveDeliverySources;
+import io.github.watchlink.live.LiveGateKey;
 import io.github.watchlink.live.LiveTaskSources;
+import io.github.watchlink.live.SourceGate;
 import java.util.UUID;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -223,6 +225,7 @@ final class HealthLiveWindowBridge {
 
         settings.onIndependentDeliveryChanged(enabled ->
                 worker.execute(() -> onIndependentDeliveryChanged(Boolean.TRUE.equals(enabled))));
+        settings.onLiveSourceGateChanged(key -> worker.execute(() -> onLiveSourceGateChanged(key)));
         settings.onLiveWindowChanged(enabled -> worker.execute(() -> {
             if (iconSync != null) iconSync.enabled(Boolean.TRUE.equals(enabled));
             syncDaemonFromSettings(Boolean.TRUE.equals(enabled), settings.isGameFlashbackEnabled(),
@@ -556,6 +559,7 @@ final class HealthLiveWindowBridge {
         observationOrder.clear(); delivery.clear(); pickupSources.clear(); deliverySources.clear(); taskSources.clear(); refreshSessions.clear(); refreshWaiting.clear();
         settings.onLiveWindowChanged(null);
         settings.onIndependentDeliveryChanged(null);
+        settings.onLiveSourceGateChanged(null);
         settings.onGameFlashbackChanged(null);
         settings.onGameFlashbackLeadSecChanged(null);
         settings.onNotifyMuteDndChanged(null);
@@ -696,7 +700,9 @@ final class HealthLiveWindowBridge {
             Map<Publisher, Boolean> decisions = new HashMap<>();
             java.util.function.Predicate<LiveWindowPayload> revoked = p -> HealthLiveAccess.independentCandidate(p)
                     && decisions.computeIfAbsent(new Publisher(p.packageName(), p.originPackage()),
-                            ignored -> liveAccess == null || liveAccess.evaluate(p) != HealthLiveAccess.Decision.ALLOWED);
+                            ignored -> liveAccess == null || liveAccess.evaluate(p, false,
+                                    settings.liveSourceGate(LiveGateKey.prefKeyOf(p)))
+                                    != HealthLiveAccess.Decision.ALLOWED);
             deliverySources.forgetRevoked(revoked);
             for (LiveWindowPayload close : tracker.closeMatching(revoked)) dispatchCard(close);
             pendingUpdates.schedule();
@@ -705,10 +711,41 @@ final class HealthLiveWindowBridge {
         requestSourceRefresh();
     }
 
+    /**
+     * A per-source gate preference changed: close cards whose source is explicitly OFF right away
+     * (the user expects the card to disappear), then ask the sources for a fresh snapshot so any
+     * other change (an explicit ON, re-enabled sources) reconciles through the normal path.
+     * OP_CLOSE is never gated, so these closes always reach the watch.
+     */
+    private void onLiveSourceGateChanged(String changedPrefKey) {
+        if (!installed) return;
+        // A null key (all prefs) or the scope default changes the effective gate of every source.
+        boolean matchAll = changedPrefKey == null
+                || io.github.watchlink.setup.WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY.equals(changedPrefKey);
+        java.util.function.Predicate<LiveWindowPayload> revoked = card -> {
+            if (card.isGameFlashback()) return false;
+            String prefKey = LiveGateKey.prefKeyOf(card);
+            if (prefKey == null) return false;
+            if (!matchAll && !changedPrefKey.equals(prefKey)) return false;
+            return settings.liveSourceGate(prefKey) == SourceGate.OFF;
+        };
+        for (LiveWindowPayload close : tracker.closeMatching(revoked)) dispatchCard(close);
+        deliverySources.forgetRevoked(revoked);
+        pendingUpdates.schedule();
+        activeDeliveryRefresh.update();
+        requestSourceRefresh();
+    }
+
     private HealthLiveAccess.Decision decision(LiveWindowPayload card) {
-        return liveAccess == null ? HealthLiveAccess.Decision.ACCESS_UNAVAILABLE
-                : liveAccess.evaluate(card, LiveWindowPayload.SOURCE_UMS.equals(card.source())
-                        && settings.isIndependentDeliveryEnabled());
+        SourceGate gate = settings.liveSourceGate(LiveGateKey.prefKeyOf(card));
+        if (liveAccess == null) {
+            // No Health symbols: an explicit user OFF still reports its own reason; everything
+            // else keeps the historical fail-closed behavior.
+            return gate == SourceGate.OFF ? HealthLiveAccess.Decision.SOURCE_DISABLED
+                    : HealthLiveAccess.Decision.ACCESS_UNAVAILABLE;
+        }
+        return liveAccess.evaluate(card, LiveWindowPayload.SOURCE_UMS.equals(card.source())
+                && settings.isIndependentDeliveryEnabled(), gate);
     }
 
     private boolean accessAllowed(LiveWindowPayload card) {

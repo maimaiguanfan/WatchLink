@@ -39,4 +39,26 @@ public class SettingsSnapshotTest {
         var cleared = SettingsSnapshot.read(Map.of());
         assertNull(cleared.toggle(WatchLinkPrefs.KEY_TIMER_ENABLED));
     }
+
+    @Test public void prefixScanAndKeyRemovalSupportGatePreferences() {
+        var snapshot = SettingsSnapshot.read(Map.of(
+                WatchLinkPrefs.LIVE_GATE_PKG_PREFIX + "com.jd.app.mall", "off",
+                WatchLinkPrefs.LIVE_GATE_KEY_PREFIX + "ums:push:type:426:ab12", "on",
+                WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, "off",
+                WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT, "{\"v\":1}",
+                WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, true));
+        var gates = snapshot.strings(WatchLinkPrefs.LIVE_GATE_PREFIX);
+        assertEquals(java.util.List.of(
+                "live_gate.v1.default",
+                "live_gate.v1.key.ums:push:type:426:ab12",
+                "live_gate.v1.pkg.com.jd.app.mall"), java.util.List.copyOf(gates.keySet()));
+        assertEquals("off", gates.get(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY));
+        assertEquals("{\"v\":1}", snapshot.string(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT));
+        var removed = snapshot.without(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY);
+        assertNull(removed.string(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY));
+        assertNotNull(snapshot.string(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY));
+        assertSame(snapshot, snapshot.without("absent_key"));
+        assertEquals(2, removed.strings(WatchLinkPrefs.LIVE_GATE_PREFIX).size());
+        assertTrue(SettingsSnapshot.UNKNOWN.strings(null).isEmpty());
+    }
 }

@@ -3,6 +3,7 @@ package io.github.watchlink.xposed;
 import io.github.watchlink.live.LiveWindowPayload;
 import io.github.watchlink.live.LiveDeliverySources;
 import io.github.watchlink.live.PantanalFluidParser;
+import io.github.watchlink.live.SourceGate;
 import org.junit.Test;
 import static io.github.watchlink.xposed.HealthLiveAccess.Decision.*;
 import static org.junit.Assert.*;
@@ -10,6 +11,7 @@ import static org.junit.Assert.*;
 public class HealthLiveAccessTest {
     public static boolean enabled() { return true; }
     public static boolean disabled() { return false; }
+    public static boolean masterFailure() { throw new IllegalStateException("master"); }
     public static boolean allowed(String pkg) { return "demo.shop".equals(pkg); }
     public static boolean failure(String pkg) { throw new IllegalStateException(); }
 
@@ -53,6 +55,38 @@ public class HealthLiveAccessTest {
                 assertEquals(ALLOWED, access.evaluate(card.withDeliveryIdentity("", "demo.shop"), true));
             }
         }
+    }
+
+    @Test public void sourceGateOffReportsSourceDisabledBeforeReflection() throws Exception {
+        var card = new LiveWindowPayload("UMS","ums:1","demo.shop","取餐","取餐码1234","店铺",
+                "1234","PICK_UP",-1,0);
+        assertEquals(SOURCE_DISABLED, policy("enabled","allowed").evaluate(card, false, SourceGate.OFF));
+        assertEquals(SOURCE_DISABLED, policy("disabled","failure").evaluate(card, false, SourceGate.OFF));
+        assertEquals(SOURCE_DISABLED, policy("masterFailure","allowed").evaluate(card, false, SourceGate.OFF));
+        assertEquals(SOURCE_DISABLED, policy("enabled","failure").evaluate(card.withPackageName("demo.disabled"), true, SourceGate.OFF));
+    }
+
+    @Test public void sourceGateOnSkipsAppAndOriginDenialsButNotTheHealthMasterSwitch() throws Exception {
+        var card = new LiveWindowPayload("UMS","ums:1","demo.shop","取餐","取餐码1234","店铺",
+                "1234","PICK_UP",-1,0);
+        var deniedApp = card.withPackageName("demo.disabled");
+        var deniedOrigin = card.withDeliveryIdentity("","demo.disabled");
+        var access = policy("enabled","allowed");
+        assertEquals(ALLOWED, access.evaluate(deniedApp, false, SourceGate.ON));
+        assertEquals(ALLOWED, access.evaluate(deniedOrigin, false, SourceGate.ON));
+        assertEquals(MASTER_DENIED, policy("disabled","allowed").evaluate(deniedApp, false, SourceGate.ON));
+        assertEquals(ACCESS_UNAVAILABLE, policy("masterFailure","allowed").evaluate(card, false, SourceGate.ON));
+    }
+
+    @Test public void sourceGateUnsetKeepsOriginalDecisionMatrix() throws Exception {
+        var card = new LiveWindowPayload("UMS","ums:1","demo.shop","取餐","取餐码1234","店铺",
+                "1234","PICK_UP",-1,0);
+        var access = policy("enabled","allowed");
+        assertEquals(APP_DENIED, access.evaluate(card.withPackageName("demo.disabled"), false, SourceGate.UNSET));
+        assertEquals(ORIGIN_DENIED, access.evaluate(card.withDeliveryIdentity("","demo.disabled"), false, SourceGate.UNSET));
+        assertEquals(MASTER_DENIED, policy("disabled","allowed").evaluate(card, false, SourceGate.UNSET));
+        assertEquals(ACCESS_UNAVAILABLE, policy("enabled","failure").evaluate(card, false, SourceGate.UNSET));
+        assertEquals(ALLOWED, access.evaluate(card, false, SourceGate.UNSET));
     }
 
     @Test public void optInCannotClaimNotificationsOrOtherBusinesses() throws Exception {

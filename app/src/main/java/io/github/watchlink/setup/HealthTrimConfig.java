@@ -1,5 +1,6 @@
 package io.github.watchlink.setup;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -7,7 +8,10 @@ import java.util.Set;
 
 /**
  * Immutable UI-trim settings shared by the WatchLink UI and the Health host.
- * Defaults never opt in: nothing is hidden until the master switch and at least one group are on.
+ * Defaults never opt in: nothing is hidden until the master switch is on and a group or
+ * an individual rule item is enabled. The six group switches expand to curated presets
+ * ({@link #LAYOUT_KEYS}, {@link #SPORT_KEYS}, {@link #DETAIL_RULES}); the full WristKit rule
+ * catalog is reachable item by item through {@code health_trim_item.<ruleKey>} overrides.
  */
 public final class HealthTrimConfig {
     /** Huawei Health version the ported trim rules were verified against. */
@@ -22,14 +26,17 @@ public final class HealthTrimConfig {
     public static final String BADGES = "health_trim_badges";
     public static final String DETAIL = "health_trim_detail";
 
+    /** Prefix of the per-item rule override switches ({@code health_trim_item.<ruleKey>}). */
+    public static final String ITEM_PREFIX = "health_trim_item.";
+
     /** Group switches in UI order; the master key is separate. */
     public static final List<String> GROUP_KEYS = List.of(HOME, SPORT, DEVICE, MINE, BADGES, DETAIL);
     public static final List<String> SWITCH_KEYS = List.of(ENABLED, HOME, SPORT, DEVICE, MINE, BADGES, DETAIL);
     public static final int UI_GROUP_COUNT = GROUP_KEYS.size();
 
     /**
-     * Curated rule expansion per group. The host trim code still understands every
-     * WristKit key; only the groups below are reachable from WatchLink's UI.
+     * Curated preset expansion per group. Every key here is also reachable through
+     * {@link HealthTrimCatalog} individually; an explicit item override always wins.
      */
     private static final Map<String, List<String>> LAYOUT_KEYS = Map.of(
             HOME, List.of("hide.health.today_recommendation", "hide.health.insights",
@@ -67,9 +74,15 @@ public final class HealthTrimConfig {
     private final Set<String> layoutKeys;
     private final Set<String> sportKeys;
     private final Set<String> detailRules;
+    private final Map<String, Boolean> itemOverrides;
 
     public HealthTrimConfig(boolean enabled, boolean home, boolean sport, boolean device,
             boolean mine, boolean badges, boolean detail) {
+        this(enabled, home, sport, device, mine, badges, detail, Map.of());
+    }
+
+    public HealthTrimConfig(boolean enabled, boolean home, boolean sport, boolean device,
+            boolean mine, boolean badges, boolean detail, Map<String, Boolean> itemOverrides) {
         this.enabled = enabled;
         this.home = home;
         this.sport = sport;
@@ -80,6 +93,13 @@ public final class HealthTrimConfig {
         this.layoutKeys = expand(LAYOUT_KEYS);
         this.sportKeys = expand(SPORT_KEYS);
         this.detailRules = expand(DETAIL_RULES);
+        Map<String, Boolean> copy = new LinkedHashMap<>();
+        if (itemOverrides != null) {
+            itemOverrides.forEach((key, value) -> {
+                if (key != null && !key.isEmpty() && value != null) copy.put(key, value);
+            });
+        }
+        this.itemOverrides = Map.copyOf(copy);
     }
 
     private Set<String> expand(Map<String, List<String>> source) {
@@ -128,16 +148,91 @@ public final class HealthTrimConfig {
     public boolean anyGroupEnabled() { return uiEnabledCount() > 0; }
     public boolean allGroupsEnabled() { return enabled && storedGroupCount() == UI_GROUP_COUNT; }
 
+    /** Preset layout keys expanded from the group switches (before item overrides). */
     public Set<String> layoutKeys() { return layoutKeys; }
+    /** Preset sport keys expanded from the group switches (before item overrides). */
     public Set<String> sportKeys() { return sportKeys; }
+    /** Preset detail rules expanded from the group switches (before item overrides). */
     public Set<String> detailRules() { return detailRules; }
-    public boolean hidesDetail(String rule) { return detailRules.contains(rule); }
-    public int activeRuleCount() { return layoutKeys.size() + sportKeys.size() + detailRules.size(); }
 
-    public static boolean isKey(String key) { return SWITCH_KEYS.contains(key); }
+    /** Explicit per-item overrides; keys are rule keys without {@link #ITEM_PREFIX}. */
+    public Map<String, Boolean> itemOverrides() { return itemOverrides; }
+
+    public static String itemPrefKey(String ruleKey) { return ITEM_PREFIX + ruleKey; }
+
+    /** Effective state of one layout rule: explicit item override, else the group preset. */
+    public boolean layoutRule(String key) {
+        if (!enabled || key == null) return false;
+        Boolean override = itemOverrides.get(key);
+        if (override != null) return override;
+        return layoutKeys.contains(key);
+    }
+
+    /** Effective state of one sport-page rule item (with legacy layout-key fallback). */
+    public boolean sportRule(String itemKey, String legacyLayoutKey) {
+        if (!enabled) return false;
+        if (itemKey != null) {
+            Boolean override = itemOverrides.get(itemKey);
+            if (override != null) return override;
+        }
+        if (legacyLayoutKey != null) {
+            Boolean override = itemOverrides.get(legacyLayoutKey);
+            if (override != null) return override;
+        }
+        if (itemKey != null && sportKeys.contains(itemKey)) return true;
+        return legacyLayoutKey != null && layoutKeys.contains(legacyLayoutKey);
+    }
+
+    /** Effective state of one detail-page rule: explicit item override, else the group preset. */
+    public boolean detailRule(String rule) {
+        if (!enabled || rule == null) return false;
+        Boolean override = itemOverrides.get(rule);
+        if (override != null) return override;
+        return detailRules.contains(rule);
+    }
+
+    /** Effective state for one catalog item of any kind (used by the settings UI). */
+    public boolean ruleEnabled(HealthTrimCatalog.Kind kind, String key, String legacyKey) {
+        if (kind == null || key == null) return false;
+        return switch (kind) {
+            case LAYOUT -> layoutRule(key);
+            case SPORT -> sportRule(key, legacyKey);
+            case DETAIL -> detailRule(key);
+        };
+    }
+
+    public boolean hidesDetail(String rule) { return detailRule(rule); }
+
+    /** Count of rules that are effectively on (presets overridden by individual switches). */
+    public int activeRuleCount() {
+        if (!enabled) return 0;
+        Map<String, Boolean> effective = new LinkedHashMap<>();
+        for (String key : layoutKeys) effective.put(key, true);
+        for (String key : sportKeys) effective.put(key, true);
+        for (String key : detailRules) effective.put(key, true);
+        for (Map.Entry<String, Boolean> entry : itemOverrides.entrySet()) {
+            effective.put(entry.getKey(), entry.getValue());
+        }
+        int count = 0;
+        for (Boolean on : effective.values()) if (Boolean.TRUE.equals(on)) count++;
+        return count;
+    }
+
+    /** True for every preference key whose change must reload the host trim configuration. */
+    public static boolean isKey(String key) {
+        return SWITCH_KEYS.contains(key)
+                || (key != null && key.startsWith(ITEM_PREFIX) && key.length() > ITEM_PREFIX.length());
+    }
 
     public static HealthTrimConfig read(Map<String, ?> values) {
         if (values == null) return DEFAULT;
+        Map<String, Boolean> items = new LinkedHashMap<>();
+        for (Map.Entry<String, ?> entry : values.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(ITEM_PREFIX)) continue;
+            String rule = key.substring(ITEM_PREFIX.length());
+            if (!rule.isEmpty() && entry.getValue() instanceof Boolean on) items.put(rule, on);
+        }
         return new HealthTrimConfig(
                 Boolean.TRUE.equals(values.get(ENABLED)),
                 Boolean.TRUE.equals(values.get(HOME)),
@@ -145,6 +240,7 @@ public final class HealthTrimConfig {
                 Boolean.TRUE.equals(values.get(DEVICE)),
                 Boolean.TRUE.equals(values.get(MINE)),
                 Boolean.TRUE.equals(values.get(BADGES)),
-                Boolean.TRUE.equals(values.get(DETAIL)));
+                Boolean.TRUE.equals(values.get(DETAIL)),
+                items);
     }
 }
