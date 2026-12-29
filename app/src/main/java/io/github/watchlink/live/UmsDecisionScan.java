@@ -7,6 +7,7 @@ import java.util.function.Predicate;
 public final class UmsDecisionScan {
     private final List<LiveWindowPayload> rows = new ArrayList<>();
     private final Set<String> retained = new HashSet<>();
+    private final Set<String> withdrawn = new HashSet<>();
     private final Predicate<LiveWindowPayload> enabled;
     private boolean complete = true;
     private final Predicate<String> known;
@@ -14,8 +15,18 @@ public final class UmsDecisionScan {
     public UmsDecisionScan(Predicate<LiveWindowPayload> enabled, Predicate<String> known) {
         this.enabled = enabled; this.known = known;
     }
+    public void inactive(long service, String instance) {
+        if (service > 0 && instance != null && !instance.isBlank())
+            withdraw(PantanalFluidParser.buildDecisionStableKey(service, instance, ""));
+    }
+    private void withdraw(String key) {
+        String normalized = LiveWindowPayload.normalizeStableKey(key);
+        if (!normalized.isEmpty() && known.test(normalized) && withdrawn.size() < 128) withdrawn.add(normalized);
+    }
+    public Set<String> withdrawn() { return Set.copyOf(withdrawn); }
+
     public void accept(PantanalFluidParser.Capture capture) {
-        if (capture.excluded()) return;
+        if (capture.excluded()) { withdraw(capture.stableKey()); return; }
         LiveWindowPayload p = capture.payload();
         if (p == null) {
             for (String key : new String[]{capture.stableKey(),

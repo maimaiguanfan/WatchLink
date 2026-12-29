@@ -257,12 +257,23 @@ public final class OHealthWriter {
             app.sendBroadcast(new android.content.Intent("com.heytap.health.sleep.ACTION_SLEEP_STAT_REFRESH")
                     .setPackage(app.getPackageName()));
         }catch(Exception error){ProbeLog.info("HEALTH_SYNC_WIDGET_BROADCAST_FAILED kind=sleep error="+error.getClass().getSimpleName());}
-        if(plan.broadcastWorkoutRefresh())try {
+        // 6.13 removed the seedling receiver. The open/sportRecord notification above remains valid.
+        boolean legacyWorkout = plan.broadcastWorkoutRefresh() && legacyWorkoutReceiverPresent();
+        if(legacyWorkout)try {
             app.sendBroadcast(new android.content.Intent("com.heytap.health.action_data_refresh")
                     .setPackage(app.getPackageName()).putExtra("refresh_type",2));
         }catch(Exception error){ProbeLog.info("HEALTH_SYNC_WIDGET_BROADCAST_FAILED kind=workout error="+error.getClass().getSimpleName());}
         ProbeLog.info("HEALTH_SYNC_WIDGET_NOTIFIED mask="+changedMask+" paths="+plan.providerPaths().size()
-                +" self="+!selfSportUpdated+" sleep="+plan.broadcastSleepRefresh()+" workout="+plan.broadcastWorkoutRefresh());
+                +" self="+!selfSportUpdated+" sleep="+plan.broadcastSleepRefresh()+" workout="+legacyWorkout);
+    }
+    private boolean legacyWorkoutReceiverPresent() {
+        try {
+            Class<?> type = Class.forName("com.health.health_seedlingcard.adapter.SportsRecordAdapter$healthDataRefreshReceiver$1",
+                    false, loader);
+            return android.content.BroadcastReceiver.class.isAssignableFrom(type);
+        } catch (ClassNotFoundException | LinkageError unavailable) {
+            return false;
+        }
     }
     private void notifyWidgetPath(String path) {
         try {

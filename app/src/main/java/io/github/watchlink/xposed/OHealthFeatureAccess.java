@@ -69,14 +69,22 @@ final class OHealthFeatureAccess implements AutoCloseable,Application.ActivityLi
                 List<?> data=rows.get(check.table());
                 if(data==null){data=owner.readLatest(check.table(),account);rows.put(check.table(),data);}
                 for(Object row:data) {
-                    String source=(String)HostDatabase.call(row,"getDeviceUniqueId");
-                    if(source!=null&&source.matches("WatchLink:[0-9a-f]{64}")&&account.equals(HostDatabase.call(row,"getSsoid"))
-                            && ((Number)HostDatabase.call(row,check.value())).longValue()>0)result.add(check.ability());
+                    if (hasImportedMetric(row, account, check.value())) result.add(check.ability());
                 }
             }catch(Exception e){ProbeLog.info("HEALTH_SYNC_CAPABILITY_UNAVAILABLE kind="+check.ability()+" error="+e.getClass().getSimpleName());}
         }
         return Set.copyOf(result);
     }
+    // A SleepIndex can contain heart rate but no breathing sample. Missing boxed values
+    // neither advertise a capability nor invalidate the other metrics on the same row.
+    static boolean hasImportedMetric(Object row, String account, String getter) throws Exception {
+        if (row == null || account == null || account.isBlank()) return false;
+        Object source = HostDatabase.call(row, "getDeviceUniqueId");
+        if (!(source instanceof String id) || !id.matches("WatchLink:[0-9a-f]{64}")
+                || !account.equals(HostDatabase.call(row, "getSsoid"))) return false;
+        return HostDatabase.call(row, getter) instanceof Number value && value.longValue() > 0;
+    }
+
     void invalidate(){lastRefresh=0;refresh(null);}
     @Override public void onActivityCreated(Activity a,Bundle b){if(a.getClass().getName().equals("com.heytap.health.hrv.ui.detail.StressDetailActivity")&&enabled(HealthSyncConfig.HRV))refresh(a);}
     @Override public void onActivityResumed(Activity a){if(a.getClass().getName().equals("com.heytap.health.main.MainActivity"))refresh(null);}

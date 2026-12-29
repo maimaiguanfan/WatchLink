@@ -52,7 +52,7 @@ final class OHealthPhoneCards implements AutoCloseable, Application.ActivityLife
         if (closed || earlyInstalled) return;
         for (String name : List.of("heart_measure_card","cardHeartMeasureRecord","rootView","nb_measure","nb_measure2",
                 "cl_common","cl_first","step_perm_tips_title","step_perm_tips_content","step_perm_tips_enable",
-                "health_daily_permission_tips","tv_title","tv_content","to_set_permission"))
+                "health_daily_permission_tips","step_permission_top_tips","tv_title","tv_content","to_set_permission"))
             ids.put(name,app.getResources().getIdentifier(name,"id",app.getPackageName()));
         sportStepTitle=app.getResources().getIdentifier("sports_record_detail_permission_card_title_step_counter","string",app.getPackageName());
         earlyInstalled=true;
@@ -127,13 +127,20 @@ final class OHealthPhoneCards implements AutoCloseable, Application.ActivityLife
     }
     /** Covers views already inflated before symbol resolution, using verified layout ID clusters. */
     private void scan(View root) {
-        if(closed||root==null)return;
+        if(root==null||!enabled())return;
         ArrayDeque<View> queue=new ArrayDeque<>();queue.add(root);
         for(int count=0;!queue.isEmpty()&&count<4096;count++) {
             View v=queue.removeFirst();
             if(hasId(v,"heart_measure_card")||hasId(v,"cardHeartMeasureRecord"))track(v,false);
             else if(hasId(v,"rootView")&&find(v,"nb_measure")!=null&&find(v,"nb_measure2")!=null
                     &&find(v,"cl_common")!=null&&find(v,"cl_first")!=null)track(v,false);
+            else if ((hasId(v,"step_permission_top_tips") || hasId(v,"health_daily_permission_tips"))
+                    && v.getClass().getName().equals("com.coui.appcompat.tips.def.COUIDefaultTopTips")) {
+                // 6.13's daily layout wraps the same single tip in a LinearLayout.
+                if (hasId(v,"health_daily_permission_tips") && v.getParent() instanceof android.widget.LinearLayout row
+                        && row.getChildCount()==1) track(row,false);
+                else track(v,false);
+            }
             else if(hasId(v,"step_perm_tips_title"))track(container(v,"step_perm_tips_title","step_perm_tips_content","step_perm_tips_enable"),false);
             else if(hasId(v,"to_set_permission"))track(container(v,"tv_title","tv_content","to_set_permission"),true);
             if(v instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++)queue.addLast(group.getChildAt(i));
@@ -141,12 +148,13 @@ final class OHealthPhoneCards implements AutoCloseable, Application.ActivityLife
     }
     private void configure() {
         if(closed)return;
+        if (!enabled()) { releaseViews(); return; }
         for(Activity activity:new ArrayList<>(activities))if(activity.getWindow()!=null)scan(activity.getWindow().getDecorView());
         for(var entry:new ArrayList<>(hidden.entrySet()))entry.getValue().apply(entry.getKey(),enabled());
     }
     private void restore(View view) { if(view!=null&&Looper.myLooper()==Looper.getMainLooper()){Hidden state=hidden.get(view);if(state!=null)state.apply(view,false);} }
     private void track(View view,boolean sport) {
-        if(view==null||closed)return;
+        if(view==null||!enabled())return;
         if(Looper.myLooper()!=Looper.getMainLooper()){WeakReference<View> ref=new WeakReference<>(view);main.post(()->track(ref.get(),sport));return;}
         Hidden state=hidden.get(view);
         if(state==null){state=new Hidden(view,sport);hidden.put(view,state);view.addOnAttachStateChangeListener(state);state.observe(view);}
@@ -200,6 +208,18 @@ final class OHealthPhoneCards implements AutoCloseable, Application.ActivityLife
     @Override public void onActivityPaused(Activity activity){}
     @Override public void onActivityStopped(Activity activity){}
     @Override public void onActivitySaveInstanceState(Activity activity,Bundle saved){}
+    private void releaseViews() {
+        for (var entry : new ArrayList<>(hidden.entrySet())) {
+            View view = entry.getKey();
+            Hidden state = entry.getValue();
+            state.unobserve();
+            if (view != null) {
+                view.removeOnAttachStateChangeListener(state);
+                state.apply(view, false);
+            }
+        }
+        hidden.clear();
+    }
     @Override public synchronized void close() {
         closed=true;
         if(earlyInstalled){
@@ -208,9 +228,6 @@ final class OHealthPhoneCards implements AutoCloseable, Application.ActivityLife
             earlyInstalled=false;
         }
         for(var hook:hooks)try{hook.unhook();}catch(RuntimeException ignored){}hooks.clear();main.removeCallbacksAndMessages(null);
-        main.post(()->{
-            for(var entry:new ArrayList<>(hidden.entrySet())){View v=entry.getKey();Hidden h=entry.getValue();h.unobserve();v.removeOnAttachStateChangeListener(h);h.apply(v,false);}
-            hidden.clear();activities.clear();
-        });
+        main.post(()->{ releaseViews(); activities.clear(); });
     }
 }

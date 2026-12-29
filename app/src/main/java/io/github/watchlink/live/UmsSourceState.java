@@ -39,15 +39,35 @@ public final class UmsSourceState {
     }
     private final Set<String> retired = new HashSet<>();
 
-    private static boolean standaloneOrder(LiveWindowPayload p) {
-        return p.stableKey().startsWith("ums:push:order:") && LiveDeliverySources.eligible(p)
-                && DeliveryIdentity.valid(p.deliveryIdentity()) && PantanalFluidParser.isConcretePackage(p.packageName());
+    private static boolean identifiedDelivery(LiveWindowPayload p) {
+        return LiveWindowPayload.SOURCE_UMS.equals(p.source()) && LiveDeliverySources.eligible(p)
+                && PantanalFluidParser.isConcretePackage(p.packageName())
+                && (DeliveryIdentity.valid(p.deliveryIdentity())
+                || !p.stableKey().startsWith("ums:push:") && DeliveryIdentity.valid(p.taskIdentity()));
+    }
+
+    private static boolean awaitingOrderRow(Push push) {
+        return !push.observedInDecision && identifiedDelivery(push.payload)
+                && (push.decision != null || push.payload.stableKey().startsWith("ums:push:order:"));
+    }
+
+    private boolean freeUnboundSlot() {
+        // A template that never qualified for display has no watch card to retire.
+        Iterator<Push> it = pushes.values().iterator();
+        while (it.hasNext()) {
+            Push p = it.next();
+            if (p.decision == null && !p.payload.isGameFlashback() && !awaitingOrderRow(p)) {
+                it.remove();
+                return true;
+            }
+        }
+        return false;
     }
 
     public long nextOrderExpiryDelay(long now) {
         long delay = Long.MAX_VALUE;
         for (Push p : pushes.values()) {
-            if (p.decision == null && standaloneOrder(p.payload))
+            if (awaitingOrderRow(p))
                 delay = Math.min(delay, ORDER_PUSH_TIMEOUT_MS - (now - p.seen));
         }
         return delay == Long.MAX_VALUE ? -1L : Math.max(0, delay);
@@ -61,30 +81,38 @@ public final class UmsSourceState {
             tombstones.remove("ums:push:order:" + payload.deliveryIdentity());
         Push p = pushes.get(payload.stableKey());
         if (p == null) {
-            if (pushes.size() >= LIMIT) return null;
+            if (pushes.size() >= LIMIT && !freeUnboundSlot()) return null;
             p = new Push(selector, payload, now); pushes.put(payload.stableKey(), p);
         } else {
-            if (!p.payload.taskIdentity().equals(payload.taskIdentity())) p.decision = null;
+            if (!sameTask(p.payload, payload)) {
+                p.decision = null;
+                p.observedInDecision = false;
+                p.decisionAtPush = null;
+            }
             p.selector = selector; p.payload = payload; p.seen = now;
         }
         // Fully identified decisions can be forwarded immediately; unidentified UI templates only
         // invalidate the provider snapshot. They must not create a second, uncloseable watch card.
-        if (!payload.stableKey().contains("ums:push:")) p.decision = payload.stableKey();
+        if (p.decision == null && !payload.stableKey().contains("ums:push:")) p.decision = payload.stableKey();
         bind(p);
         if (p.decision != null) tombstones.remove(p.decision);
-        if (p.decision == null && !payload.isGameFlashback() && !standaloneOrder(payload)) return null;
         LiveWindowPayload baseline = decisions.get(p.decision);
-        p.observedInDecision = baseline != null;
+        p.observedInDecision = baseline != null && sameTask(payload, baseline);
+        if (p.decision == null && !payload.isGameFlashback() && !awaitingOrderRow(p)) return null;
         p.decisionAtPush = baseline == null ? null : baseline.contentFingerprint();
         return payload.withStableKey(p.decision == null ? payload.stableKey() : p.decision);
     }
 
     private void bind(Push push) {
         if (decisions.containsKey(push.payload.stableKey())) { push.decision = push.payload.stableKey(); return; }
-        if (push.decision != null) return;
+        // A predicted instance can be replaced by a different provider key. Only an exact
+        // order match may move it, and a decision already observed owns its removal.
+        if (push.decision != null && (push.observedInDecision || !identifiedDelivery(push.payload)
+                || !DeliveryIdentity.valid(push.payload.deliveryIdentity()))) return;
         LiveWindowPayload match = null;
         for (LiveWindowPayload row : decisions.values()) {
-            if (!sameTask(push.payload, row)) continue;
+            if (!sameTask(push.payload, row) || push.decision != null
+                    && !push.payload.deliveryIdentity().equals(row.deliveryIdentity())) continue;
             if (match != null) return; // Ambiguity is not evidence for merging two orders.
             match = row;
         }
@@ -103,12 +131,16 @@ public final class UmsSourceState {
         return a.stableKey().equals(b.stableKey());
     }
     public Snapshot scan(List<LiveWindowPayload> rows, Set<String> unknown, boolean complete, long now) {
+        return scan(rows, unknown, Set.of(), complete, now);
+    }
+    public Snapshot scan(List<LiveWindowPayload> rows, Set<String> unknown, Set<String> withdrawn,
+                         boolean complete, long now) {
         Set<String> unknownKeys = new HashSet<>(unknown);
         Set<String> present = new HashSet<>();
         for (LiveWindowPayload p : rows) present.add(p.stableKey());
         boolean authoritative = complete;
         tombstones.entrySet().removeIf(e -> now >= e.getValue().until
-                || authoritative && !standaloneOrder(e.getValue().removed)
+                || authoritative && !identifiedDelivery(e.getValue().removed)
                 && !present.contains(e.getKey()) && !unknownKeys.contains(e.getKey()));
         List<LiveWindowPayload> accepted = new ArrayList<>();
         for (LiveWindowPayload p : rows) {
@@ -121,6 +153,14 @@ public final class UmsSourceState {
         }
         unknownKeys.removeAll(tombstones.keySet());
         rows = accepted;
+        if (complete) {
+            for (String key : withdrawn) {
+                if (present.contains(key)) continue;
+                unknownKeys.remove(key);
+                LiveWindowPayload previous = decisions.remove(key);
+                if (previous != null) rememberRemoval(key, previous, now);
+            }
+        }
         if (complete) decisions.keySet().removeIf(key -> !unknownKeys.contains(key));
         for (LiveWindowPayload p : rows) {
             if (decisions.size() < LIMIT || decisions.containsKey(p.stableKey())) decisions.put(p.stableKey(), p);
@@ -132,21 +172,49 @@ public final class UmsSourceState {
         Iterator<Push> it = pushes.values().iterator();
         while (it.hasNext()) {
             Push p = it.next();
-            if (p.decision == null && standaloneOrder(p.payload) && now - p.seen >= ORDER_PUSH_TIMEOUT_MS) {
-                retired.add(p.payload.stableKey());
+            bind(p);
+            LiveWindowPayload current = decisions.get(p.decision);
+            // An inactive/terminal row is a withdrawal, unlike a provider that has not caught up.
+            // A live row for the same key takes precedence over an older inactive duplicate.
+            if (complete && p.decision != null && withdrawn.contains(p.decision) && !present.contains(p.decision)) {
+                rememberRemoval(p.decision, p.payload, now);
+                retired.add(p.decision);
                 it.remove();
                 continue;
             }
-            bind(p);
-            LiveWindowPayload current = decisions.get(p.decision);
-            if (result.containsKey(p.decision)) p.observedInDecision = true;
+            // A service/instance key predicts where the order will appear. Only an actual row
+            // confirms it. Unreadable rows and our own push overlays cannot renew the lease.
+            if (current != null && !sameTask(p.payload, current)) {
+                // The provider can still show the previous order on a reused instance. Only
+                // ignore the exact pre-push row, for the same publisher and a bounded time.
+                if (awaitingOrderRow(p) && p.payload.packageName().equals(current.packageName())
+                        && p.payload.originPackage().equals(current.originPackage())
+                        && identifiedDelivery(current) && current.contentFingerprint().equals(p.decisionAtPush)
+                        && now - p.seen < ORDER_PUSH_TIMEOUT_MS) {
+                    result.put(p.decision, p.payload.withStableKey(p.decision));
+                    continue;
+                }
+                it.remove();
+                continue;
+            }
+            if (current != null && present.contains(p.decision)) p.observedInDecision = true;
+            if (awaitingOrderRow(p)) {
+                String key = p.decision == null ? p.payload.stableKey() : p.decision;
+                if (now - p.seen >= ORDER_PUSH_TIMEOUT_MS) {
+                    unknownKeys.remove(key);
+                    retired.add(key);
+                    it.remove();
+                } else {
+                    result.putIfAbsent(key, p.payload.withStableKey(key));
+                }
+                continue;
+            }
             if (complete && p.decision != null && !result.containsKey(p.decision)
                     && !unknownKeys.contains(p.decision) && !p.observedInDecision
                     && now - p.seen < PUSH_VISIBILITY_GRACE_MS) {
                 result.put(p.decision, p.payload.withStableKey(p.decision));
                 continue;
             }
-            if (current != null && !sameTask(p.payload, current)) { it.remove(); continue; }
             if (now - p.seen >= LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS
                     || (complete && p.decision != null && !result.containsKey(p.decision) && !unknownKeys.contains(p.decision))) {
                 it.remove(); continue;
@@ -162,12 +230,14 @@ public final class UmsSourceState {
                 }
             }
             // A mapped push is represented by its authoritative decision row, including its removal.
-            if (p.decision == null && (p.payload.isGameFlashback() || standaloneOrder(p.payload)))
+            if (p.decision == null && p.payload.isGameFlashback())
                 result.putIfAbsent(p.payload.stableKey(), p.payload);
             else if (p.decision != null && !result.containsKey(p.decision) && !complete) unknownKeys.add(p.decision);
         }
         Set<String> retained = new HashSet<>(unknownKeys);
         retained.addAll(result.keySet());
+        // A refresh-only scan may have queued a retirement before the live sender ran.
+        retired.removeAll(retained);
         return new Snapshot(List.copyOf(result.values()), Set.copyOf(retained), complete);
     }
     public Set<String> remove(Selector selector) { return remove(selector, 0); }
@@ -183,13 +253,31 @@ public final class UmsSourceState {
             if (!key.isEmpty() && !key.equals(p.payload.stableKey()) && !key.equals(p.decision)) continue;
             matches.add(p);
         }
-        if (matches.size() != 1) return Set.of(); // Removal lacks cardId; a shared type/widget must be reconciled.
-        Push p = matches.get(0); pushes.remove(p.payload.stableKey());
+        if (matches.isEmpty()) return Set.of();
+        Push p = matches.get(0);
         String key = p.decision == null ? p.payload.stableKey() : p.decision;
-        if (tombstones.size() >= LIMIT) tombstones.remove(tombstones.keySet().iterator().next());
-        tombstones.put(key, new Tombstone(decisions.getOrDefault(key, p.payload), now + DELETE_HOLD_MS));
+        // An order-only push and a later instance push can share the same decision. A shared
+        // widget is insufficient unless every match resolves to the very same task and key.
+        for (Push candidate : matches) {
+            String target = candidate.decision == null ? candidate.payload.stableKey() : candidate.decision;
+            if (!key.equals(target) || !sameTask(p.payload, candidate.payload)) return Set.of();
+        }
+        pushes.values().removeIf(candidate -> (key.equals(candidate.decision) || key.equals(candidate.payload.stableKey()))
+                && sameTask(p.payload, candidate.payload));
+        rememberRemoval(key, p.payload, now);
         decisions.remove(key);
         return Set.of(key);
+    }
+    private void rememberRemoval(String key, LiveWindowPayload payload, long now) {
+        Tombstone deletion = new Tombstone(payload, now + DELETE_HOLD_MS);
+        rememberRemoval(key, deletion);
+        if (DeliveryIdentity.valid(payload.deliveryIdentity()))
+            rememberRemoval("ums:push:order:" + payload.deliveryIdentity(), deletion);
+    }
+    private void rememberRemoval(String key, Tombstone deletion) {
+        if (tombstones.size() >= LIMIT && !tombstones.containsKey(key))
+            tombstones.remove(tombstones.keySet().iterator().next());
+        tombstones.put(key, deletion);
     }
     public Set<String> takeRetired() { Set<String> keys = Set.copyOf(retired); retired.clear(); return keys; }
     public void clearGroup(boolean games) {

@@ -34,6 +34,15 @@ public final class LiveWindowTracker {
     }
 
     private final Map<String, Entry> active = new LinkedHashMap<>();
+    private boolean missedWhileFull;
+
+    /** A snapshot can introduce replacements before it retires old aliases. Request fresh
+     * input once space opens, without retaining rejected content or polling a full tracker. */
+    public synchronized boolean takeRefreshWhenAvailable() {
+        if (!missedWhileFull || active.size() >= MAX_ACTIVE) return false;
+        missedWhileFull = false;
+        return true;
+    }
 
     public synchronized int activeCount() {
         return active.size();
@@ -70,7 +79,11 @@ public final class LiveWindowTracker {
         String fp = incoming.contentFingerprint();
         Entry existing = active.get(key);
         if (existing == null) {
-            if (active.size() >= MAX_ACTIVE) return null;
+            if (active.size() >= MAX_ACTIVE) {
+                if (!incoming.isGameFlashback() && (LiveWindowPayload.SOURCE_UMS.equals(incoming.source())
+                        || LiveWindowPayload.SOURCE_DAEMON.equals(incoming.source()))) missedWhileFull = true;
+                return null;
+            }
             LiveWindowPayload created = incoming.withOperation(LiveWindowPayload.OP_CREATE);
             active.put(key, new Entry(created, fp, nowElapsedMs));
             return created;
@@ -178,6 +191,7 @@ public final class LiveWindowTracker {
     }
 
     public synchronized List<LiveWindowPayload> closeSourceGroup(boolean timers) {
+        if (!timers) missedWhileFull = false;
         List<LiveWindowPayload> closures = new ArrayList<>();
         active.values().removeIf(entry -> {
             LiveWindowPayload p = entry.payload;
@@ -206,6 +220,7 @@ public final class LiveWindowTracker {
 
     /** Closes and removes all active live windows (e.g., when the user disables the feature). */
     public synchronized List<LiveWindowPayload> closeAll() {
+        missedWhileFull = false;
         List<LiveWindowPayload> closures = new ArrayList<>(active.size());
         for (Entry entry : active.values()) {
             closures.add(entry.payload.withOperation(LiveWindowPayload.OP_CLOSE));

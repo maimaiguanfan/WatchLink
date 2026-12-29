@@ -19,7 +19,6 @@ import io.github.watchlink.alarm.probe.TargetProfile;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -88,7 +87,7 @@ public final class ClockHostControl {
     }
 
     @RequiresApi(34)
-    public static BroadcastReceiver register(Context host, int ownerUid, Executor worker, CommandHandler handler) {
+    public static BroadcastReceiver register(Context host, int ownerUid, Executor worker, PendingBroadcasts broadcasts, CommandHandler handler) {
         if (ownerUid < 0 || !TargetProfile.CLOCK.packageName.equals(host.getPackageName())) return null;
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -102,32 +101,30 @@ public final class ClockHostControl {
                 long wall = intent.getLongExtra("at", 0), elapsed = intent.getLongExtra("elapsed", -1);
                 if (!validCommand(command) || !DailyAlarmWire.isRun(id)) return;
                 PendingResult pending = goAsync();
-                try {
-                    worker.execute(() -> {
-                        try {
-                            if (!DailyAlarmWire.inWindow(wall, elapsed, TIMEOUT)) return;
-                            Reply reply = handler.handle(command);
-                            if (reply == null || !reply.reachable()) return;
-                            Bundle details = new Bundle();
-                            details.putString("request", id);
-                            details.putBoolean("enabled", reply.enabled());
-                            details.putString("result", reply.result());
-                            details.putBoolean("remotePrefs", reply.remotePrefs());
-                            details.putBoolean("localClockControl", reply.localClockControl());
-                            details.putString("symbolSource", reply.symbolSource());
-                            details.putLong("lastRingAt", reply.lastRingAt());
-                            details.putString("delivery", reply.delivery());
-                            details.putString("dispatchMode", reply.dispatchMode());
-                            details.putString("action", reply.action());
-                            details.putString("actionSource", reply.actionSource());
-                            details.putString("actionResult", reply.actionResult());
-                            details.putString("close", reply.close());
-                            pending.setResult(ACK, null, details);
-                        } catch (RuntimeException e) {
-                            ProbeLog.failure("CLOCK_HOST_CONTROL_FAILED", e);
-                        } finally { pending.finish(); }
-                    });
-                } catch (RejectedExecutionException unavailable) { pending.finish(); }
+                broadcasts.execute(worker, pending::finish, () -> {
+                    try {
+                        if (!DailyAlarmWire.inWindow(wall, elapsed, TIMEOUT)) return;
+                        Reply reply = handler.handle(command);
+                        if (reply == null || !reply.reachable()) return;
+                        Bundle details = new Bundle();
+                        details.putString("request", id);
+                        details.putBoolean("enabled", reply.enabled());
+                        details.putString("result", reply.result());
+                        details.putBoolean("remotePrefs", reply.remotePrefs());
+                        details.putBoolean("localClockControl", reply.localClockControl());
+                        details.putString("symbolSource", reply.symbolSource());
+                        details.putLong("lastRingAt", reply.lastRingAt());
+                        details.putString("delivery", reply.delivery());
+                        details.putString("dispatchMode", reply.dispatchMode());
+                        details.putString("action", reply.action());
+                        details.putString("actionSource", reply.actionSource());
+                        details.putString("actionResult", reply.actionResult());
+                        details.putString("close", reply.close());
+                        pending.setResult(ACK, null, details);
+                    } catch (RuntimeException e) {
+                        ProbeLog.failure("CLOCK_HOST_CONTROL_FAILED", e);
+                    }
+                });
             }
         };
         host.registerReceiver(receiver, new IntentFilter(ACTION), ClockActionWire.PERMISSION, null, Context.RECEIVER_EXPORTED);

@@ -51,6 +51,59 @@ public class HostSettingsTest {
         }
     }
 
+    @Test public void bulkChangeRechecksAllFeaturesOnceAndKeepsExplicitLocalFallbacks() {
+        var remote = new MemoryPrefs();
+        var local = new MemoryPrefs();
+        var settings = new HostSettings(remote, local);
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_TIMER_ENABLED, true)
+                .putBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, true)
+                .putBoolean(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED, true)
+                .putBoolean(WatchLinkPrefs.KEY_ENABLED, true)
+                .putBoolean(WatchLinkPrefs.KEY_CALENDAR_ENABLED, true)
+                .putBoolean(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, true).apply();
+        settings.setLocalBatteryPhoneLowWatchFallback(true);
+        settings.setLocalBatteryPhoneLowThresholdFallback(17);
+        settings.setLocalCalendarFallback(true);
+        var changes = new java.util.ArrayList<String>();
+        settings.onDisabled(() -> changes.add("alarm"));
+        settings.onTimerChanged(() -> changes.add("timer=" + settings.isTimerEnabled()));
+        settings.onCalendarDisabled(() -> changes.add("calendar"));
+        settings.onLiveWindowChanged(on -> changes.add("live=" + on));
+        settings.onNotifyDisconnectStageChanged(on -> changes.add("stage=" + on));
+        settings.onSleepStopVideoChanged(on -> changes.add("video=" + on));
+        settings.onBatteryPhoneLowWatchChanged(on -> changes.add("low=" + on));
+        settings.onBatteryPhoneLowThresholdChanged(level -> changes.add("level=" + level));
+        remote.edit().clear().apply();
+        for (var listener : new HashSet<>(remote.listeners)) listener.onSharedPreferenceChanged(remote, null);
+        assertEquals(Set.of("alarm", "timer=false", "live=false", "stage=false", "video=false",
+                "low=true", "level=17"), Set.copyOf(changes));
+        assertEquals(7, changes.size());
+        assertTrue(settings.isCalendarEnabled());
+        assertFalse(new HostSettings(null, local).isTimerEnabled());
+        settings.close();
+        assertTrue(remote.listeners.isEmpty());
+    }
+
+    @Test public void phoneBatteryFallbackNotifiesOnlyOnEffectiveChange() {
+        var local = new MemoryPrefs();
+        var remote = new MemoryPrefs();
+        var settings = new HostSettings(remote, local);
+        var changes = new java.util.ArrayList<String>();
+        settings.onBatteryPhoneFullWatchChanged(on -> changes.add("full=" + on));
+        settings.onBatteryPhoneLowWatchChanged(on -> changes.add("low=" + on));
+        settings.setLocalBatteryPhoneFullWatchFallback(true);
+        settings.setLocalBatteryPhoneFullWatchFallback(true);
+        settings.setLocalBatteryPhoneLowWatchFallback(true);
+        settings.setLocalBatteryPhoneLowWatchFallback(false);
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED, false).apply();
+        settings.setLocalBatteryPhoneFullWatchFallback(false);
+        settings.setLocalBatteryPhoneFullWatchFallback(true);
+        assertEquals(java.util.List.of("full=true", "low=true", "low=false", "full=false"), changes);
+        settings.close();
+        settings.setLocalBatteryPhoneLowWatchFallback(true);
+        assertEquals(4, changes.size());
+    }
+
     @Test public void independentDeliveryRequiresExplicitRemoteOptInAndRevokesOnClear() {
         var remote = new MemoryPrefs();
         var local = new MemoryPrefs();
@@ -332,6 +385,24 @@ public class HostSettingsTest {
         assertEquals(WatchLinkPrefs.MAX_GAME_FLASHBACK_LEAD_SEC, lastLeadSec.get());
     }
 
+    @Test public void sleepEventsRequireAtLeastOneSleepAction() {
+        var remote = new MemoryPrefs();
+        var settings = new HostSettings(remote, new MemoryPrefs());
+        assertFalse(settings.hasSleepActions());
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, true)
+                .putBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, true).apply();
+        assertFalse(settings.hasSleepActions());
+        for (String key : java.util.List.of(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED,
+                WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED, WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED,
+                WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED)) {
+            remote.edit().putBoolean(key, true).apply();
+            assertTrue(key, settings.hasSleepActions());
+            remote.edit().putBoolean(key, false).apply();
+            assertFalse(key, settings.hasSleepActions());
+        }
+        settings.close();
+    }
+
     @Test public void notifyMuteDndAndSleepAutoDndDefaultFalseAndNotifyListeners() {
         var remote = new MemoryPrefs();
         var local = new MemoryPrefs();
@@ -566,11 +637,25 @@ public class HostSettingsTest {
         assertTrue(remote.listeners.isEmpty());
     }
 
-    @Test public void liveIconRequestAndResponseShareTheRemoteGroup() {
+    @Test public void malformedSourceSettingFollowsScopeAndScopeNeverGrantsPerAppOverrides() {
+        var remote = new MemoryPrefs();
+        var settings = new HostSettings(remote, new MemoryPrefs());
+        String key = WatchLinkPrefs.LIVE_GATE_PKG_PREFIX + "demo.shop";
+        remote.edit().putString(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, "off")
+                .putString(key, "unknown").apply();
+        assertEquals(io.github.watchlink.live.SourceGate.OFF, settings.liveSourceGate(key));
+        remote.edit().putString(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY, "on").remove(key).apply();
+        assertEquals(io.github.watchlink.live.SourceGate.UNSET, settings.liveSourceGate(key));
+        settings.close();
+    }
+
+    @Test public void liveCatalogAndIconCallbacksReceiveOnlyTheirOwnRequests() {
         var remote = new MemoryPrefs();
         var settings = new HostSettings(remote, new MemoryPrefs());
         var received = new java.util.ArrayList<String>();
         settings.onLiveIconRequested(received::add);
+        var catalogs = new java.util.ArrayList<String>();
+        settings.onCatalogRequested(catalogs::add);
 
         String request = "{\"req\":\"r1\",\"sid\":\"536878737\"}";
         remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, request).commit();
@@ -578,16 +663,15 @@ public class HostSettingsTest {
 
         // Empty requests are ignored; unrelated writes never invoke the icon callback.
         remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, "").commit();
-        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, "{}").commit();
+        String token = java.util.UUID.randomUUID().toString();
+        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_CATALOG_REQUEST, token).commit();
+        assertEquals(java.util.List.of(token), catalogs);
         remote.edit().putLong(WatchLinkPrefs.KEY_UPDATED_AT, 1L).commit();
         assertEquals(1, received.size());
 
-        String response = "{\"req\":\"r1\",\"sid\":\"536878737\",\"error\":\"NOT_FOUND\"}";
-        assertTrue(settings.writeLiveIconResponse(response));
-        assertEquals(response, remote.getString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, ""));
-        assertFalse(settings.writeLiveIconResponse(""));
-        assertFalse(new HostSettings(null, new MemoryPrefs()).writeLiveIconResponse(response));
-
+        settings.onCatalogRequested(null);
+        remote.edit().putString(WatchLinkPrefs.KEY_LIVE_CATALOG_REQUEST, "later").commit();
+        assertEquals(java.util.List.of(token), catalogs);
         settings.onLiveIconRequested(null);
         remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, "{\"req\":\"r2\",\"sid\":\"a\"}").commit();
         assertEquals(1, received.size());

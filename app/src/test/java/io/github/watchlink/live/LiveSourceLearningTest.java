@@ -83,4 +83,62 @@ public class LiveSourceLearningTest {
         assertNotEquals(capture.stableKey(), capture.legacyStableKey());
         assertEquals("com.jingdong.app.mall", LiveSourceLedger.bestPkg(268451933L));
     }
+
+    @Test public void sharedServiceHistoryCannotMoveCurrentCardsIntoAnAllowedPackage() {
+        LiveSourceLedger.install(new MemoryBackend());
+        long now = System.currentTimeMillis();
+        for (int i = 10; i > 0; i--) {
+            LiveSourceLedger.observe(907L, "demo.previously.allowed", "", now - i * 120_000L);
+        }
+        String row = "{\"mainContent\":\"骑手已取餐\",\"subContent\":\"预计8分钟送达\"}";
+        var current = PantanalFluidParser.parseDecisionRow(907L, "order", "demo.current", "LIFE", "takeout", row, "");
+        assertEquals("pkg:demo.current", LiveGateKey.of(current));
+        var source = PantanalFluidParser.parseDecisionRow(907L, "order", LiveWindowPayload.DEFAULT_PACKAGE,
+                "LIFE", "takeout", ORDER_ROW, "");
+        assertEquals("pkg:com.jingdong.app.mall", LiveGateKey.of(source));
+        String push = "{\"ui_data\":{\"serviceId\":907,\"launchPackage\":\"demo.target\","
+                + "\"hostPackage\":\"demo.publisher\",\"fluidTitle\":\"外卖\",\"fluidContent\":\"骑手配送中\"}}";
+        var target = PantanalFluidParser.parsePushData(30001, 77, "takeout", "takeout_card", "", push, "", "");
+        assertEquals("demo.previously.allowed", LiveSourceLedger.bestPkg(907L));
+        assertEquals("pkg:demo.target", LiveGateKey.of(target));
+        assertEquals("demo.publisher", target.originPackage());
+    }
+
+    @Test public void seedlingEnvelopeResolvesServiceAndExplicitOrderWithoutUsingRandomSuffix() {
+        LiveSourceLedger.install(new MemoryBackend());
+        String data = """
+                {"card_unique_key":"13&0&3_sid=7102_rk=_sk=sample",
+                 "options":{"dataSourcePkgName":"com.jingdong.app.mall"},
+                 "ui_data":{"orderId":"synthetic","mainContent":"商家已出餐"}}
+                """;
+        var p = PantanalFluidParser.parsePushData(1, 13, "takeout", "", "", data, "", "");
+        assertEquals("com.jingdong.app.mall", LiveSourceLedger.bestPkg(7102));
+        assertEquals("com.jingdong.app.mall", p.packageName());
+        assertEquals("ums:push:order:" + DeliveryIdentity.order(p.packageName(), "synthetic"), p.stableKey());
+        var unknownService = PantanalFluidParser.parsePushData(1, 13, "takeout", "", "",
+                data.replace("_sid=7102", ""), "", "");
+        assertEquals(p.stableKey(), unknownService.stableKey());
+        var noOrder = PantanalFluidParser.parsePushData(1, 13, "takeout", "", "",
+                data.replace("\"orderId\":\"synthetic\",", ""), "", "");
+        assertTrue(noOrder.stableKey().startsWith("ums:push:cid:"));
+        assertTrue(noOrder.deliveryIdentity().isEmpty());
+        assertNull(PantanalFluidParser.parsePushData(1, 13, "takeout", "", "",
+                data.replace("7102", "268451854"), "", ""));
+    }
+
+    @Test public void seedlingInstanceMatchesDecisionAndConflictingAliasesNeverSelectAnotherInstance() {
+        String raw = """
+                {"service_id":"7102", "service_instance_id":"demo",
+                 "ui_data":{"launchPackage":"me.ele","mainContent":"商家已出餐"}}
+                """;
+        var p = PantanalFluidParser.parsePushData(1, 13, "takeout", "", "", raw, "", "");
+        var row = PantanalFluidParser.parseDecisionRow(7102, "demo", "me.ele", "", "takeout", raw, "");
+        assertEquals("ums:7102:demo", p.stableKey());
+        assertEquals(row.stableKey(), p.stableKey());
+        assertEquals(row.taskIdentity(), p.taskIdentity());
+        var conflict = PantanalFluidParser.parsePushData(1, 13, "takeout", "", "",
+                raw.replace("\"ui_data\"", "\"instanceId\":\"other\",\"ui_data\""), "", "");
+        assertTrue(conflict.stableKey().startsWith("ums:push:cid:"));
+        assertTrue(conflict.taskIdentity().isEmpty());
+    }
 }

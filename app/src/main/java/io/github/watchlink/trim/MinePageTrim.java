@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 /**
  * Pure native 0ms Mine ("我的") page trimming with cross-version row & view fallbacks:
@@ -147,7 +147,7 @@ final class MinePageTrim {
         this.hostVersion = hostVersion;
     }
 
-    void install(XposedInterface framework, ClassLoader loader) {
+    void install(Hooks framework, ClassLoader loader) {
         hookHeader(framework, loader);
         hookGrid(framework, loader);
         hookRows(framework, loader);
@@ -156,13 +156,13 @@ final class MinePageTrim {
         TrimLog.mark("MINE_PAGE_READY rows=" + dataRowsHooked);
     }
 
-    private void hookHeader(XposedInterface framework, ClassLoader loader) {
+    private void hookHeader(Hooks framework, ClassLoader loader) {
         try {
             Class<?> cls = Class.forName(USERPROFILE + "activity.PersonalCenterFragment", false, loader);
             Executable onCreateView = cls.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (res instanceof View) {
                             applyHeaderAndBadges((View) res);
@@ -170,8 +170,8 @@ final class MinePageTrim {
                         return res;
                     });
             Executable onResume = cls.getMethod("onResume");
-            framework.hook(onResume).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onResume,
+                    chain -> {
                         Object res = chain.proceed();
                         if (cls.isInstance(chain.getThisObject())) {
                             View v = getFragmentView(chain.getThisObject());
@@ -184,12 +184,12 @@ final class MinePageTrim {
         }
     }
 
-    private void hookGrid(XposedInterface framework, ClassLoader loader) {
+    private void hookGrid(Hooks framework, ClassLoader loader) {
         try {
             Class<?> cls = Class.forName(USERPROFILE + "activity.PersonalGridAdapter", false, loader);
             Constructor<?> ctor = cls.getDeclaredConstructor(Context.class, List.class);
-            framework.hook(ctor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(ctor,
+                    chain -> {
                         Object[] args = chain.getArgs().toArray();
                         if (args.length > 1 && args[1] instanceof List) {
                             args[1] = filterGridList((List<?>) args[1]);
@@ -219,9 +219,9 @@ final class MinePageTrim {
         }
     }
 
-    private void hookGridRefreshMethod(XposedInterface framework, Method refresh) {
-        framework.hook(refresh).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                .intercept(chain -> {
+    private void hookGridRefreshMethod(Hooks framework, Method refresh) {
+        framework.hook(refresh,
+                chain -> {
                     Object[] args = chain.getArgs().toArray();
                     if (args.length > 0 && args[0] instanceof List) {
                         args[0] = filterGridList((List<?>) args[0]);
@@ -230,7 +230,7 @@ final class MinePageTrim {
                 });
     }
 
-    private void hookRows(XposedInterface framework, ClassLoader loader) {
+    private void hookRows(Hooks framework, ClassLoader loader) {
         if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
             try {
                 Class<?> rowCls = Class.forName("ymf", false, loader);
@@ -244,8 +244,8 @@ final class MinePageTrim {
                 for (String methodName : new String[]{"l", "o"}) {
                     try {
                         Method m = provider.getDeclaredMethod(methodName);
-                        framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                                .intercept(chain -> {
+                        framework.hook(m,
+                                chain -> {
                                     Object res = chain.proceed();
                                     if (res instanceof List && config.isEnabled()) {
                                         return filterRows((List<?>) res);
@@ -282,8 +282,8 @@ final class MinePageTrim {
                 }
                 if (listBuilders.size() >= 2) {
                     for (Method m : listBuilders) {
-                        framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                                .intercept(chain -> {
+                        framework.hook(m,
+                                chain -> {
                                     Object res = chain.proceed();
                                     if (res instanceof List && config.isEnabled()
                                             && ensureRowBeanMethods((List<?>) res)) {
@@ -353,13 +353,15 @@ final class MinePageTrim {
         return true;
     }
 
-    private void hookMarketing(XposedInterface framework, ClassLoader loader) {
+    private void hookMarketing(Hooks framework, ClassLoader loader) {
+        HealthTrimModule.Symbols symbols = HealthTrimModule.symbols(hostVersion);
+        if (symbols == null) return;
         try {
-            Class<?> cb = Class.forName(
-                    USERPROFILE + "activity.PersonalCenterRecyclerViewAdapter$c$2", false, loader);
-            Method onSuccess = cb.getDeclaredMethod("d", Map.class);
-            framework.hook(onSuccess).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            Class<?> cb = Class.forName(symbols.marketingCallback(), false, loader);
+            Method onSuccess = cb.getDeclaredMethod(symbols.marketingResult(), Map.class);
+            if (onSuccess.getReturnType() != void.class) return;
+            framework.hook(onSuccess,
+                    chain -> {
                         if (!config.layout("hide.mine.marketing")) {
                             return chain.proceed();
                         }
@@ -372,6 +374,7 @@ final class MinePageTrim {
                                 filtered.put(e.getKey(), e.getValue());
                             }
                         }
+                        if (filtered.size() == src.size()) return chain.proceed();
                         Object[] args = chain.getArgs().toArray();
                         args[0] = filtered;
                         return chain.proceed(args);
@@ -380,13 +383,13 @@ final class MinePageTrim {
         }
     }
 
-    private void hookBadgesAndAdapterFallback(XposedInterface framework, ClassLoader loader) {
+    private void hookBadgesAndAdapterFallback(Hooks framework, ClassLoader loader) {
         if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
             try {
                 Class<?> frag = Class.forName(USERPROFILE + "activity.PersonalCenterFragment", false, loader);
                 Method msgCount = frag.getDeclaredMethod("a", int.class);
-                framework.hook(msgCount).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(msgCount,
+                        chain -> {
                             Object res = chain.proceed();
                             if (config.layout("hide.mine.badges")) {
                                 View v = getFragmentView(chain.getThisObject());
@@ -399,8 +402,8 @@ final class MinePageTrim {
             try {
                 Class<?> head = Class.forName(USERPROFILE + "scroll.CustomHeadView", false, loader);
                 Method rank = head.getDeclaredMethod("b", int.class, boolean.class);
-                framework.hook(rank).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(rank,
+                        chain -> {
                             Object res = chain.proceed();
                             if (config.layout("hide.mine.badges") && chain.getThisObject() instanceof View) {
                                 hideBadges((View) chain.getThisObject());
@@ -408,8 +411,8 @@ final class MinePageTrim {
                             return res;
                         });
                 Method kaka = head.getDeclaredMethod("d", int.class);
-                framework.hook(kaka).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(kaka,
+                        chain -> {
                             Object res = chain.proceed();
                             if (config.layout("hide.mine.badges") && chain.getThisObject() instanceof View) {
                                 hideBadges((View) chain.getThisObject());
@@ -422,8 +425,8 @@ final class MinePageTrim {
                 Class<?> gridVh = Class.forName(
                         USERPROFILE + "card.PersonalGridCardViewHolder", false, loader);
                 Method update = gridVh.getDeclaredMethod("e", boolean.class);
-                framework.hook(update).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(update,
+                        chain -> {
                             if (config.layout("hide.mine.badges")) {
                                 Object[] args = chain.getArgs().toArray();
                                 args[0] = false;
@@ -446,8 +449,8 @@ final class MinePageTrim {
             Class<?> vh = Class.forName(
                     "androidx.recyclerview.widget.RecyclerView$ViewHolder", false, loader);
             Method bind = adapter.getMethod("onBindViewHolder", vh, int.class);
-            framework.hook(bind).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(bind,
+                    chain -> {
                         Object res = chain.proceed();
                         Object holder = chain.getArg(0);
                         View itemView = extractItemView(holder);
@@ -543,30 +546,30 @@ final class MinePageTrim {
         view.setPadding(view.getPaddingLeft(), saved[3], view.getPaddingRight(), saved[4]);
     }
 
-    private List<Object> filterGridList(List<?> input) {
-        if (!config.isEnabled()) return new ArrayList<>(input);
+    private List<?> filterGridList(List<?> input) {
+        if (!config.isEnabled()) return input;
         List<Object> kept = new ArrayList<>(input.size());
         for (Object item : input) {
-            if (item == null) continue;
-            String cardName = invokeCardName(item);
+            String cardName = item == null ? null : invokeCardName(item);
             String key = cardName != null ? GRID_CARD_NAMES.get(cardName) : null;
             if (key == null || !config.layout(key)) {
                 kept.add(item);
             }
         }
-        return kept;
+        return kept.size() == input.size() ? input : kept;
     }
 
-    private List<Object> filterRows(List<?> input) {
+    private List<?> filterRows(List<?> input) {
         List<Object> survivors = new ArrayList<>(input.size());
         for (Object item : input) {
-            if (item == null) continue;
+            if (item == null) return input;
             int titleResId = invokeInt(rowTitleMethod, item);
             String key = switchForTitleRes(titleResId);
             if (key == null || !config.layout(key)) {
                 survivors.add(item);
             }
         }
+        if (survivors.size() == input.size()) return input;
         if (rowTypeMethod == null) return survivors;
         List<Object> cleaned = new ArrayList<>(survivors.size());
         List<Object> pendingDividers = new ArrayList<>();

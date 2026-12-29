@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.validation.PendingBroadcasts;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
  */
 @RequiresApi(34)
 final class HealthRawCommandBridge extends BroadcastReceiver {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     static final String ACTION = BuildConfig.APPLICATION_ID + ".debug.SEND_RAW_COMMAND";
     private static final int MAX_CAPTURED_FRAMES = 16;
     private static final int MAX_FRAME_HEX_BYTES = 96;
@@ -115,6 +117,7 @@ final class HealthRawCommandBridge extends BroadcastReceiver {
     }
 
     void close() {
+        broadcasts.close();
         installed = false;
         activeCapture = null;
         settings.onRawCommandDebugChanged(null);
@@ -174,11 +177,8 @@ final class HealthRawCommandBridge extends BroadcastReceiver {
         }
 
         PendingResult pending = goAsync();
-        try {
-            worker.execute(() -> handleRequestLocked(req, pending));
-        } catch (RuntimeException shuttingDown) {
-            pending.finish();
-        }
+        // This handler may transfer completion to a delayed response below.
+        broadcasts.handoff(worker, pending::finish, () -> handleRequestLocked(req, pending));
     }
 
     private void handleRequestLocked(RawCommandRequest.Parsed req, PendingResult pending) {
@@ -246,12 +246,11 @@ final class HealthRawCommandBridge extends BroadcastReceiver {
         if (req.waitMs() <= 0) {
             complete.run();
         } else {
-            try {
-                worker.schedule(complete, req.waitMs(), TimeUnit.MILLISECONDS);
-            } catch (RuntimeException shuttingDown) {
-                activeCapture = null;
-                pending.finish();
-            }
+            broadcasts.handoff(task -> worker.schedule(task, req.waitMs(), TimeUnit.MILLISECONDS),
+                    () -> {
+                        if (activeCapture == capture) activeCapture = null;
+                        pending.finish();
+                    }, complete);
         }
     }
 

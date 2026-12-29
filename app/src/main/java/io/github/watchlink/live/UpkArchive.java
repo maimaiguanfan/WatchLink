@@ -2,7 +2,6 @@ package io.github.watchlink.live;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -86,10 +85,13 @@ public final class UpkArchive {
     private static final Pattern BIND = Pattern.compile(
             "\"(value|percent|shown|src|current|progress)\"\\s*:\\s*\"\\{\\{([^}]+)\\}\\}\"");
     /** Placeholder inside a real template node's attr string: {{field}}. */
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([^{}]+?)\\s*\\}\\}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([^{}]+)\\}\\}");
     /** Legacy flat-key region: the nearest "region":{ before a binding. */
     private static final Pattern REGION = Pattern.compile("\"([A-Za-z0-9_]+)\"\\s*:\\s*\\{");
     private static final int MAX_ZIP_ENTRY_BYTES = 512 * 1024;
+    private static final int MAX_ZIP_ENTRIES = 2048;
+    private static final int MAX_EXPANDED_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_TEXT_BYTES = 2 * 1024 * 1024;
     /** Real card templates nest deeper than the default SimpleJson depth (observed up to 20). */
     private static final int PAGE_MAX_CHARS = 512 * 1024;
     private static final int PAGE_MAX_DEPTH = 48;
@@ -101,22 +103,42 @@ public final class UpkArchive {
         Map<String, String> chineseI18n = new LinkedHashMap<>();
         List<String> imageEntries = new ArrayList<>();
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            byte[] buffer = new byte[8192];
+            int entries = 0, expandedBytes = 0, textBytes = 0;
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
-                if (entry.isDirectory()) continue;
+                if (++entries > MAX_ZIP_ENTRIES || Thread.currentThread().isInterrupted()) return Parsed.EMPTY;
                 String name = entry.getName();
                 if (name.startsWith("assets/images/") && isImageName(name)) {
                     imageEntries.add(name);
                 }
-                if (name.equals("config.json")) {
-                    configJson = readText(zip);
-                } else if (name.startsWith("pages/") && name.endsWith(".json")) {
-                    pages.put(name, readText(zip));
-                } else if (name.startsWith("i18n/") && name.endsWith(".json")
-                        && name.toLowerCase(Locale.ROOT).startsWith("i18n/zh")
-                        && chineseI18n.size() < 4) {
-                    chineseI18n.put(name, readText(zip));
+                boolean config = name.equals("config.json");
+                boolean page = name.startsWith("pages/") && name.endsWith(".json");
+                boolean i18n = name.startsWith("i18n/") && name.endsWith(".json")
+                        && name.toLowerCase(Locale.ROOT).startsWith("i18n/zh") && chineseI18n.size() < 4;
+                ByteArrayOutputStream text = config || page || i18n ? new ByteArrayOutputStream() : null;
+                // getNextEntry() otherwise silently inflates skipped assets. Charge all of
+                // them to the same CPU/I/O budget, but only retain complete JSON entries.
+                int n;
+                while ((n = zip.read(buffer)) > 0) {
+                    expandedBytes += n;
+                    if (expandedBytes > MAX_EXPANDED_BYTES || Thread.currentThread().isInterrupted()) {
+                        return Parsed.EMPTY;
+                    }
+                    if (text == null) continue;
+                    if (text.size() + n > MAX_ZIP_ENTRY_BYTES) {
+                        text = null;
+                        continue;
+                    }
+                    textBytes += n;
+                    if (textBytes > MAX_TEXT_BYTES) return Parsed.EMPTY;
+                    text.write(buffer, 0, n);
                 }
+                if (text == null) continue;
+                String json = new String(text.toByteArray(), StandardCharsets.UTF_8);
+                if (config) configJson = json;
+                else if (page) pages.put(name, json);
+                else chineseI18n.put(name, json);
             }
         } catch (RuntimeException | java.io.IOException err) {
             return Parsed.EMPTY;
@@ -264,8 +286,9 @@ public final class UpkArchive {
         for (String raw : declared) {
             String path = raw == null ? "" : raw.trim();
             if (path.startsWith("@image:")) path = path.substring("@image:".length()).trim();
+            if (path.length() > 200) continue;
             while (path.startsWith("/")) path = path.substring(1);
-            if (path.isEmpty() || path.contains("..") || path.contains("\\") || path.length() > 200) continue;
+            if (path.isEmpty() || path.contains("..") || path.contains("\\")) continue;
             String resolved = null;
             if (imageEntries.contains(path)) resolved = path;
             else if (imageEntries.contains("assets/" + path)) resolved = "assets/" + path;
@@ -414,13 +437,8 @@ public final class UpkArchive {
     /** Extracts legacy flat-key slot bindings (fixtures and older templates). */
     private static void collectLegacyBinds(String json, List<String[]> valueBinds, List<String[]> percentBinds) {
         Matcher regions = REGION.matcher(json);
-        List<int[]> regionStarts = new ArrayList<>();
-        List<String> names = new ArrayList<>();
-        while (regions.find()) {
-            regionStarts.add(new int[]{regions.start()});
-            names.add(regions.group(1));
-        }
-
+        java.util.ArrayDeque<String> names = new java.util.ArrayDeque<>(8);
+        boolean hasRegion = regions.find();
         Matcher binds = BIND.matcher(json);
         int order = 0;
         while (binds.find()) {
@@ -430,11 +448,12 @@ public final class UpkArchive {
             StringBuilder slots = new StringBuilder();
             String region = "";
             // Walk at most the 8 nearest regions before this binding, keeping slot-semantic keys.
-            int scanned = 0;
-            for (int i = regionStarts.size() - 1; i >= 0 && scanned < 8; i--) {
-                if (regionStarts.get(i)[0] >= binds.start()) continue;
-                scanned++;
-                String key = names.get(i).toLowerCase(Locale.ROOT);
+            while (hasRegion && regions.start() < binds.start()) {
+                if (names.size() == 8) names.removeLast();
+                names.addFirst(regions.group(1).toLowerCase(Locale.ROOT));
+                hasRegion = regions.find();
+            }
+            for (String key : names) {
                 if (!isSlotKey(key)) continue;
                 if (slots.length() > 0) slots.append(',');
                 slots.append(key);
@@ -603,16 +622,4 @@ public final class UpkArchive {
         return value == null ? "" : String.valueOf(value);
     }
 
-    private static String readText(InputStream in) throws java.io.IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        int total = 0;
-        int n;
-        while ((n = in.read(buffer)) > 0) {
-            total += n;
-            if (total > MAX_ZIP_ENTRY_BYTES) break;
-            out.write(buffer, 0, n);
-        }
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
 }

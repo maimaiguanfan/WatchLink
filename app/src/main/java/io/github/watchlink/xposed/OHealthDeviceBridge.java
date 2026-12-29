@@ -15,6 +15,7 @@ import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.healthsync.*;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
@@ -27,8 +28,11 @@ import java.util.concurrent.*;
  * not a Bluetooth address and cannot produce a second MyDevices export. */
 @RequiresApi(34)
 final class OHealthDeviceBridge implements AutoCloseable {
-    private static final String CONTROLLER="com.heytap.health.device.tab.controller.DeviceTabAdapterController";
-    private static final String INFO="com.heytap.health.devicemanager.processor.bean.UserDeviceInfo";
+    private static final long SNAPSHOT_TTL_MS = 60_000;
+    // Leave the 10-second HealthDeviceWire timeout plus scheduling slack before expiration.
+    private static final long RENEW_AFTER_MS = SNAPSHOT_TTL_MS - 15_000;
+    private static final String CONTROLLER=OHealthDeviceSymbols.CONTROLLER;
+    private static final String INFO=OHealthDeviceSymbols.INFO;
     private static final String HEADER="com.heytap.health.device.tab.itemview.wearable.DeviceInfoItem";
     private static final Set<String> VISIBLE=Set.of("tab_DeviceInfoItem","tab_MenuSportHealthView","tab_MenuNotificationItem","tab_MenuIWatchFluidItem","tab_MenuClockView","tab_MenuSleepItem","tab_MenuMoreView");
     private final XposedInterface module;
@@ -46,13 +50,18 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-native-device");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
     private volatile boolean closed,ready;
     private final SharedPreferences.OnSharedPreferenceChangeListener imageListener=(prefs,key)->{
-        if(key==null||io.github.watchlink.appearance.WatchImageConfig.KEY.equals(key))main.post(()->{
-            if(!enabled())return;
+        if(key==null||HealthSyncConfig.DEVICE.equals(key)||io.github.watchlink.appearance.WatchImageConfig.KEY.equals(key))main.post(()->{
+            if(closed || !ready)return;
+            if(!enabled()) latest=null;
             for(var entry:new ArrayList<>(controllers.entrySet())){entry.getValue().requested=0;request(entry.getKey());}
         });
     };
     private Snapshot latest;
-    private Class<?> controllerType,infoType;
+    private Class<?> controllerType,infoType,fragment;
+    private Field controller;
+    // Main-thread only. Never hold an Activity or a destroyed page during APK resolution.
+    private WeakReference<Object> waitingController;
+    private WeakReference<View> waitingView;
     private OHealthDeviceBattery nativeBattery;
     private Constructor<?> wrapper;
     private Method refresh,selected,itemHide,itemShow;
@@ -62,19 +71,71 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private Object selfEvent;
     private Field devices,selectedId;
     private record Snapshot(String account, Bundle data, byte[] imageBytes, Bitmap image, long readAt) {
-        boolean fresh() { return SystemClock.elapsedRealtime() - readAt < 60_000; }
+        boolean fresh() { return SystemClock.elapsedRealtime() - readAt < SNAPSHOT_TTL_MS; }
     }
     private static final class State {Object event,info,wrapper;Snapshot snapshot;long requested;boolean pending,attempted;String id,previousSelection;}
     OHealthDeviceBridge(XposedInterface m,ClassLoader l,Context a,SharedPreferences s,OHealthUiBridge o){module=m;loader=l;app=a;settings=s;owner=o;worker.allowCoreThreadTimeOut(true);}
     private boolean enabled(){return ready&&!closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.DEVICE,false);}
     private boolean valid(State state){try{return enabled()&&state!=null&&state.snapshot!=null&&state.snapshot.fresh()&&state.snapshot.account.equals(owner.account());}catch(Exception e){return false;}}
 
+    // Register before the first DEX scan. The user may already have opened Devices when it finishes.
+    void observePage() throws Exception {
+        fragment = Class.forName("com.heytap.health.device.tab.NewDeviceFragment", false, loader);
+        controllerType = Class.forName(CONTROLLER, false, loader);
+        if (fragment.getClassLoader() != controllerType.getClassLoader())
+            throw new ClassNotFoundException("DEVICE_CONTROLLER_OWNER");
+        controller = uniqueField(fragment, f -> f.getType() == controllerType && !Modifier.isStatic(f.getModifiers()));
+        for (String name : List.of("onViewCreated", "onResume")) {
+            boolean created = name.equals("onViewCreated");
+            Method method = created ? fragment.getDeclaredMethod(name, View.class, Bundle.class)
+                    : fragment.getDeclaredMethod(name);
+            hooks.add(HealthSyncHooks.hook(module, method, "healthsync.device.native." + name).intercept(chain -> {
+                Object result = chain.proceed();
+                if (closed) return result;
+                Object target = controller.get(chain.getThisObject());
+                if (target == null) return result;
+                if (ready) {
+                    pageReady(target);
+                } else if (created) {
+                    waitingController = new WeakReference<>(target);
+                    waitingView = new WeakReference<>((View) chain.getArg(0));
+                }
+                return result;
+            }));
+        }
+    }
+
+    private void pageReady(Object target) {
+        State state = controllers.get(target);
+        if (!enabled() && state == null) return;
+        request(target);
+        if (state == null || !enabled()) return;
+        try {
+            if (valid(state) && hasAttachedHeader(target)) repaintAttached(target, state);
+            else refresh(target, state);
+        } catch (Exception e) { failure("REFRESH", e); }
+    }
+
+    private void resumeWaitingPage() {
+        Object target = waitingController == null ? null : waitingController.get();
+        View root = waitingView == null ? null : waitingView.get();
+        waitingController = null;
+        waitingView = null;
+        if (enabled() && target != null && root != null && root.isAttachedToWindow()
+                && !controllers.containsKey(target)) pageReady(target);
+    }
+
     void install(Map<String,String> symbols)throws Exception {
         // Do not expose an unhooked native hardware action after partial resolution.
         Set<String> verified=new HashSet<>();
         for(String tag:OHealthSymbolResolver.DEVICE_TAGS){verified.add(Objects.requireNonNull(symbols.get("DeviceMenu:"+tag),tag));if(!tag.equals("DeviceInfoItem"))Objects.requireNonNull(symbols.get("DeviceIcon:"+tag),tag);}
         if(verified.size()!=OHealthSymbolResolver.DEVICE_TAGS.size())throw new IllegalStateException("DEVICE_MENU_CONTRACT");
-        controllerType=Class.forName(CONTROLLER,false,loader);infoType=Class.forName(INFO,false,loader);
+        if (closed || controller == null) throw new IllegalStateException("DEVICE_CONTROLLER_UNAVAILABLE");
+        infoType=Class.forName(INFO,false,loader);
+        String selection = Objects.requireNonNull(symbols.get("DeviceSelectedId"), "DeviceSelectedId");
+        selectedId = uniqueField(controllerType, f -> f.getName().equals(selection) && f.getType() == String.class
+                && !Modifier.isFinal(f.getModifiers()) && !Modifier.isStatic(f.getModifiers()));
+        selected = uniqueMethod(controllerType,infoType);
         nativeBattery=new OHealthDeviceBattery(loader,symbols,infoType);
         String[] ref=Objects.requireNonNull(symbols.get("DeviceRefresh")).split("#");
         refresh=Arrays.stream(controllerType.getDeclaredMethods()).filter(m->m.getName().equals(ref[1])&&m.getParameterCount()==1&&m.getReturnType()==void.class).findFirst().orElseThrow();
@@ -108,8 +169,6 @@ final class OHealthDeviceBridge implements AutoCloseable {
             itemShow.invoke(item);return null;}));
         wrapper=Class.forName(Objects.requireNonNull(symbols.get("DeviceWrapper")),false,loader).getConstructor(infoType);
         devices=uniqueField(controllerType,f->f.getType().getName().equals("com.heytap.health.devicemanager.lock.LockSortTreeSet"));
-        selectedId=uniqueField(controllerType,f->f.getType()==String.class&&!Modifier.isFinal(f.getModifiers())&&!Modifier.isStatic(f.getModifiers()));
-        selected=uniqueMethod(controllerType,infoType);
         hooks.add(HealthSyncHooks.hook(module,refresh,"healthsync.device.native.refresh").intercept(chain->{
             Object controller=chain.getThisObject();State state=controllers.computeIfAbsent(controller,k->new State());state.event=chain.getArg(0);
             if(enabled()&&state.snapshot==null&&latest!=null&&latest.fresh())try{if(latest.account.equals(owner.account()))state.snapshot=latest;}catch(Exception ignored){}
@@ -118,22 +177,12 @@ final class OHealthDeviceBridge implements AutoCloseable {
         }));
         hooks.add(HealthSyncHooks.hook(module,uniqueMethod(controllerType,boolean.class,infoType),"healthsync.device.native.support").intercept(chain->{State state=controllers.get(chain.getThisObject());return valid(state)&&state.info==chain.getArg(0)?false:chain.proceed();}));
         hooks.add(HealthSyncHooks.hook(module,uniqueMethod(controllerType,void.class,infoType,String.class),"healthsync.device.native.noConnect").intercept(chain->{State state=controllers.get(chain.getThisObject());return state!=null&&state.info==chain.getArg(0)?null:chain.proceed();}));
-        Class<?> fragment=Class.forName("com.heytap.health.device.tab.NewDeviceFragment",false,loader);
-        Field controller=uniqueField(fragment,f->f.getType()==controllerType);
         String resumeName=Objects.requireNonNull(symbols.get("DeviceResumeWork")).split("#")[1];
         hooks.add(HealthSyncHooks.hook(module,fragment.getDeclaredMethod(resumeName),"healthsync.device.native.resumeWork").intercept(chain->{
             Object target=controller.get(chain.getThisObject());State state=controllers.get(target);
             if(valid(state)&&selected.invoke(target)==state.info&&hasAttachedHeader(target))return null;
             return chain.proceed();
         }));
-        for(String name:List.of("onResume","onViewCreated")){
-            Method method=name.equals("onResume")?fragment.getDeclaredMethod(name):fragment.getDeclaredMethod(name,View.class,Bundle.class);
-            hooks.add(HealthSyncHooks.hook(module,method,"healthsync.device.native."+name).intercept(chain->{Object result=chain.proceed();Object target=controller.get(chain.getThisObject());if(target!=null){
-                State state=controllers.get(target);
-                request(target);
-                if(state!=null){if(valid(state)&&hasAttachedHeader(target))repaintAttached(target,state);else refresh(target,state);}
-            }return result;}));
-        }
         Set<Method> binds=new HashSet<>(),inits=new HashSet<>();
         for(String name:Objects.requireNonNull(symbols.get("DeviceItems")).split(";")){
             Class<?> item=Class.forName(name,false,loader);if(Modifier.isAbstract(item.getModifiers())||VISIBLE.stream().noneMatch(t->name.equals(symbols.get("DeviceMenu:"+t.substring(4)))))continue;
@@ -160,6 +209,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
             return chain.proceed();
         }));
         ready=true;
+        main.post(this::resumeWaitingPage);
         try{settings.registerOnSharedPreferenceChangeListener(imageListener);}catch(RuntimeException ignored){}
         ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_READY");
     }
@@ -180,17 +230,36 @@ final class OHealthDeviceBridge implements AutoCloseable {
             main.post(()->{state.pending=false;state.attempted=true;try{if(!enabled()||!account.equals(owner.account()))return;
                 if(!Objects.equals(imageRevision,settings.getString(io.github.watchlink.appearance.WatchImageConfig.KEY,""))){state.requested=0;request(controller);return;}
                 boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;latest=snapshot;project(controller,state);
-                var weak = new java.lang.ref.WeakReference<>(controller);
-                main.postDelayed(() -> {
-                    Object target = weak.get();
-                    if (!closed && target!=null && state.snapshot==snapshot && !snapshot.fresh()) {
-                        try {
-                            if (hasAttachedHeader(target)) refresh(target,state);
-                        } catch(Exception e) { failure("REFRESH",e); }
-                    }
-                }, 60_000);
+                scheduleRenewal(controller, state, snapshot);
                 if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
         }catch(Exception e){main.post(()->{state.pending=false;state.attempted=true;if(!closed)try{if(latest==state.snapshot)latest=null;detach(controller,state);state.snapshot=null;refresh(controller,state);}catch(Exception retry){failure("FALLBACK",retry);}});failure("READ",e);}});
+    }
+
+    private void scheduleRenewal(Object controller, State state, Snapshot snapshot) {
+        WeakReference<Object> weak = new WeakReference<>(controller);
+        main.postDelayed(() -> {
+            Object target = weak.get();
+            if (closed || target == null || state.snapshot != snapshot || !valid(state)) return;
+            try {
+                View header = projectedHeader(target);
+                if (header != null && header.isShown() && header.getWindowVisibility() == View.VISIBLE
+                        && selected.invoke(target) == state.info) request(target);
+            } catch (Exception e) { failure("RENEW", e); }
+        }, RENEW_AFTER_MS);
+
+        // An expired projection must never be handed to a native hardware action. Normally
+        // the in-place renewal already replaced this snapshot and this callback is a no-op.
+        main.postDelayed(() -> {
+            Object target = weak.get();
+            if (closed || target == null || state.snapshot != snapshot || snapshot.fresh()) return;
+            try {
+                View header = projectedHeader(target);
+                if (latest == snapshot) latest = null;
+                detach(target, state);
+                if (header != null && header.isShown() && header.getWindowVisibility() == View.VISIBLE)
+                    refresh(target, state);
+            } catch (Exception e) { failure("EXPIRE", e); }
+        }, SNAPSHOT_TTL_MS);
     }
 
     @SuppressWarnings("unchecked") private void project(Object controller,State state)throws Exception {
@@ -268,10 +337,20 @@ final class OHealthDeviceBridge implements AutoCloseable {
             shell.setContentDescription(value.getString("name","华为手表"));
         }
     }
-    private boolean hasAttachedHeader(Object controller){
-        for(var entry:itemRoots.entrySet()){Object item=entry.getKey();View root=entry.getValue();
-            if(root!=null&&root.isAttachedToWindow()&&item.getClass().getName().equals(HEADER)&&controllerOf(item)==controller)return true;
-        }return false;
+    // A recycled native placeholder can still be attached after the old projection is gone.
+    // Only skip native item creation when the row actually belongs to this projection.
+    private View projectedHeader(Object controller) {
+        for (var entry : itemRoots.entrySet()) {
+            Object item = entry.getKey();
+            View root = entry.getValue();
+            if (root != null && root.isAttachedToWindow() && originals.containsKey(root)
+                    && item.getClass().getName().equals(HEADER) && controllerOf(item) == controller) return root;
+        }
+        return null;
+    }
+
+    private boolean hasAttachedHeader(Object controller) {
+        return projectedHeader(controller) != null;
     }
     private void repaintAttached(Object controller,State state)throws Exception {
         for(var entry:new ArrayList<>(itemRoots.entrySet())){Object item=entry.getKey();View root=entry.getValue();

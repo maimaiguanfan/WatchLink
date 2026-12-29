@@ -120,9 +120,15 @@ public final class UpkScanner {
         if (files == null) return null;
         String fingerprint = fingerprint(files);
         long now = clock.getAsLong();
-        if (scannedInProcess && fingerprint.equals(state.fingerprint())
-                && now - state.scannedAt() < rescanIntervalMs) {
-            return null;
+        if (scannedInProcess && state != null) {
+            try {
+                long elapsed = now - state.scannedAt();
+                if (elapsed >= 0 && elapsed < rescanIntervalMs && fingerprint.equals(state.fingerprint())) {
+                    return null;
+                }
+            } catch (RuntimeException ignored) {
+                // Corrupt or unreadable scan metadata must not disable future catalog updates.
+            }
         }
         return scan(files, fingerprint, now);
     }
@@ -152,12 +158,18 @@ public final class UpkScanner {
         Map<String, UpkArchive.Card> cards = new LinkedHashMap<>();
         Map<String, UpkArchive.IconRef> icons = new LinkedHashMap<>();
         for (File file : files) {
+            if (Thread.currentThread().isInterrupted()) return null;
             byte[] bytes = readBounded(file);
             if (bytes == null) continue;
             UpkArchive.Parsed parsed = UpkArchive.parse(bytes);
             UpkArchive.Card card = parsed.card();
             if (card == null || card.serviceId().isEmpty()) continue;
-            cards.put(card.serviceId(), card);
+            if (cards.put(card.serviceId(), card) != null) {
+                // During a store update two versions may coexist. Keep all fields from
+                // the same file, including missing icons or profiles.
+                profiles.remove(card.serviceId());
+                icons.remove(card.serviceId());
+            }
             if (parsed.profile() != null && !parsed.profile().isEmpty()) {
                 profiles.put(card.serviceId(), parsed.profile());
             }
@@ -169,7 +181,7 @@ public final class UpkScanner {
         // An empty result (store still empty, or every file unreadable/corrupt) is not a
         // trustworthy catalog: keep the previous one, do not mark scanned, and retry on the
         // next check instead of overwriting the UI snapshot or skipping for 6 hours.
-        if (cards.isEmpty()) return null;
+        if (cards.isEmpty() || Thread.currentThread().isInterrupted()) return null;
         publish(catalog);
         scannedInProcess = true;
         if (state != null) {

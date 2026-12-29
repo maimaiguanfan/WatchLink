@@ -38,6 +38,11 @@ final class HealthPurificationPolicy {
         return worker != null && WIDGETS.containsKey(worker) && unusedWidgets.contains(WIDGETS.get(worker));
     }
 
+    static boolean needsWidgetSnapshot(HealthPurificationConfig config, boolean restoringSchedule) {
+        // The daemon still needs the list when undoing previously owned widget schedules.
+        return config.throttlePeriodic() || restoringSchedule;
+    }
+
     static long tokenDeadline(long nativeDeadline, long now, HealthPurificationConfig config) {
         // Preserve an explicitly immediate refresh. No throttling of refresh-on-expiry or login calls.
         if (!config.throttlePeriodic() || nativeDeadline <= now) return nativeDeadline;

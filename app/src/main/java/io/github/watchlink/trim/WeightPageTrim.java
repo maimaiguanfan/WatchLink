@@ -4,7 +4,7 @@ import android.webkit.WebView;
 
 import java.lang.reflect.Method;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 final class WeightPageTrim {
     private static final String ACTIVITY = "com.huawei.health.h5pro.core.H5ProWebViewActivity";
@@ -23,7 +23,7 @@ final class WeightPageTrim {
             + "document.head.appendChild(style);return 'installed';"
             + "})();";
 
-    static void install(XposedInterface framework, ClassLoader loader, DetailSettings settings) {
+    static void install(Hooks framework, ClassLoader loader, DetailSettings settings) {
         try {
             Class<?> activity = Class.forName(ACTIVITY, false, loader);
             Class<?> instance = Class.forName(INSTANCE, false, loader);
@@ -32,8 +32,8 @@ final class WeightPageTrim {
             Method getPkgName = getAppInfo.getReturnType().getMethod("getPkgName");
 
             Method loaded = activity.getDeclaredMethod("onNewPageLoaded", instance, String.class);
-            framework.hook(loaded).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(loaded,
+                    chain -> {
                         Object page = chain.getArg(0);
                         if (settings.hides(DetailSettings.Rule.WEIGHT_TAIL)
                                 && isWeight(page, getAppInfo, getPkgName)) {

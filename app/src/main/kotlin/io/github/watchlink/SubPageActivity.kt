@@ -45,9 +45,11 @@ class SubPageActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         WatchLinkController.onActivityResumed()
+        if (::page.isInitialized && page == WatchLinkPage.LIVE_SOURCES) WatchLinkController.openLiveSources()
     }
 
     override fun onPause() {
+        if (::page.isInitialized && page == WatchLinkPage.LIVE_SOURCES) WatchLinkController.closeLiveSources()
         WatchLinkController.onActivityPaused()
         super.onPause()
     }

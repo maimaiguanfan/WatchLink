@@ -6,7 +6,6 @@ import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
 import java.lang.reflect.Executable;
@@ -18,14 +17,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 /**
- * Pure native, low-power, 120Hz-smooth Sport ("运动") page trimming with
- * cross-version runtime tab-bean signature discovery (zero OnPreDrawListener polling).
+ * Sport ("运动") page trimming. Tab filtering requires a verified host dictionary.
  */
 final class SportPageTrim {
-    private static final String TRACK = "com.huawei.ui.homehealth.runcard.trackfragments.";
     private static final int PAGE_RECOMMEND = 500001;
     private static final int PAGE_PLAN = 2;
     private static final int PAGE_OUTDOOR_RUN = 258;
@@ -113,28 +110,25 @@ final class SportPageTrim {
     private int idSubHeaderTitle;
     private int idItemTitle;
 
-    private Class<?> fragmentBaseClass;
     private volatile Class<?> resolvedBeanClass;
     private Method tabIdMethod;
     private Method tabFragmentMethod;
     private Field tabTitleField;
-    private Method tabTitleMethod;
     private Field currentTabField;
     private Field tabsListField;
     private Field addBeanField;
     private Method rvGetChildAdapterPos;
-    private boolean loggedTabs;
 
     SportPageTrim(TrimConfig config, long hostVersion) {
         this.config = config;
         this.hostVersion = hostVersion;
     }
 
-    void install(XposedInterface framework, ClassLoader loader) {
+    void install(Hooks framework, ClassLoader loader) {
         preloadHotIds();
         initReflection(loader);
         hookSportEntrance(framework, loader);
-        hookKnitSubPages(framework, loader);
+        if (resolvedBeanClass != null) hookKnitSubPages(framework, loader);
         config.addListener(rvCutoffPos::clear);
         TrimLog.mark("SPORT_PAGE_READY");
     }
@@ -159,158 +153,74 @@ final class SportPageTrim {
 
     private void initReflection(ClassLoader loader) {
         try {
-            fragmentBaseClass = Class.forName("androidx.fragment.app.Fragment", false, loader);
-        } catch (ReflectiveOperationException ignored) {
-        }
-        try {
             Class<?> rv = Class.forName("androidx.recyclerview.widget.RecyclerView", false, loader);
             rvGetChildAdapterPos = rv.getMethod("getChildAdapterPosition", View.class);
         } catch (ReflectiveOperationException ignored) {
         }
-        if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
-            try {
-                Class<?> rzu = Class.forName("rzu", false, loader);
-                tabIdMethod = rzu.getDeclaredMethod("b");
-                tabIdMethod.setAccessible(true);
-                tabFragmentMethod = rzu.getDeclaredMethod("a");
-                tabFragmentMethod.setAccessible(true);
-                tabTitleField = rzu.getDeclaredField("g");
-                tabTitleField.setAccessible(true);
-                resolvedBeanClass = rzu;
-            } catch (ReflectiveOperationException ignored) {
-            }
-            try {
-                Class<?> entrance = Class.forName(TRACK + "SportEntranceFragment", false, loader);
-                currentTabField = entrance.getDeclaredField("ca");
-                currentTabField.setAccessible(true);
-                tabsListField = entrance.getDeclaredField("w");
-                tabsListField.setAccessible(true);
-            } catch (ReflectiveOperationException ignored) {
-            }
-        }
     }
 
-    private synchronized void ensureBeanResolved(Class<?> beanCls) {
-        if (beanCls == null || beanCls == resolvedBeanClass) return;
-        if (tabIdMethod != null && tabIdMethod.getDeclaringClass().isAssignableFrom(beanCls)) return;
-        Method foundFrag = null;
-        Method foundId = null;
-        Method foundTitleGetter = null;
-        for (Method m : beanCls.getDeclaredMethods()) {
-            if (m.getParameterCount() != 0) continue;
-            Class<?> rt = m.getReturnType();
-            if (fragmentBaseClass != null && fragmentBaseClass.isAssignableFrom(rt)) {
-                if (foundFrag == null || "a".equals(m.getName())) foundFrag = m;
-            } else if (rt == int.class) {
-                if (foundId == null || "b".equals(m.getName())) foundId = m;
-            } else if (rt == String.class) {
-                if (foundTitleGetter == null) foundTitleGetter = m;
-            }
-        }
-        Field foundTitle = null;
-        for (Field f : beanCls.getDeclaredFields()) {
-            if (f.getType() == String.class) {
-                if (foundTitle == null || "g".equals(f.getName())) foundTitle = f;
-            }
-        }
-        if (foundId != null) {
-            foundId.setAccessible(true);
-            tabIdMethod = foundId;
-        }
-        if (foundFrag != null) {
-            foundFrag.setAccessible(true);
-            tabFragmentMethod = foundFrag;
-        }
-        if (foundTitle != null) {
-            foundTitle.setAccessible(true);
-            tabTitleField = foundTitle;
-        } else if (foundTitleGetter != null) {
-            foundTitleGetter.setAccessible(true);
-            tabTitleMethod = foundTitleGetter;
-        }
-        resolvedBeanClass = beanCls;
-    }
-
-    private void hookSportEntrance(XposedInterface framework, ClassLoader loader) {
+    private void hookTabs(Hooks framework, Class<?> entrance, ClassLoader loader) {
+        // Both verified APKs have seven void(ArrayList) methods, including unrelated
+        // red-dot handlers. Only b(ArrayList) feeds the observed tabs into e(List).
+        HealthTrimModule.Symbols symbols = HealthTrimModule.symbols(hostVersion);
+        if (symbols == null) return;
         try {
-            Class<?> entrance = Class.forName(TRACK + "SportEntranceFragment", false, loader);
-
-            List<Method> arrayListSetters = new ArrayList<>();
-            List<Method> listSetters = new ArrayList<>();
-            List<Method> jumpMethods = new ArrayList<>();
-
-            if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
-                try { arrayListSetters.add(entrance.getDeclaredMethod("b", ArrayList.class)); } catch (NoSuchMethodException ignored) {}
-                try { listSetters.add(entrance.getDeclaredMethod("e", List.class)); } catch (NoSuchMethodException ignored) {}
-                try { jumpMethods.add(entrance.getDeclaredMethod("e", Context.class, int.class)); } catch (NoSuchMethodException ignored) {}
+            Class<?> beanClass = Class.forName(symbols.tabClass(), false, loader);
+            tabIdMethod = beanClass.getDeclaredMethod(symbols.tabId());
+            tabFragmentMethod = beanClass.getDeclaredMethod(symbols.tabFragment());
+            tabTitleField = beanClass.getDeclaredField(symbols.tabTitle());
+            currentTabField = entrance.getDeclaredField(symbols.currentTab());
+            tabsListField = entrance.getDeclaredField("w");
+            Method setTabs = entrance.getDeclaredMethod("b", ArrayList.class);
+            Method setOrder = entrance.getDeclaredMethod("e", List.class);
+            Method jump = entrance.getDeclaredMethod(symbols.jump(), Context.class, int.class);
+            if (beanClass.getClassLoader() != loader || tabIdMethod.getReturnType() != int.class
+                    || tabFragmentMethod.getReturnType() != Class.forName("androidx.fragment.app.Fragment", false, loader)
+                    || tabTitleField.getType() != String.class || currentTabField.getType() != int.class
+                    || tabsListField.getType() != ArrayList.class || setTabs.getReturnType() != void.class
+                    || setOrder.getReturnType() != void.class || jump.getReturnType() != void.class) {
+                TrimLog.mark("SPORT_TABS_INCOMPATIBLE");
+                return;
             }
-            if (arrayListSetters.isEmpty() || listSetters.isEmpty() || jumpMethods.isEmpty()) {
-                for (Method m : entrance.getDeclaredMethods()) {
-                    if (m.getReturnType() != void.class) continue;
-                    Class<?>[] p = m.getParameterTypes();
-                    if (p.length == 1 && p[0] == ArrayList.class && arrayListSetters.isEmpty()) {
-                        arrayListSetters.add(m);
-                    } else if (p.length == 1 && p[0] == List.class && listSetters.isEmpty()) {
-                        listSetters.add(m);
-                    } else if (p.length == 2 && p[0] == Context.class && p[1] == int.class && jumpMethods.isEmpty()) {
-                        jumpMethods.add(m);
+            tabIdMethod.setAccessible(true);
+            tabFragmentMethod.setAccessible(true);
+            tabTitleField.setAccessible(true);
+            currentTabField.setAccessible(true);
+            tabsListField.setAccessible(true);
+            resolvedBeanClass = beanClass;
+            for (Method setter : List.of(setTabs, setOrder)) {
+                framework.hook(setter, chain -> {
+                    if (!(chain.getArg(0) instanceof List<?> tabs) || !isTabBeanList(tabs)) {
+                        return chain.proceed();
+                    }
+                    ArrayList<?> filtered = filterTabs(tabs);
+                    if (filtered.size() == tabs.size()) return chain.proceed();
+                    fixCurrentTab(chain.getThisObject(), filtered);
+                    Object[] args = chain.getArgs().toArray();
+                    args[0] = filtered;
+                    return chain.proceed(args);
+                });
+            }
+            framework.hook(jump, chain -> {
+                if (chain.getArg(1) instanceof Integer id && config.isSportTabHidden(id)) {
+                    int fallback = firstVisibleTab(chain.getThisObject());
+                    if (fallback > 0) {
+                        Object[] args = chain.getArgs().toArray();
+                        args[1] = fallback;
+                        return chain.proceed(args);
                     }
                 }
-            }
-
-            for (Method setTabs : arrayListSetters) {
-                framework.hook(setTabs).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            Object arg = chain.getArg(0);
-                            if (arg instanceof ArrayList && isTabBeanList((List<?>) arg)) {
-                                ArrayList<?> filtered = filterTabs((ArrayList<?>) arg);
-                                Object[] args = chain.getArgs().toArray();
-                                args[0] = filtered;
-                                return chain.proceed(args);
-                            }
-                            return chain.proceed();
-                        });
-            }
-
-            for (Method setOrder : listSetters) {
-                framework.hook(setOrder).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            Object arg = chain.getArg(0);
-                            if (arg instanceof List && isTabBeanList((List<?>) arg)) {
-                                ArrayList<?> filtered = filterTabs((List<?>) arg);
-                                Object[] args = chain.getArgs().toArray();
-                                args[0] = filtered;
-                                fixCurrentTab(chain.getThisObject(), filtered);
-                                return chain.proceed(args);
-                            }
-                            return chain.proceed();
-                        });
-            }
-
-            for (Method jump : jumpMethods) {
-                framework.hook(jump).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            Object arg1 = chain.getArg(1);
-                            if (arg1 instanceof Integer && config.isSportTabHidden((Integer) arg1)) {
-                                int fallback = firstVisibleTab(chain.getThisObject());
-                                if (fallback > 0) {
-                                    Object[] args = chain.getArgs().toArray();
-                                    args[1] = fallback;
-                                    return chain.proceed(args);
-                                }
-                            }
-                            return chain.proceed();
-                        });
-            }
+                return chain.proceed();
+            });
 
             if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
                 try {
-                    Class<?> addRun = Class.forName(TRACK + "SportEntranceFragment$27", false, loader);
+                    Class<?> addRun = Class.forName(HealthTrimModule.SPORT + "$27", false, loader);
                     addBeanField = addRun.getDeclaredField("c");
                     addBeanField.setAccessible(true);
                     Method run = addRun.getDeclaredMethod("run");
-                    framework.hook(run).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(chain -> {
+                    framework.hook(run,
+                            chain -> {
                                 Object bean = addBeanField.get(chain.getThisObject());
                                 Integer id = tabId(bean);
                                 if (id != null) {
@@ -322,18 +232,26 @@ final class SportPageTrim {
                 } catch (ReflectiveOperationException ignored) {
                 }
             }
+        } catch (ReflectiveOperationException error) {
+            TrimLog.failure("TRIM_HOOK_FAILED_SPORT_TABS", error);
+        }
+    }
 
+    private void hookSportEntrance(Hooks framework, ClassLoader loader) {
+        try {
+            Class<?> entrance = Class.forName(HealthTrimModule.SPORT, false, loader);
+            hookTabs(framework, entrance, loader);
             Executable onCreateView = entrance.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (res instanceof View) applyTopBar((View) res);
                         return res;
                     });
             Executable onResume = entrance.getMethod("onResume");
-            framework.hook(onResume).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onResume,
+                    chain -> {
                         Object res = chain.proceed();
                         if (entrance.isInstance(chain.getThisObject())) {
                             View v = getFragmentView(chain.getThisObject());
@@ -347,30 +265,18 @@ final class SportPageTrim {
     }
 
     private boolean isTabBeanList(List<?> list) {
-        if (list == null || list.isEmpty()) return true;
-        Object first = null;
-        for (Object item : list) {
-            if (item != null) {
-                first = item;
-                break;
-            }
-        }
-        if (first == null) return true;
-        Class<?> cls = first.getClass();
-        if (cls == String.class || cls == Integer.class || View.class.isAssignableFrom(cls)) {
-            return false;
-        }
-        ensureBeanResolved(cls);
-        return tabIdMethod != null && tabIdMethod.getDeclaringClass().isAssignableFrom(cls);
+        if (list == null || list.isEmpty() || resolvedBeanClass == null) return false;
+        for (Object item : list) if (!resolvedBeanClass.isInstance(item)) return false;
+        return true;
     }
 
-    private void hookKnitSubPages(XposedInterface framework, ClassLoader loader) {
+    private void hookKnitSubPages(Hooks framework, ClassLoader loader) {
         try {
             Class<?> knit = Class.forName("com.huawei.health.knit.ui.KnitFragment", false, loader);
             Executable onCreateView = knit.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (res instanceof View) {
                             Object frag = chain.getThisObject();
@@ -392,18 +298,12 @@ final class SportPageTrim {
 
     private ArrayList<Object> filterTabs(List<?> input) {
         if (input == null) return new ArrayList<>();
-        StringBuilder logBuf = !loggedTabs ? new StringBuilder("Sport tabs: ") : null;
         ArrayList<Object> kept = new ArrayList<>(input.size());
         for (Object bean : input) {
-            if (bean == null) continue;
-            ensureBeanResolved(bean.getClass());
             Integer id = tabId(bean);
             String title = tabTitle(bean);
             if (id != null) {
                 recordTabBean(bean, id);
-                if (logBuf != null) {
-                    logBuf.append(id).append(", ");
-                }
                 int normId = normalizePageId(id, title);
                 if (!config.isSportTabHidden(id) && !config.isSportTabHidden(normId)) {
                     kept.add(bean);
@@ -412,10 +312,7 @@ final class SportPageTrim {
                 kept.add(bean);
             }
         }
-        if (logBuf != null && !input.isEmpty()) {
-            loggedTabs = true;
-            TrimLog.logAndRecord(logBuf.toString());
-        }
+
         if (kept.isEmpty() && !input.isEmpty()) {
             kept.add(input.get(0));
         }
@@ -463,27 +360,12 @@ final class SportPageTrim {
     }
 
     private int firstVisibleTab(Object entrance) {
-        if (entrance == null) return PAGE_OUTDOOR_RUN;
+        if (entrance == null || tabsListField == null) return -1;
         try {
-            if (tabsListField != null) {
-                Object list = tabsListField.get(entrance);
-                int found = firstVisibleFromList(list);
-                if (found > 0) return found;
-            }
-            for (Field f : entrance.getClass().getDeclaredFields()) {
-                if (List.class.isAssignableFrom(f.getType())) {
-                    f.setAccessible(true);
-                    Object list = f.get(entrance);
-                    if (list instanceof List && isTabBeanList((List<?>) list)) {
-                        tabsListField = f;
-                        int found = firstVisibleFromList(list);
-                        if (found > 0) return found;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
+            return firstVisibleFromList(tabsListField.get(entrance));
+        } catch (IllegalAccessException ignored) {
+            return -1;
         }
-        return PAGE_OUTDOOR_RUN;
     }
 
     private int firstVisibleFromList(Object listObj) {
@@ -510,36 +392,12 @@ final class SportPageTrim {
     }
 
     private void attachSportSubPageTrimmer(View root, int pageId) {
-        if (root.getTag(0x7F0A9902) != null) {
-            applySubPage(root, pageId);
-            return;
-        }
-        root.setTag(0x7F0A9902, pageId);
         applySubPage(root, pageId);
-
-        View rvView = idFitnessRv != 0 ? root.findViewById(idFitnessRv) : null;
-        if (rvView instanceof ViewGroup) {
-            ViewGroup rv = (ViewGroup) rvView;
-            rv.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
-                @Override
-                public void onChildViewAdded(View parent, View child) {
-                    if (config.isEnabled()) {
-                        trimSingleChild(rv, child, pageId);
-                        applyTopCardControls(child, pageId);
-                    }
-                }
-                @Override
-                public void onChildViewRemoved(View parent, View child) {}
-            });
-        }
-
-        ViewTreeObserver vto = root.getViewTreeObserver();
-        if (vto != null && vto.isAlive()) {
-            vto.addOnGlobalLayoutListener(() -> {
-                if (config.isEnabled()) {
-                    applySubPage(root, pageId);
-                }
-            });
+        config.observeLayout(TrimConfig.Area.SPORT, root, view -> applySubPage(view, pageId));
+        View rv = idFitnessRv != 0 ? root.findViewById(idFitnessRv) : null;
+        if (rv instanceof ViewGroup) {
+            config.observeLayout(TrimConfig.Area.SPORT, rv,
+                    view -> trimSportRecyclerView((ViewGroup) view, pageId));
         }
     }
 
@@ -642,42 +500,6 @@ final class SportPageTrim {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 walkPlanCards(vg.getChildAt(i), titleId, cardId, hideWeight, hideTraining);
             }
-        }
-    }
-
-    private void trimSingleChild(ViewGroup rv, View child, int pageId) {
-        if ((idNormalView != 0 && child.findViewById(idNormalView) != null)
-                || (idSection45 != 0 && child.findViewById(idSection45) != null)) {
-            return;
-        }
-        if (shouldHideBanner(pageId) && hasBanner(child)) {
-            collapseRow(child);
-            return;
-        }
-        String tailAnchor = tailCutoffAnchor(pageId);
-        if (tailAnchor != null) {
-            int adapterPos = adapterPosition(rv, child);
-            Integer knownCutoff = rvCutoffPos.get(rv);
-            if (knownCutoff != null && adapterPos >= 0 && adapterPos >= knownCutoff) {
-                collapseRow(child);
-                return;
-            }
-            String title = findSectionTitle(child);
-            if (title != null && matchesTailAnchor(title, tailAnchor)) {
-                if (adapterPos >= 0 && (knownCutoff == null || adapterPos < knownCutoff)) {
-                    rvCutoffPos.put(rv, adapterPos);
-                }
-                collapseRow(child);
-                return;
-            }
-        }
-        if (idQuickEntryRoot != 0 && child.findViewById(idQuickEntryRoot) != null) {
-            if (trimQuickEntriesRow(child, pageId)) collapseRow(child);
-            return;
-        }
-        String sectionTitle = findSectionTitle(child);
-        if (sectionTitle != null && shouldHideSection(pageId, sectionTitle)) {
-            collapseRow(child);
         }
     }
 
@@ -945,7 +767,6 @@ final class SportPageTrim {
 
     private Integer tabId(Object bean) {
         if (bean == null) return null;
-        ensureBeanResolved(bean.getClass());
         if (tabIdMethod == null) return null;
         try {
             Object res = tabIdMethod.invoke(bean);
@@ -957,14 +778,9 @@ final class SportPageTrim {
 
     private String tabTitle(Object bean) {
         if (bean == null) return null;
-        ensureBeanResolved(bean.getClass());
         try {
             if (tabTitleField != null) {
                 Object res = tabTitleField.get(bean);
-                return res instanceof String ? (String) res : null;
-            }
-            if (tabTitleMethod != null) {
-                Object res = tabTitleMethod.invoke(bean);
                 return res instanceof String ? (String) res : null;
             }
         } catch (Throwable ignored) {

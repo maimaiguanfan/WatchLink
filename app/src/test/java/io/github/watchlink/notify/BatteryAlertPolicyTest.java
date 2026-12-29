@@ -28,6 +28,46 @@ public class BatteryAlertPolicyTest {
     }
 
     @Test
+    public void lowOnlyModeDoesNotArmOrRetainChargingChecks() {
+        var p = new BatteryAlertPolicy();
+        assertNull(p.onPhoneSample(phoneSample(95, 1, BatteryAlertPolicy.STATUS_CHARGING,
+                false, false, false, false, -1, false, false, 100), true, true, 20));
+        assertNull(p.onPhoneSample(phoneSample(100, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING,
+                false, false, false, false, -1, false, false, 200), true, true, 20));
+        assertTrue(p.pendingSustainCheckDelayMs(200) > 0);
+        assertNull(p.onPhoneSample(phoneSample(100, 1, BatteryAlertPolicy.STATUS_NOT_CHARGING,
+                false, false, false, false, -1, false, false, 300), false, true, 20));
+        assertEquals(-1, p.pendingSustainCheckDelayMs(300));
+        assertNull(p.onPhoneSample(phoneSample(100, 1, BatteryAlertPolicy.STATUS_FULL,
+                false, false, false, false, -1, false, false, 400), true, true, 20));
+    }
+
+    @Test
+    public void stoppingPhoneMonitoringLeavesWatchBaselineIntact() {
+        var p = new BatteryAlertPolicy();
+        assertNull(p.onWatchSample("A", true, 79, true, 100, true, true, 20, 80));
+        assertNull(p.onPhoneSample(phoneSample(25, 0, BatteryAlertPolicy.STATUS_DISCHARGING,
+                false, false, false, false, -1, false, false, 100), false, true, 20));
+        p.resetPhone();
+        assertNull(p.onPhoneSample(phoneSample(19, 0, BatteryAlertPolicy.STATUS_DISCHARGING,
+                false, false, false, false, -1, false, false, 200), false, true, 20));
+        assertNotNull(p.onWatchSample("A", true, 80, true, 200, true, true, 20, 80));
+    }
+
+    @Test
+    public void raisingLowThresholdIsNotABatteryDropAndLoweringItRearms() {
+        var p = new BatteryAlertPolicy();
+        for (int threshold : new int[] {20, 30, 24}) {
+            assertNull(p.onPhoneSample(phoneSample(25, 0, BatteryAlertPolicy.STATUS_DISCHARGING,
+                    false, false, false, false, -1, false, false, 100), false, true, threshold));
+            assertNull(p.onWatchSample(true, 25, false, 100, false, true, threshold));
+        }
+        assertNotNull(p.onPhoneSample(phoneSample(24, 0, BatteryAlertPolicy.STATUS_DISCHARGING,
+                false, false, false, false, -1, false, false, 200), false, true, 24));
+        assertNotNull(p.onWatchSample(true, 24, false, 200, false, true, 24));
+    }
+
+    @Test
     public void explicitLimitPreventsAnEarlyGenericCapAndKeepsTheRealAlertArmed() {
         var policy = new BatteryAlertPolicy();
         assertNull(policy.onPhoneSample(phoneSample(83, 1, BatteryAlertPolicy.STATUS_CHARGING,

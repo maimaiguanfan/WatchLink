@@ -52,8 +52,12 @@ final class HealthMainProcessRelease implements AutoCloseable {
         host.main.removeCallbacksAndMessages(this);
         if (requested != null) requested.cancel(false);
         requested = null;
-        if (host.isWidget) widgetComponentsVerified = verifyWidgetComponents();
-        if (!enabled() || host.closed) return;
+        if (host.isWidget) widgetComponentsVerified = !host.closed && host.config.throttlePeriodic()
+                && widgetLifecycleReady && verifyWidgetComponents();
+        if (!enabled() || host.closed) {
+            unregisterLifecycle();
+            return;
+        }
         if (host.isMain && registered == null && host.application != null) {
             registered = host.application;
             registered.registerActivityLifecycleCallbacks(lifecycle);
@@ -110,7 +114,7 @@ final class HealthMainProcessRelease implements AutoCloseable {
                         widgetGeneration.incrementAndGet();
                         widgetRetries.set(0);
                         // Leave the receiver/framework stack before querying and deciding to exit.
-                        host.main.postAtTime(() -> requestCheck(0), this, SystemClock.uptimeMillis());
+                        if (enabled()) host.main.postAtTime(() -> requestCheck(0), this, SystemClock.uptimeMillis());
                     }
                 }, android.content.Context.class, android.content.Intent.class));
     }
@@ -250,13 +254,17 @@ final class HealthMainProcessRelease implements AutoCloseable {
         } catch (RuntimeException error) { host.failure("ALIVE_SYNC", error); }
     }
 
+    private void unregisterLifecycle() {
+        if (registered != null) registered.unregisterActivityLifecycleCallbacks(lifecycle);
+        registered = null;
+    }
+
     @Override public synchronized void close() {
         if (timer != null) timer.cancel(false);
         if (requested != null) requested.cancel(false);
         requested = null;
         timer = null;
-        if (registered != null) registered.unregisterActivityLifecycleCallbacks(lifecycle);
-        registered = null;
+        unregisterLifecycle();
         host.main.removeCallbacksAndMessages(this);
     }
 }

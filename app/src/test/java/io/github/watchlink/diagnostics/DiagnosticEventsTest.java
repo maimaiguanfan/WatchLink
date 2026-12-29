@@ -123,7 +123,7 @@ public final class DiagnosticEventsTest {
     }
 
     @Test public void liveSkipReasonsRevealNoApplicationOrOrderIdentity() {
-        for (String reason : new String[]{"MASTER_DENIED", "APP_DENIED", "ORIGIN_DENIED", "ACCESS_UNAVAILABLE", "QUIET"}) {
+        for (String reason : new String[]{"MASTER_DENIED", "APP_DENIED", "ORIGIN_DENIED", "ACCESS_UNAVAILABLE", "QUIET", "SOURCE_DISABLED"}) {
             String safe = "HEALTH_LIVE_SKIPPED source=DAEMON live_event=DELIVERY reason=" + reason;
             assertEquals(safe, DiagnosticEvents.event(safe + " pkg=private origin=private orderId=private text=private"));
             assertEquals(safe + " repeated=7 window=120s",
@@ -131,6 +131,21 @@ public final class DiagnosticEventsTest {
             assertEquals("HEALTH_LIVE_SNAPSHOT", DiagnosticEvents.event("HEALTH_LIVE_SNAPSHOT reason=" + reason));
         }
     }
+    @Test public void sourceChannelAndTrimDiagnosticsKeepOnlyFixedEventsAndCounters() {
+        String sample = "UMS_LIVE_SNAPSHOT source=UMS complete=true count=12 delivery_count=3 allowed_count=8";
+        assertEquals(sample, DiagnosticEvents.event(sample + " allowed_count=129 orderId=111 title=private"));
+        for (String reason : new String[]{"WAITING_DECISION", "DECODE_FAILED"}) {
+            String skipped = "UMS_LIVE_SKIPPED source=UMS reason=" + reason;
+            assertEquals(skipped, DiagnosticEvents.event(skipped + " reason=private pkg=demo.shop"));
+        }
+        String safe = "UMS_LIVE_SKIPPED reason=SOURCE_DISABLED";
+        assertEquals(safe, DiagnosticEvents.event(safe + " title=private"));
+        assertEquals("LIVE_CHANNEL_REJECTED", DiagnosticEvents.event("LIVE_CHANNEL_REJECTED uid=12345 pkgs=1"));
+        assertEquals("HEALTH_TRIM_READY modules=2/7 config=4", DiagnosticEvents.event(
+                "HEALTH_TRIM_READY modules=2/7 config=4 rows=private"));
+        assertNull(DiagnosticEvents.event("HEALTH_TRIM_PRIVATE_LABEL"));
+    }
+
     @Test public void allowlistsOnlyStructuredMetadataAndStripsUnknownFields() {
         assertEquals("CLOCK_LIVE_ACTION operation=SNOOZE result=VERIFIED", DiagnosticEvents.event(
                 "CLOCK_LIVE_ACTION run=private-session operation=SNOOZE label=private result=VERIFIED device=mac"));

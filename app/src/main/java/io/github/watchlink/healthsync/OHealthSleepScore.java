@@ -20,7 +20,19 @@ final class OHealthSleepScore {
         String[] target=name.split("#");
         userType=type("com.heytap.health.sleepcheck.para.SnoreUserBean");
         osaType=type("com.heytap.health.sleepcheck.para.OsaResult");
-        calculate=type(target[0]).getDeclaredMethod(target[1],int.class,long.class,long.class,short[].class,byte[].class,int.class,userType,osaType);
+        Class<?> algorithm = type(target[0]);
+        // 6.13 separates scoring from phone-use calibration. Never supply invented lock-screen history.
+        boolean scoreOnly = target[1].equals("sleepScoreOnly");
+        calculate = scoreOnly
+                ? algorithm.getDeclaredMethod(target[1], int.class, long.class, long.class, short[].class,
+                        int.class, userType, osaType)
+                : algorithm.getDeclaredMethod(target[1], int.class, long.class, long.class, short[].class,
+                        byte[].class, int.class, userType, osaType);
+        if (!Modifier.isNative(calculate.getModifiers()) || !Modifier.isStatic(calculate.getModifiers())
+                || algorithm.getClassLoader() != userType.getClassLoader() || algorithm.getClassLoader() != osaType.getClassLoader()
+                || calculate.getReturnType() != (scoreOnly ? int.class
+                        : type("com.heytap.health.sleepcheck.result.SleepCheckAndSleepScoreResult")))
+            throw new NoSuchMethodException("SLEEP_SCORE_ALGORITHM_CONTRACT");
         calculate.setAccessible(true);
         Object stream=HostDatabase.call(api,"getUserInfo",new Class<?>[]{String.class},account);
         Object result=HostDatabase.call(HostDatabase.call(stream,"timeout",new Class<?>[]{long.class,TimeUnit.class},10L,TimeUnit.SECONDS),"blockingFirst");
@@ -49,9 +61,20 @@ final class OHealthSleepScore {
         }
         // Original score (sleepScore), not the phone-use calibrated score or calibration output.
         long clock=Long.parseLong(Instant.ofEpochMilli(input.start()).atZone(ZoneId.of(input.zone())).format(DateTimeFormatter.ofPattern("HHmmss")));
-        Object result=calculate.invoke(null,recovery,input.start(),clock,input.stages(),new byte[input.stages().length],input.stages().length,user,osa);
-        if(result==null)throw new IllegalStateException("SLEEP_SCORE_ALGORITHM_EMPTY");
-        int score=result.getClass().getField("sleepScore").getInt(result);
+        return invokeScore(calculate, recovery, input, clock, user, osa);
+    }
+    static int invokeScore(Method method, int recovery, SleepScoreInput input, long clock, Object user, Object osa)
+            throws ReflectiveOperationException {
+        short[] stages = input.stages();
+        int score;
+        if (method.getReturnType() == int.class) {
+            score = (int) method.invoke(null, recovery, input.start(), clock, stages, stages.length, user, osa);
+        } else {
+            Object result = method.invoke(null, recovery, input.start(), clock, stages, new byte[stages.length],
+                    stages.length, user, osa);
+            if (result == null) throw new IllegalStateException("SLEEP_SCORE_ALGORITHM_EMPTY");
+            score = result.getClass().getField("sleepScore").getInt(result);
+        }
         if(score<0||score>100)throw new IllegalStateException("SLEEP_SCORE_ALGORITHM_INVALID");
         return score;
     }

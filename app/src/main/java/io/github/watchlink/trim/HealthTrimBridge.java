@@ -11,13 +11,19 @@ import android.os.Looper;
 import android.os.SystemClock;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.alarm.probe.SenderVerifier;
+import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.setup.HealthTrimConfig;
+import io.github.watchlink.trim.TrimConfig.Area;
 
+import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Installs the Health UI-trim submodules in the {@code com.huawei.health} main process.
@@ -31,8 +37,10 @@ public final class HealthTrimBridge implements AutoCloseable {
     private final DetailSettings detailSettings = new DetailSettings(trimConfig);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
-    private final AtomicBoolean started = new AtomicBoolean();
+    private final EnumSet<Area> installed = EnumSet.noneOf(Area.class);
+    private final Runnable refresh = () -> reload(true);
     private final SharedPreferences.OnSharedPreferenceChangeListener listener;
+    private long hostVersion;
     private volatile boolean closed;
     private volatile Application application;
     private volatile Application.ActivityLifecycleCallbacks callbacks;
@@ -43,7 +51,9 @@ public final class HealthTrimBridge implements AutoCloseable {
         this.listener = (prefs, key) -> {
             if (closed) return;
             if (key != null && !HealthTrimConfig.isKey(key)) return;
-            reload(true);
+            // Apply the full snapshot once on the UI thread, even for a multi-key preset.
+            main.removeCallbacks(refresh);
+            main.postAtTime(refresh, this, SystemClock.uptimeMillis());
         };
     }
 
@@ -58,6 +68,11 @@ public final class HealthTrimBridge implements AutoCloseable {
             TrimLog.failure("PREFS_LISTENER", error);
         }
         reload(false);
+        if (!trimConfig.hasRules()) return;
+        if (existing != null) {
+            start(existing);
+            return;
+        }
         try {
             Method attach = Application.class.getDeclaredMethod("attach", Context.class);
             XposedInterface.HookBuilder builder = module.hook(attach)
@@ -67,20 +82,22 @@ public final class HealthTrimBridge implements AutoCloseable {
             }
             handles.add(builder.intercept(chain -> {
                 Object result = chain.proceed();
-                if (chain.getThisObject() instanceof Application app) start(app);
+                if (!closed && chain.getThisObject() instanceof Application app) {
+                    // Class resolution and package queries must run outside Application.attach.
+                    main.postAtTime(() -> start(app), this, SystemClock.uptimeMillis());
+                }
                 return result;
             }));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             TrimLog.failure("BOOTSTRAP", error);
         }
-        if (existing != null) start(existing);
-        else scheduleApplicationFallback();
+        scheduleApplicationFallback();
     }
 
     /** Some ROMs may skip the hooked Application.attach path; pick up the host Application late. */
     private void scheduleApplicationFallback() {
         main.postAtTime(() -> {
-            if (closed || started.get()) return;
+            if (closed || application != null || !trimConfig.hasRules()) return;
             try {
                 Class<?> activityThread = Class.forName("android.app.ActivityThread");
                 Object current = activityThread.getMethod("currentApplication").invoke(null);
@@ -91,17 +108,26 @@ public final class HealthTrimBridge implements AutoCloseable {
         }, this, SystemClock.uptimeMillis() + 1_500L);
     }
 
-    private void start(Application app) {
-        if (closed || app == null || !HealthTrimModule.HOST.equals(app.getPackageName())) return;
-        if (!started.compareAndSet(false, true)) return;
+    private synchronized void start(Application app) {
+        if (closed || app == null || application != null || !trimConfig.hasRules()) return;
         try {
+            if (!SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH,
+                    android.os.Process.myUid(), app.getPackageName())) {
+                TrimLog.mark("UNSUPPORTED_HOST");
+                return;
+            }
+            application = app;
+            trimConfig.attach(app);
+            hostVersion = hostVersion(app);
+            TrimLog.mark(hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION ? "HOST_EXACT" : "HOST_COMPAT");
             installModules(app);
         } catch (Throwable error) {
             ProbeLog.failure("HEALTH_TRIM_INSTALL_FAILED", error);
         }
     }
 
-    private void reload(boolean notifyHost) {
+    private synchronized void reload(boolean notifyHost) {
+        if (closed) return;
         HealthTrimConfig next = HealthTrimConfig.DEFAULT;
         if (remote != null) {
             try {
@@ -113,35 +139,33 @@ public final class HealthTrimBridge implements AutoCloseable {
         }
         trimConfig.update(next);
         TrimLog.mark(next.enabled() ? "CONFIG_ENABLED_" + next.uiEnabledCount() : "CONFIG_PAUSED");
-        if (notifyHost && !closed) {
-            // Settings changed while the host is alive: let open detail pages re-evaluate.
-            main.postAtTime(() -> {
-                if (!closed) NativeDetailRules.settingsChanged();
-            }, this, SystemClock.uptimeMillis());
+        if (notifyHost) {
+            if (application != null) installModules(application);
+            else if (trimConfig.hasRules()) scheduleApplicationFallback();
+            if (trimConfig.active(Area.DETAIL)) NativeDetailRules.settingsChanged();
+            else if (callbacks != null) NativeDetailRules.shutdown();
         }
     }
 
     private void installModules(Application app) {
-        if (closed) return;
         ClassLoader loader = app.getClassLoader();
-        trimConfig.attach(app);
-        long hostVersion = hostVersion(app);
-        TrimLog.mark(hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION ? "HOST_EXACT" : "HOST_COMPAT");
-        int ready = 0;
-        if (safeInstall("NativeDetailRules", () -> NativeDetailRules.install(module))) ready++;
-        if (safeInstall("HomeCardFilter", () -> new HomeCardFilter(trimConfig, detailSettings, hostVersion).install(module, loader))) ready++;
-        if (safeInstall("SportPageTrim", () -> new SportPageTrim(trimConfig, hostVersion).install(module, loader))) ready++;
-        if (safeInstall("DevicePageTrim", () -> new DevicePageTrim(trimConfig, hostVersion).install(module, loader))) ready++;
-        if (safeInstall("MinePageTrim", () -> new MinePageTrim(trimConfig, hostVersion).install(module, loader))) ready++;
-        if (safeInstall("ArkMarketingFilter", () -> new ArkMarketingFilter(detailSettings).install(module, loader))) ready++;
-        if (safeInstall("WeightPageTrim", () -> WeightPageTrim.install(module, loader, detailSettings))) ready++;
-        ProbeLog.info("HEALTH_TRIM_READY modules=" + ready + "/7 config=" + trimConfig.countActiveTrimRules());
+        install(Area.DETAIL, NativeDetailRules::install);
+        install(Area.HOME, hooks -> new HomeCardFilter(trimConfig, detailSettings, hostVersion).install(hooks, loader));
+        install(Area.SPORT, hooks -> new SportPageTrim(trimConfig, hostVersion).install(hooks, loader));
+        install(Area.DEVICE, hooks -> new DevicePageTrim(trimConfig, hostVersion).install(hooks, loader));
+        install(Area.MINE, hooks -> new MinePageTrim(trimConfig, hostVersion).install(hooks, loader));
+        install(Area.ARK, hooks -> new ArkMarketingFilter(detailSettings).install(hooks, loader));
+        install(Area.WEIGHT, hooks -> WeightPageTrim.install(hooks, loader, detailSettings));
+        ProbeLog.info("HEALTH_TRIM_READY modules=" + installed.size() + "/7 config=" + trimConfig.countActiveTrimRules());
+        if (!trimConfig.active(Area.DETAIL) || callbacks != null) return;
         Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityStarted(Activity activity) {
                 try {
                     NativeDetailRules.Page page = NativeDetailRules.pageFor(activity.getClass().getName());
-                    if (page != null && !closed) NativeDetailRules.attach(activity, page, detailSettings);
+                    if (page != null && !closed && trimConfig.active(Area.DETAIL)) {
+                        NativeDetailRules.attach(activity, page, detailSettings);
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -167,12 +191,8 @@ public final class HealthTrimBridge implements AutoCloseable {
             @Override public void onActivityPaused(Activity activity) {}
             @Override public void onActivitySaveInstanceState(Activity activity, android.os.Bundle state) {}
         };
-        synchronized (this) {
-            if (closed) return;
-            application = app;
-            callbacks = lifecycle;
-            app.registerActivityLifecycleCallbacks(lifecycle);
-        }
+        app.registerActivityLifecycleCallbacks(lifecycle);
+        callbacks = lifecycle;
     }
 
     private static long hostVersion(Application app) {
@@ -187,15 +207,38 @@ public final class HealthTrimBridge implements AutoCloseable {
         return -1L;
     }
 
-    private boolean safeInstall(String name, Runnable installer) {
-        if (closed) return false;
+    private void install(Area area, Consumer<Hooks> installer) {
+        if (closed || !trimConfig.active(area) || !installed.add(area)) return;
         try {
-            installer.run();
-            ProbeLog.info("HEALTH_TRIM_MODULE_READY " + name);
-            return true;
+            installer.accept(new Hooks(area));
+            ProbeLog.info("HEALTH_TRIM_MODULE_READY " + area);
         } catch (Throwable error) {
-            ProbeLog.failure("HEALTH_TRIM_MODULE_FAILED_" + name, error);
-            return false;
+            ProbeLog.failure("HEALTH_TRIM_MODULE_FAILED_" + area, error);
+        }
+    }
+
+    /** All UI hooks share the same lifecycle and bypass their callbacks once disabled. */
+    final class Hooks {
+        private final Area area;
+        private int sequence;
+
+        Hooks(Area area) {
+            this.area = area;
+        }
+
+        void hook(Executable target, XposedInterface.Hooker hooker) {
+            ClassLoader defining = target.getDeclaringClass().getClassLoader();
+            if (closed || Modifier.isAbstract(target.getModifiers())
+                    || (defining != application.getClassLoader() && defining != Application.class.getClassLoader())) {
+                return;
+            }
+            XposedInterface.HookBuilder builder = module.hook(target)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE);
+            if (module.getApiVersion() >= XposedInterface.API_102) {
+                builder.setId("health.trim." + area + "." + sequence++);
+            }
+            handles.add(builder.intercept(chain -> closed || !trimConfig.active(area)
+                    ? chain.proceed() : hooker.intercept(chain)));
         }
     }
 
@@ -213,7 +256,14 @@ public final class HealthTrimBridge implements AutoCloseable {
             } catch (RuntimeException ignored) {
             }
         }
-        NativeDetailRules.shutdown();
+        main.removeCallbacksAndMessages(this);
+        Runnable cleanup = () -> {
+            trimConfig.update(HealthTrimConfig.DEFAULT);
+            trimConfig.clearObservers();
+            NativeDetailRules.shutdown();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run();
+        else main.post(cleanup);
         if (remote != null) {
             try {
                 remote.unregisterOnSharedPreferenceChangeListener(listener);
@@ -227,6 +277,5 @@ public final class HealthTrimBridge implements AutoCloseable {
             }
         }
         handles.clear();
-        main.removeCallbacksAndMessages(this);
     }
 }

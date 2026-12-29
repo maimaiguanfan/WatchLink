@@ -6,7 +6,7 @@ import org.json.JSONObject;
 
 import java.lang.reflect.Method;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 import static io.github.watchlink.trim.DetailSettings.Rule.*;
 
@@ -21,7 +21,7 @@ final class ArkMarketingFilter {
         this.settings = settings;
     }
 
-    void install(XposedInterface framework, ClassLoader loader) {
+    void install(Hooks framework, ClassLoader loader) {
         hookPayload(framework, loader, ENGINE + "oHBrigdePlugin.healthBridge.XNetworkBridge",
                 "getData", int.class, String.class);
         hookPayload(framework, loader, ENGINE + "oHBrigdePlugin.health.NetworkClient",
@@ -30,16 +30,11 @@ final class ArkMarketingFilter {
                 "ohProOnSuccess", long.class, Object.class);
     }
 
-    private void hookPayload(XposedInterface framework, ClassLoader loader, String owner,
+    private void hookPayload(Hooks framework, ClassLoader loader, String owner,
                              String name, Class<?>... parameters) {
         try {
             Method method = Class.forName(owner, false, loader).getDeclaredMethod(name, parameters);
-            XposedInterface.HookBuilder builder = framework.hook(method)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE);
-            if (framework.getApiVersion() >= XposedInterface.API_102) {
-                builder.setId("healthdetails:" + owner + ":" + name);
-            }
-            builder.intercept(chain -> {
+            framework.hook(method, chain -> {
                 Object payload = chain.getArg(1);
                 Object filtered = filterPayload(payload);
                 if (payload == filtered) return chain.proceed();

@@ -158,4 +158,58 @@ public class DeliveryCaptureTest {
         assertNotNull(state.push(WIDGET, push(JD, "one"), 5));
         assertEquals(List.of(late), state.scan(List.of(late), Set.of(), true, 6).payloads());
     }
+
+    @Test public void takeoutStatesFrom0819RemainVisibleWithoutTrustingTheSceneAlone() {
+        for (String status : List.of("餐品制作中，12:38送达", "商家已出餐", "已取餐，正在配送", "商家正在出餐",
+                "商家已备好餐", "餐品制作中", "正在为您配送", "等待配送", "12:08-12:17送达", "已出餐，等待配送")) {
+            String data = "{\"mainContent\":\"" + status + "\"}";
+            var p = PantanalFluidParser.parseDecisionRow(1, "sample", MT, "", "takeout", data, "");
+            assertNotNull(status, p);
+            assertEquals("DELIVERY", p.businessKind());
+            assertEquals(status, p.title());
+            assertNotEquals(6, DeliveryStage.of(p));
+        }
+        for (String status : List.of("已取餐", "取餐成功", "点击查看详情", "领取优惠券", "订单已取消",
+                "文件已送达", "下单后预计11:25送达")) {
+            String data = "{\"mainContent\":\"" + status + "\"}";
+            assertNull(status, PantanalFluidParser.parseDecisionRow(1, "sample", MT, "", "takeout", data, ""));
+        }
+        assertEquals(2, DeliveryStage.of("商家已出餐"));
+        assertEquals(4, DeliveryStage.of("正在为您配送"));
+        assertNull(row(MT, "{\"title\":\"已取餐\",\"capsuleContent\":\"配送中\"}", ""));
+        assertNull(notification(MT, 2, "领取优惠券", "{}", CARD, CAPSULE));
+    }
+
+    @Test public void activeSplitCardsCanSupplyOtherScenesAndTheAppLabelCanHideAnExpandedStage() {
+        String taxi = """
+                {"criticalData":{"firstTitle":{"text":"司机已到达"},"firstContent":{"text":"请上车"}}}
+                """;
+        assertEquals("TAXI", notification(MT, 2, "查看详情", "{}", taxi, "").businessKind());
+        assertNull(notification(MT, 0, "查看详情", "{}", taxi, ""));
+        assertNull(notification(MT, 2, "行程结束", "{}", taxi, ""));
+        var expanded = PantanalFluidParser.parsePromotedNotification("key", JD, "京东", 2, true, "", "",
+                "京东", "查看详情", "", "", "", -1, 0, false, "商家已出餐");
+        assertEquals("商家已出餐", expanded.title());
+        assertEquals("DELIVERY", expanded.businessKind());
+    }
+
+    @Test public void onlyMatchingOrderMaySupplyStatusUnderAViewDetailsHeading() {
+        String wrapper = """
+                {"orderId":"one","fluidTitle":"门店","fluidContent":"查看详情",
+                 "ui_data":{"orderId":"one","mainContent":"餐品制作中","subContent":"12:38前送达"}}
+                """;
+        var current = row(MT, wrapper, "");
+        assertEquals("餐品制作中 12:38前送达", current.text());
+        assertNull(row(MT, wrapper.replace("one\",\"mainContent", "other\",\"mainContent"), ""));
+    }
+
+    @Test public void adjacentNumericOrderIdsOutsideSignedLongRangeRemainDistinct() {
+        String one = "12345678901234567890", two = "12345678901234567891";
+        String body = "{\"orderId\":" + one + ",\"mainContent\":\"骑手配送中\"}";
+        var first = row(MT, body, "");
+        var second = row(MT, body.replace(one, two), "");
+        assertEquals(DeliveryIdentity.order(MT, one), first.deliveryIdentity());
+        assertNotEquals(first.deliveryIdentity(), second.deliveryIdentity());
+        assertFalse(first.toSmartEdgeJson().contains(one));
+    }
 }

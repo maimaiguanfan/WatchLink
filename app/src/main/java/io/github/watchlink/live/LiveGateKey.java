@@ -15,21 +15,22 @@ public final class LiveGateKey {
 
     private LiveGateKey() {}
 
-    /** Returns null when the payload has neither a concrete package nor a stable key. */
+    /** Independent timer and game features never participate in per-source settings. */
     public static String of(LiveWindowPayload card) {
-        if (card == null) return null;
+        if (card == null || card.isGameFlashback()
+                || !(LiveWindowPayload.SOURCE_UMS.equals(card.source()) || LiveWindowPayload.SOURCE_DAEMON.equals(card.source()))) return null;
         String pkg = card.packageName();
         if (PantanalFluidParser.isConcretePackage(pkg)) {
             return PKG_PREFIX + pkg.trim().toLowerCase(Locale.US);
         }
-        String stableKey = card.stableKey();
+        String stableKey = card.sourceKey();
         if (stableKey == null || stableKey.isBlank()) return null;
         return STABLE_KEY_PREFIX + stableKey;
     }
 
     /**
-     * SharedPreferences key for a gate key. Three-state values ("off"/"on") live under these
-     * keys in the watchlink_settings_v1 group, browsable and writable from both processes.
+     * The settings app writes "off" or "on" to this shared key. An absent key inherits the
+     * selected scope. Both host processes read it.
      */
     public static String prefKey(String gateKey) {
         if (gateKey == null) return null;

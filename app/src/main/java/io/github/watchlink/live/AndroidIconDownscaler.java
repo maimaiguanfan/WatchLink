@@ -36,11 +36,9 @@ public final class AndroidIconDownscaler implements LiveIconService.Downscaler {
         return sample;
     }
 
-    @Override
-    @SuppressWarnings("deprecation")
-    public LiveIconService.Scaled scale(byte[] source, int maxBytes) {
-        if (source == null || source.length == 0 || maxBytes <= 0) return null;
-        Bitmap decoded;
+    /** Even a small compressed icon may expand into a very large bitmap in the settings UI. */
+    public static Bitmap decodeBounded(byte[] source) {
+        if (source == null || source.length == 0 || source.length > LiveIconService.MAX_SOURCE_BYTES) return null;
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
@@ -49,10 +47,17 @@ public final class AndroidIconDownscaler implements LiveIconService.Downscaler {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight);
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            decoded = BitmapFactory.decodeByteArray(source, 0, source.length, options);
+            return BitmapFactory.decodeByteArray(source, 0, source.length, options);
         } catch (RuntimeException | OutOfMemoryError failure) {
             return null;
         }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public LiveIconService.Scaled scale(byte[] source, int maxBytes) {
+        if (maxBytes <= 0) return null;
+        Bitmap decoded = decodeBounded(source);
         if (decoded == null) return null;
         try {
             int width = decoded.getWidth();

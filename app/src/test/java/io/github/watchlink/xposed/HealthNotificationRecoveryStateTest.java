@@ -4,6 +4,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class HealthNotificationRecoveryStateTest {
+    @Test public void disableInvalidatesRetryAndReenablePreservesALiveConnection() {
+        var state = new HealthNotificationRecoveryState();
+        var listener = new Object();
+        state.created(listener);
+        long retry = state.begin(1);
+        assertTrue(state.claim(retry));
+        state.stop();
+        assertFalse(state.claim(retry));
+        assertTrue(state.begin(2) > retry);
+        assertTrue(state.connected(listener));
+        state.stop();
+        assertEquals(-1L, state.begin(3));
+    }
+
     @Test public void requestsAreBoundedAndRepeatedSignalsDoNotRestartBudget() {
         var s = new HealthNotificationRecoveryState();
         long token = s.begin(0);

@@ -97,6 +97,28 @@ public class UpkArchiveTest {
         assertNull(UpkArchive.parse(new byte[]{'x'}).card());
     }
 
+    @Test public void oversizedPageDoesNotSupplyBindingsFromTruncatedJson() throws Exception {
+        byte[] bytes = UpkTestFixtures.upk(UpkTestFixtures.GAME_CONFIG, java.util.Map.of(
+                "pages/large.json", UpkTestFixtures.GAME_PAGE + " ".repeat(512 * 1024)));
+        UpkArchive.Parsed parsed = UpkArchive.parse(bytes);
+        assertNotNull(parsed.card());
+        assertTrue(parsed.profile().isEmpty());
+    }
+
+    @Test public void boundsTotalTextAcrossIndividuallyValidPages() throws Exception {
+        java.util.Map<String, String> pages = new java.util.LinkedHashMap<>();
+        String page = UpkTestFixtures.GAME_PAGE + " ".repeat(450 * 1024);
+        for (int i = 0; i < 5; i++) pages.put("pages/" + i + ".json", page);
+        assertNull(UpkArchive.parse(UpkTestFixtures.upk(UpkTestFixtures.GAME_CONFIG, pages)).card());
+    }
+
+    @Test public void skippedAssetsAlsoCountTowardsTheExpansionLimit() throws Exception {
+        java.util.Map<String, byte[]> images = new java.util.LinkedHashMap<>();
+        byte[] image = new byte[1024 * 1024];
+        for (int i = 0; i < 17; i++) images.put("assets/images/" + i + ".png", image);
+        assertNull(UpkArchive.parse(UpkTestFixtures.upk(UpkTestFixtures.GAME_CONFIG, null, images)).card());
+    }
+
     @Test public void missingIdentifierOrIdYieldsNoCard() throws Exception {
         byte[] noIdentifier = UpkTestFixtures.upk("{\"intent\":{\"domain\":\"game\"}}", null);
         assertNull(UpkArchive.parse(noIdentifier).card());

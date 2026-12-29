@@ -36,4 +36,18 @@ public class LiveGatePolicyTest {
         assertFalse(LiveGatePolicy.shouldSend(null, false, SourceGate.ON));
         assertFalse(LiveGatePolicy.shouldSend(null, true, SourceGate.UNSET));
     }
+
+    @Test public void refreshOmitsDisabledCardsAndTheirPresenceButRetainsUnreadableRows() {
+        var denied = card("demo.denied", "ums:1:default", LiveWindowPayload.OP_UPDATE);
+        var allowed = card("demo.allowed", "ums:2:default", LiveWindowPayload.OP_UPDATE);
+        var game = card("demo.game", "game-fb:ums:3:default", LiveWindowPayload.OP_UPDATE);
+        var scan = new UmsSourceState.Snapshot(java.util.List.of(denied, allowed, game),
+                java.util.Set.of(denied.stableKey(), allowed.stableKey(), game.stableKey(), "ums:4:unknown"), false);
+        var reply = LiveGatePolicy.forRefresh(scan, key -> LiveGateKey.prefKeyOf(allowed).equals(key)
+                ? SourceGate.ON : SourceGate.OFF);
+        assertEquals(java.util.List.of(allowed), reply.payloads());
+        assertEquals(java.util.Set.of(allowed.stableKey(), "ums:4:unknown"), reply.retained());
+        assertFalse(reply.complete());
+        assertTrue(scan.retained().contains(denied.stableKey()));
+    }
 }

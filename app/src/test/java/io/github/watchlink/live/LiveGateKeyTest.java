@@ -23,6 +23,36 @@ public class LiveGateKeyTest {
         }
     }
 
+    @Test public void unknownDeliveryRetainsItsSourceSettingWhenCorrelatedAndRetried() {
+        var raw = card(LiveWindowPayload.DEFAULT_PACKAGE, "ums:7:unknown");
+        var correlated = new LiveDeliverySources().upsert(raw, 1L).get(0);
+        assertTrue(correlated.stableKey().startsWith("delivery:"));
+        assertEquals(LiveGateKey.of(raw), LiveGateKey.of(correlated));
+        var tracker = new LiveWindowTracker();
+        var queue = new LiveWindowDelivery();
+        queue.offer(tracker.onUpsert(correlated.withObservation(1L), 1L), 1L);
+        var scheduled = queue.due(1L).get(0);
+        assertEquals(LiveGateKey.prefKeyOf(raw), LiveGateKey.prefKeyOf(scheduled.payload()));
+        assertEquals(1, tracker.closeMatching(card -> LiveGateKey.prefKeyOf(raw).equals(LiveGateKey.prefKeyOf(card))).size());
+        // UMS may replace a provisional push ID with its real decision key before IPC.
+        assertEquals("key:ums:7:real", LiveGateKey.of(raw.withStableKey("ums:7:real")));
+    }
+
+    @Test public void selectedSourcesDoNotCloseIndependentCountdownOrGameCards() {
+        var timer = io.github.watchlink.timer.TimerCards.close("clock-timer:1")
+                .withOperation(LiveWindowPayload.OP_CREATE);
+        var game = card("demo.game", "game-fb:ums:9:default");
+        var tracker = new LiveWindowTracker();
+        tracker.onUpsert(timer, 1L);
+        tracker.onUpsert(game, 1L);
+        tracker.onUpsert(card("demo.blocked", "ums:9:default"), 1L);
+        var closed = tracker.closeMatching(p -> LiveGateKey.prefKeyOf(p) != null);
+        assertEquals(1, closed.size());
+        assertEquals("demo.blocked", closed.get(0).packageName());
+        assertTrue(tracker.isActive(timer.stableKey()));
+        assertTrue(tracker.isActive(game.stableKey()));
+    }
+
     @Test public void invalidPackageNormalizesToGenericAndUsesKeyBranch() {
         LiveWindowPayload payload = card("not a package", "ums:7:default");
         assertEquals(LiveWindowPayload.DEFAULT_PACKAGE, payload.packageName());

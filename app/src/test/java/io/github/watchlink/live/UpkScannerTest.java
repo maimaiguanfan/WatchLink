@@ -108,6 +108,32 @@ public class UpkScannerTest {
         assertEquals(2, rescan.cards().size());
     }
 
+    @Test public void missingMetadataAndClockRollbackCannotSuspendScanning() throws Exception {
+        File store = temp.newFolder("clock-store");
+        write(store, "a.upk", UpkTestFixtures.gameUpk());
+        UpkScanner noState = new UpkScanner(store, null, () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNotNull(noState.scanIfNeeded());
+        assertNotNull(noState.scanIfNeeded());
+        AtomicLong clock = new AtomicLong(2_000L);
+        UpkScanner scanner = new UpkScanner(store, new MemoryState(), clock::get, UpkScanner.RESCAN_INTERVAL_MS);
+        assertNotNull(scanner.scanIfNeeded());
+        clock.set(1_000L);
+        assertNotNull(scanner.scanIfNeeded());
+    }
+
+    @Test public void replacementCardDoesNotInheritOldIconsAndFields() throws Exception {
+        File store = temp.newFolder("replacement-store");
+        write(store, "v1.upk", UpkTestFixtures.upk(UpkTestFixtures.GAME_CONFIG,
+                java.util.Map.of("pages/index.json", UpkTestFixtures.GAME_PAGE),
+                java.util.Map.of("assets/images/logo.png", new byte[]{1})));
+        write(store, "v2.upk", UpkTestFixtures.simpleUpk("536878737", "新版"));
+        UpkScanner scanner = new UpkScanner(store, new MemoryState(), () -> 1_000L, UpkScanner.RESCAN_INTERVAL_MS);
+        UpkScanner.Catalog catalog = scanner.scanIfNeeded();
+        assertEquals("新版", catalog.card("536878737").name());
+        assertNull(catalog.profile("536878737"));
+        assertNull(catalog.icon("536878737"));
+    }
+
     @Test public void missingStoreLeavesStateUntouched() {
         File store = temp.getRoot().toPath().resolve("missing").toFile();
         MemoryState state = new MemoryState();

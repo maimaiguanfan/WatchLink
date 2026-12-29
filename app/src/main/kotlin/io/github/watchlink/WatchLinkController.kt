@@ -14,7 +14,7 @@ import androidx.core.net.toUri
 import io.github.watchlink.alarm.probe.SenderVerifier
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.diagnostics.DiagnosticShare
-import io.github.watchlink.live.CatalogTransport
+import io.github.watchlink.live.CatalogBroadcastReceiver
 import io.github.watchlink.live.LiveGateKey
 import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
@@ -73,7 +73,9 @@ internal object WatchLinkController {
     private lateinit var appContext: Context
     private var initialized = false
     private var switchRevision = 0
-    private var liveIconSequence = 0L
+    private var catalogReceiver: CatalogBroadcastReceiver? = null
+    private var catalogJob: Job? = null
+    private var iconTimeout: Job? = null
     private var resumedActivities = 0
     private var pollJob: Job? = null
     private var updateJob: Job? = null
@@ -467,7 +469,48 @@ internal object WatchLinkController {
         syncLiveSources()
     }
 
-    /** Mirrors the shared catalog snapshot and per-source gates from the confirmed scope settings. */
+    // UMS cannot write the shared preferences. Subscribe before requesting a snapshot, even
+    // when the UMS process completed its first scan long before this page was opened.
+    fun openLiveSources() {
+        if (catalogReceiver != null) return
+        val receiver = CatalogBroadcastReceiver({ snapshot ->
+            ui = ui.copy(liveSources = ui.liveSources.copy(snapshotJson = snapshot, loaded = true))
+        }, { raw ->
+            val current = ui.liveSources
+            val next = current.acceptIconResponse(raw)
+            if (next !== current) {
+                iconTimeout?.cancel()
+                ui = ui.copy(liveSources = next)
+                advanceLiveIconQueue()
+            }
+        })
+        if (!receiver.open(appContext)) {
+            ui = ui.copy(liveSources = ui.liveSources.copy(loaded = true))
+            return
+        }
+        catalogReceiver = receiver
+        catalogJob = scope.launch {
+            while (true) {
+                val token = java.util.UUID.randomUUID().toString()
+                receiver.expect(token)
+                ModuleScope.requestLiveCatalog(token)
+                delay(5_000L)
+                // A host that is stopped, out of scope or still starting may not answer.
+                if (!ui.liveSources.loaded) ui = ui.copy(liveSources = ui.liveSources.copy(loaded = true))
+                if (ui.liveSources.snapshotJson != null) delay(25_000L)
+            }
+        }
+    }
+
+    fun closeLiveSources() {
+        catalogJob?.cancel()
+        iconTimeout?.cancel()
+        catalogReceiver?.close(appContext)
+        catalogReceiver = null
+        ui = ui.copy(liveSources = ui.liveSources.withoutFrames())
+    }
+
+    /** Mirrors only the confirmed source switches. Transient UMS replies are never persisted. */
     private fun syncLiveSources() {
         val settings = ui.scope?.settings() ?: return
         val gates = LinkedHashMap<String, SourceGate>()
@@ -481,98 +524,44 @@ internal object WatchLinkController {
             val gate = SourceGate.parse(value)
             if (gate != SourceGate.UNSET) gates[gateKey] = gate
         }
-        val current = ui.liveSources
-        // Receivers cache host broadcasts app-privately first; the remote mirror is the fallback.
-        val localCatalog = CatalogTransport.readLocal(appContext, WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT)
-        val localIconResponse = CatalogTransport.readLocal(appContext, WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE)
-        var next = current.copy(
-            snapshotJson = localCatalog.ifEmpty { settings.string(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT) ?: "" },
-            gates = gates,
-            defaultGate = defaultGate,
-            loaded = true,
-        )
-        next = consumeLiveIconResponse(
-            localIconResponse.ifEmpty { settings.string(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE) ?: "" }, next)
-        next = expireLiveIconTask(next)
-        ui = ui.copy(liveSources = next)
-        advanceLiveIconQueue()
-    }
-
-    /** Applies one official-icon response frame; only the frame matching the in-flight task counts. */
-    private fun consumeLiveIconResponse(raw: String?, current: LiveSourcesState): LiveSourcesState {
-        if (raw.isNullOrEmpty() || raw == current.handledIconResponse) return current
-        val response = LiveIconWire.decodeResponse(raw) ?: return current.copy(handledIconResponse = raw)
-        var next = current.copy(handledIconResponse = raw)
-        val task = next.iconTask ?: return next
-        if (task.req != response.req() || task.sid != response.sid()) return next
-        next = if (response.ok() && response.data().isNotEmpty()) {
-            next.copy(
-                officialIcons = next.officialIcons + (task.sid to response.data()),
-                iconTask = null,
-            )
-        } else {
-            next.copy(iconTask = null, iconFailed = next.iconFailed + task.sid)
-        }
-        return next
-    }
-
-    private fun expireLiveIconTask(current: LiveSourcesState): LiveSourcesState {
-        val task = current.iconTask ?: return current
-        if (System.currentTimeMillis() - task.startedAt <= LIVE_ICON_TIMEOUT_MS) return current
-        return current.copy(iconTask = null, iconFailed = current.iconFailed + task.sid)
+        ui = ui.copy(liveSources = ui.liveSources.copy(gates = gates, defaultGate = defaultGate))
     }
 
     private fun advanceLiveIconQueue() {
         val current = ui.liveSources
-        if (current.iconTask != null || current.iconQueue.isEmpty()) return
-        val nextSid = current.iconQueue.first()
-        val rest = current.iconQueue.drop(1)
-        ui = ui.copy(liveSources = current.copy(iconQueue = rest))
-        if (nextSid.isBlank() || current.officialIcons.containsKey(nextSid) || nextSid in current.iconFailed) {
-            advanceLiveIconQueue()
-            return
-        }
-        launchLiveIconTask(nextSid)
+        if (catalogReceiver == null || current.iconTask != null || current.iconQueue.isEmpty()) return
+        val sid = current.iconQueue.first()
+        ui = ui.copy(liveSources = current.copy(iconQueue = current.iconQueue.drop(1)))
+        launchLiveIconTask(sid)
     }
 
     private fun launchLiveIconTask(sid: String) {
-        val req = "ic" + (++liveIconSequence) + "-" + System.currentTimeMillis().toString(36)
-        ui = ui.copy(liveSources = ui.liveSources.copy(
-            iconTask = LiveIconRequest(sid = sid, req = req, startedAt = System.currentTimeMillis()),
-        ))
-        val payload = LiveIconWire.encodeRequest(req, sid)
-        if (payload == null) {
-            finishLiveIconTask(sid, null)
-            return
+        val task = LiveIconRequest(sid, java.util.UUID.randomUUID().toString())
+        val payload = LiveIconWire.encodeRequest(task.req, sid) ?: return
+        ui = ui.copy(liveSources = ui.liveSources.copy(iconTask = task))
+        iconTimeout = scope.launch {
+            delay(LIVE_ICON_TIMEOUT_MS)
+            failLiveIconTask(task)
         }
-        scope.launch {
-            val written = suspendCancellableCoroutine { continuation ->
-                ModuleScope.writeLiveIconRequest(payload) { ok ->
-                    if (continuation.isActive) continuation.resume(ok)
-                }
-            }
-            if (!written) finishLiveIconTask(sid, null)
+        ModuleScope.writeLiveIconRequest(payload) { written ->
+            if (!written) failLiveIconTask(task)
         }
     }
 
-    private fun finishLiveIconTask(sid: String, data: String?) {
+    private fun failLiveIconTask(task: LiveIconRequest) {
         val current = ui.liveSources
-        val task = current.iconTask
-        if (task == null || task.sid != sid) return
-        ui = ui.copy(liveSources = if (data != null) {
-            current.copy(iconTask = null, officialIcons = current.officialIcons + (sid to data))
-        } else {
-            current.copy(iconTask = null, iconFailed = current.iconFailed + sid)
-        })
+        if (current.iconTask != task) return
+        iconTimeout?.cancel()
+        ui = ui.copy(liveSources = current.copy(iconTask = null, iconFailed = current.iconFailed + task.sid))
         advanceLiveIconQueue()
     }
 
     /**
      * Requests the official icon of one card on demand (called when the user opens a source row).
-     * Requests are serialised so a single shared response key never drops concurrent answers.
+     * Serialise icon reads on the UMS worker and match each reply to its current request.
      */
     fun requestLiveIcon(sid: String) {
-        if (!LiveIconWire.validSid(sid)) return
+        if (catalogReceiver == null || !LiveIconWire.validSid(sid)) return
         if (ui.scope?.remotePrefsSupported() != true) return
         val current = ui.liveSources
         if (current.officialIcons.containsKey(sid) || sid in current.iconFailed) return
@@ -581,13 +570,12 @@ internal object WatchLinkController {
         else ui = ui.copy(liveSources = current.copy(iconQueue = current.iconQueue + sid))
     }
 
-    /** Persists one per-source gate switch; optimistic while writing, rolled back on failure. */
-    fun setLiveSourceGate(gateKey: String, enable: Boolean) {
+    /** UNSET removes an explicit grant or denial and restores the global policy. */
+    fun setLiveSourceGate(gateKey: String, gate: SourceGate) {
         val prefKey = LiveGateKey.prefKey(gateKey) ?: return
         if (ui.liveSources.pending.containsKey(gateKey) || ui.liveSources.savingScope) return
-        val gate = if (enable) SourceGate.ON else SourceGate.OFF
         ui = ui.copy(
-            liveSources = ui.liveSources.copy(pending = ui.liveSources.pending + (gateKey to enable)),
+            liveSources = ui.liveSources.copy(pending = ui.liveSources.pending + (gateKey to gate)),
             message = null,
         )
         scope.launch {
@@ -602,7 +590,11 @@ internal object WatchLinkController {
                 scope = scopeNow,
                 liveSources = current.copy(
                     pending = current.pending - gateKey,
-                    gates = if (ok) current.gates + (gateKey to gate) else current.gates,
+                    gates = when {
+                        !ok -> current.gates
+                        gate == SourceGate.UNSET -> current.gates - gateKey
+                        else -> current.gates + (gateKey to gate)
+                    },
                 ),
                 message = if (ok) null else "未能保存来源开关。请确认 LSPosed 远程配置可用后再试。",
             )
@@ -611,7 +603,7 @@ internal object WatchLinkController {
 
     /** Persists the sync-range choice: ALL clears the scope default, SELECTED sets it to "off". */
     fun setLiveSourceScope(target: LiveSourceScope) {
-        if (ui.liveSources.savingScope || ui.liveSources.scope == target) return
+        if (ui.liveSources.savingScope || ui.liveSources.pending.isNotEmpty() || ui.liveSources.scope == target) return
         val wantSelected = target == LiveSourceScope.SELECTED
         ui = ui.copy(liveSources = ui.liveSources.copy(savingScope = true), message = null)
         val value = if (wantSelected) SourceGate.VALUE_OFF else null

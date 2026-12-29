@@ -11,7 +11,7 @@ import java.util.Map;
 /**
  * Runtime learner mapping a Pantanal serviceId to the real source app package.
  *
- * Two signals vote per observation: the decision row's hostPackage (+2) and the
+ * Two signals vote per observation: the current target/host package (+2) and the
  * ui-data {@code dataSourcePkgName} (+1). The winning package (highest weight, then
  * newest lastSeen, then package name) feeds the display-package chain, so the watch shows
  * the real app name and icon instead of falling back to the generic UMS package.
@@ -30,6 +30,7 @@ public final class LiveSourceLedger {
     public static final int HOST_PACKAGE_WEIGHT = 2;
     public static final int DATA_SOURCE_PACKAGE_WEIGHT = 1;
     public static final int MAX_PACKAGE_WEIGHT = 64;
+    public static final int MAX_BLOB_BYTES = 64 * 1024;
     public static final long OBSERVATION_COOLDOWN_MS = 60_000L;
     private static final long WEIGHT_HALF_LIFE_MS = 7L * 24 * 3600_000L;
     private static final int MAX_PACKAGES_PER_SERVICE = 8;
@@ -55,16 +56,24 @@ public final class LiveSourceLedger {
         final long lastSeen;
         /** When weight last grew; cooldown is measured from here, not from lastSeen. */
         final long lastWeightAt;
+        /** Most recent half-life already charged to this candidate, or its last observation. */
+        final long decayFrom;
 
         Entry(int weight, long lastSeen, long lastWeightAt) {
+            this(weight, lastSeen, lastWeightAt, lastSeen);
+        }
+
+        Entry(int weight, long lastSeen, long lastWeightAt, long decayFrom) {
             this.weight = weight;
             this.lastSeen = lastSeen;
             this.lastWeightAt = lastWeightAt;
+            this.decayFrom = decayFrom;
         }
     }
 
     private static final Object LOCK = new Object();
     private static Backend backend;
+    private static volatile boolean learningEnabled;
     private static boolean loaded;
     private static boolean dirty;
     private static boolean touched;
@@ -77,6 +86,7 @@ public final class LiveSourceLedger {
     public static void install(Backend newBackend) {
         synchronized (LOCK) {
             backend = newBackend;
+            learningEnabled = true;
             loaded = false;
             dirty = false;
             touched = false;
@@ -86,9 +96,14 @@ public final class LiveSourceLedger {
         }
     }
 
+    /** A game-only session must not learn or infer the user's other applications. */
+    public static void setLearningEnabled(boolean enabled) {
+        learningEnabled = enabled;
+    }
+
     public static boolean installed() {
         synchronized (LOCK) {
-            return backend != null;
+            return learningEnabled && backend != null;
         }
     }
 
@@ -114,7 +129,7 @@ public final class LiveSourceLedger {
     public static void observe(long serviceId, String hostPackage, String dataSourcePackage, long now) {
         if (serviceId <= 0) return;
         synchronized (LOCK) {
-            if (backend == null) return;
+            if (!learningEnabled || backend == null) return;
             ensureLoadedLocked();
             String host = normalizePackage(hostPackage);
             String source = normalizePackage(dataSourcePackage);
@@ -131,9 +146,9 @@ public final class LiveSourceLedger {
             if (changed) {
                 dirty = true;
                 pendingChanges++;
-                if (pendingChanges >= FLUSH_PENDING_THRESHOLD || now - lastFlushMs >= FLUSH_INTERVAL_MS) {
-                    flushLocked(now);
-                }
+            }
+            if (dirty && (pendingChanges >= FLUSH_PENDING_THRESHOLD || now - lastFlushMs >= FLUSH_INTERVAL_MS)) {
+                flushLocked(now);
             } else if (touched && now - lastFlushMs >= TOUCH_FLUSH_INTERVAL_MS) {
                 // Keep persisted lastSeen fresh so a restart does not treat an active source as stale.
                 flushLocked(now);
@@ -197,21 +212,17 @@ public final class LiveSourceLedger {
         boolean changed = false;
         for (Map.Entry<String, Entry> item : service.entrySet()) {
             Entry old = item.getValue();
-            int next = decayed(old.weight, old.lastSeen, now);
+            long periods = (now - old.decayFrom) / WEIGHT_HALF_LIFE_MS;
+            if (periods <= 0 || old.weight <= 1) continue;
+            int next = periods >= 31 ? 1 : Math.max(1, old.weight >> periods);
             if (next != old.weight) {
-                item.setValue(new Entry(next, old.lastSeen, old.lastWeightAt));
+                // Polling a different package must not charge the same week repeatedly.
+                long decayFrom = old.decayFrom + periods * WEIGHT_HALF_LIFE_MS;
+                item.setValue(new Entry(next, old.lastSeen, old.lastWeightAt, decayFrom));
                 changed = true;
             }
         }
         return changed;
-    }
-
-    private static int decayed(int weight, long lastSeen, long now) {
-        long elapsed = now - lastSeen;
-        if (elapsed < WEIGHT_HALF_LIFE_MS || weight <= 1) return weight;
-        long halvings = elapsed / WEIGHT_HALF_LIFE_MS;
-        if (halvings >= 31) return 1;
-        return (int) Math.max(1L, weight >> halvings);
     }
 
     private static boolean addWeight(Map<String, Entry> service, String pkg, int weight, long now) {
@@ -293,16 +304,35 @@ public final class LiveSourceLedger {
     }
 
     private static String encode() {
+        // The file reader rejects anything over its byte limit. Keep the most recently
+        // observed services whole so a restart cannot turn a runner-up into a winner.
+        List<Long> ids = new ArrayList<>(entries.keySet());
+        ids.sort(Comparator.comparingLong(LiveSourceLedger::lastSeen).reversed()
+                .thenComparingLong(Long::longValue));
         StringBuilder out = new StringBuilder();
-        for (Map.Entry<Long, Map<String, Entry>> sid : entries.entrySet()) {
-            for (Map.Entry<String, Entry> item : sid.getValue().entrySet()) {
+        for (Long sid : ids) {
+            int start = out.length();
+            for (Map.Entry<String, Entry> item : entries.get(sid).entrySet()) {
+                Entry entry = item.getValue();
                 if (out.length() > 0) out.append('\n');
-                out.append(sid.getKey()).append('|').append(item.getKey()).append('|')
-                        .append(item.getValue().weight).append('|').append(item.getValue().lastSeen)
-                        .append('|').append(item.getValue().lastWeightAt);
+                out.append(sid).append('|').append(item.getKey()).append('|')
+                        .append(entry.weight).append('|').append(entry.lastSeen)
+                        .append('|').append(entry.lastWeightAt);
+                if (entry.decayFrom > entry.lastSeen) out.append('|').append(entry.decayFrom);
+            }
+            // Package names are validated as ASCII and all other fields are decimal.
+            if (out.length() > MAX_BLOB_BYTES) {
+                out.setLength(start);
+                entries.remove(sid);
             }
         }
         return out.toString();
+    }
+
+    private static long lastSeen(long sid) {
+        long latest = 0;
+        for (Entry entry : entries.get(sid).values()) latest = Math.max(latest, entry.lastSeen);
+        return latest;
     }
 
     private static void decode(String blob) {
@@ -310,22 +340,24 @@ public final class LiveSourceLedger {
             String trimmed = line.trim();
             if (trimmed.isEmpty()) continue;
             String[] parts = trimmed.split("\\|");
-            if (parts.length != 4 && parts.length != 5) continue;
+            if (parts.length < 4 || parts.length > 6) continue;
             try {
                 long sid = Long.parseLong(parts[0]);
                 String pkg = normalizePackage(parts[1]);
                 int weight = Integer.parseInt(parts[2]);
                 long lastSeen = Long.parseLong(parts[3]);
-                long lastWeightAt = parts.length == 5 ? Long.parseLong(parts[4]) : lastSeen;
-                if (sid <= 0 || pkg == null || weight <= 0) continue;
+                long lastWeightAt = parts.length >= 5 ? Long.parseLong(parts[4]) : lastSeen;
+                long decayFrom = parts.length == 6 ? Long.parseLong(parts[5]) : lastSeen;
+                if (sid <= 0 || pkg == null || weight <= 0 || lastSeen < 0) continue;
                 if (lastWeightAt < 0) lastWeightAt = lastSeen;
                 int capped = Math.min(MAX_PACKAGE_WEIGHT, weight);
                 long weightAt = Math.min(lastWeightAt, lastSeen);
                 entries.computeIfAbsent(sid, ignored -> new LinkedHashMap<>())
-                        .merge(pkg, new Entry(capped, lastSeen, weightAt),
+                        .merge(pkg, new Entry(capped, lastSeen, weightAt, Math.max(decayFrom, lastSeen)),
                                 (a, b) -> new Entry(Math.min(MAX_PACKAGE_WEIGHT, a.weight + b.weight),
                                         Math.max(a.lastSeen, b.lastSeen),
-                                        Math.max(a.lastWeightAt, b.lastWeightAt)));
+                                        Math.max(a.lastWeightAt, b.lastWeightAt),
+                                        Math.max(a.decayFrom, b.decayFrom)));
             } catch (NumberFormatException ignored) {
                 // Skip a malformed line; other services still load.
             }

@@ -20,6 +20,10 @@ public class HealthSyncContractsTest {
  }
  @Test public void nativeDeviceControllerAndItemContractsHaveUniqueShapes()throws Exception {
   String apk=System.getenv("WATCHLINK_OHEALTH_APK");Assume.assumeTrue(apk!=null);
+  var symbols=OHealthSymbolResolver.resolve(null,apk);
+  verifyOHealthContracts(apk, symbols, OHealthSymbolResolverTest.is613(symbols));
+ }
+ static void verifyOHealthContracts(String apk, Map<String,String> symbols, boolean health613)throws Exception {
   Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes=new HashMap<>();
   try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
    try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses())classes.put(c.getType(),c);}
@@ -48,10 +52,15 @@ public class HealthSyncContractsTest {
   // OPPO's shipped JNI is the scoring authority; no Huawei score or replacement formula.
   var scoreClass=classes.get("Lcom/heytap/health/sleepcheck/jni/SleepAnalysisAlgorithm;");assertNotNull(scoreClass);
   assertTrue(strings(scoreClass).contains("sleepAnalysis"));
-  var scoreMethods=new ArrayList<com.android.tools.smali.dexlib2.iface.Method>();
-  for(var m:scoreClass.getMethods())if((m.getAccessFlags()&0x108)==0x108&&m.getParameterTypes().equals(List.of("I","J","J","[S","[B","I","Lcom/heytap/health/sleepcheck/para/SnoreUserBean;","Lcom/heytap/health/sleepcheck/para/OsaResult;")))scoreMethods.add(m);
-  assertEquals(1,scoreMethods.size());assertEquals("Lcom/heytap/health/sleepcheck/result/SleepCheckAndSleepScoreResult;",scoreMethods.get(0).getReturnType());
-  assertTrue(hasField(classes.get(scoreMethods.get(0).getReturnType()),"sleepScore","I"));
+  String user="Lcom/heytap/health/sleepcheck/para/SnoreUserBean;", osa="Lcom/heytap/health/sleepcheck/para/OsaResult;";
+  String result=health613?"I":"Lcom/heytap/health/sleepcheck/result/SleepCheckAndSleepScoreResult;";
+  var scoreMethods=staticShape(scoreClass,result,health613 ? List.of("I","J","J","[S","I",user,osa)
+    : List.of("I","J","J","[S","[B","I",user,osa));
+  assertEquals(1,scoreMethods.size());
+  var score=scoreMethods.get(0);
+  assertEquals(0x108,score.getAccessFlags()&0x108);
+  assertEquals("com.heytap.health.sleepcheck.jni.SleepAnalysisAlgorithm#"+score.getName(),symbols.get("SleepScoreAlgorithm"));
+  if(!health613)assertTrue(hasField(classes.get(result),"sleepScore","I"));
   assertTrue(hasField(classes.get("Lcom/heytap/health/sleepcheck/para/SnoreUserBean;"),"age","I"));
   for(String field:List.of("osaLevel","continueSpo2","snore","stepSpo2"))assertTrue(hasField(classes.get("Lcom/heytap/health/sleepcheck/para/OsaResult;"),field,"I"));
   assertEquals(1,shape(classes.get("Lcom/heytap/databaseengine/api/SportHealthDataAPI;"),"Lio/reactivex/rxjava3/core/Observable;",List.of("Ljava/lang/String;")).stream().filter(m->m.getName().equals("getUserInfo")).count());
@@ -66,9 +75,24 @@ public class HealthSyncContractsTest {
     &&s.contains("content://com.heytap.health.sporthealthprovider/self/sport");}).toList();
   assertEquals("Shared desktop/seedling content observer",1,observers.size());
   var sportsReceiver=classes.get("Lcom/health/health_seedlingcard/adapter/SportsRecordAdapter$healthDataRefreshReceiver$1;");
-  assertNotNull(sportsReceiver);assertTrue(strings(sportsReceiver).containsAll(Set.of("com.heytap.health.action_data_refresh","refresh_type")));
+  if(health613) assertNull("6.13 uses the open/sportRecord provider without the legacy receiver",sportsReceiver);
+  else {
+   assertNotNull(sportsReceiver);
+   assertEquals("Landroid/content/BroadcastReceiver;", sportsReceiver.getSuperclass());
+   assertTrue(strings(sportsReceiver).containsAll(Set.of("com.heytap.health.action_data_refresh","refresh_type")));
+  }
   var seedReceiver=classes.get("Lcom/health/health_seedlingcard/receiver/HealthSeedCardReceiver;");
   assertNotNull(seedReceiver);assertTrue(strings(seedReceiver).contains("com.heytap.health.sleep.ACTION_SLEEP_STAT_REFRESH"));
+  var sport=symbols.get("SportFileRead").split("#");
+  var helper=classes.get("L"+sport[0].replace('.','/')+";");
+  assertEquals(sport[0],symbols.get("SportFileWrite").split("#")[0]);
+  String sportModel="Lcom/heytap/databaseengine/model/OneTimeSport;";
+  assertEquals(1,staticShape(helper,sportModel,List.of("Ljava/lang/String;")).stream()
+          .filter(m->m.getName().equals(sport[1])).count());
+  assertEquals(1,staticShape(helper,"Ljava/lang/String;",List.of("Ljava/lang/String;","[B")).stream()
+          .filter(m->m.getName().equals(symbols.get("SportFileWrite").split("#")[1])).count());
+  assertEquals(1,shape(classes.get(sportModel),"Ljava/lang/String;",List.of()).stream()
+          .filter(m->m.getName().equals("getData")&&(m.getAccessFlags()&1)!=0).count());
   String proto="Lcom/heytap/health/protocol/fitness/FitnessProtoV2$";
   Map<String,List<String>> vectors=Map.of("SportRecordGpsData",List.of("Timestamp","Latitude","Longitude","State","Speed"),
     "SportRecordDetailData",List.of("Timestamp","HeartRate","Frequency","Elevation","Pace"),
@@ -82,8 +106,8 @@ public class HealthSyncContractsTest {
   var controller=classes.get("Lcom/heytap/health/device/tab/controller/DeviceTabAdapterController;");assertNotNull(controller);
   String info="Lcom/heytap/health/devicemanager/processor/bean/UserDeviceInfo;";
   assertEquals(1,shape(controller,info,List.of()).size());assertEquals(1,shape(controller,"Z",List.of(info)).size());assertEquals(1,shape(controller,"V",List.of(info,"Ljava/lang/String;")).size());
-  long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(1,mutableStrings);assertEquals(1,sets);
-  var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
+  long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(health613?4:1,mutableStrings);assertEquals(1,sets);
+  int items=0;
   nativePanelContracts(classes,symbols);
   nativeEcgPresentationContracts(classes,symbols);
   // Phone-source shutdown uses only these unique native field/method shapes.
@@ -111,7 +135,8 @@ public class HealthSyncContractsTest {
   for(String type:List.of("HeartMeasureCard","HeartMeasureRecordCard"))assertNotNull(classes.get("Lcom/heytap/health/heartrate/measure/ui/"+type+";"));
   var base=classes.get("L"+symbols.get("HomeBaseCard").replace('.','/')+";");assertNotNull(base);
   var bind=shape(base,"V",List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;"));
-  assertEquals(1,bind.size());assertEquals(symbols.get("HomeBaseCardBind"),bind.get(0).getName());
+  assertEquals(health613?3:1,bind.size());
+  assertEquals(1,bind.stream().filter(m -> m.getName().equals(symbols.get("HomeBaseCardBind"))).count());
   var refresh=shape(base,"V",List.of()).stream().filter(m->(m.getAccessFlags()&(1|1024))==(1|1024)).toList();
   assertEquals(1,refresh.size());assertEquals(symbols.get("HomeBaseCardRefresh"),refresh.get(0).getName());
   int activityFields=0;for(var f:base.getFields())if((f.getAccessFlags()&8)==0&&f.getType().equals("Landroidx/fragment/app/FragmentActivity;"))activityFields++;
@@ -174,6 +199,8 @@ public class HealthSyncContractsTest {
   assertEquals("ECG list timestamp contract",1,times);
   var ecg=classes.get("Lcom/heytap/health/core/widget/charts/EcgLineChart;");assertNotNull(ecg);
   assertTrue(hasField(ecg,symbols.get("EcgPreviewBorder"),"Z"));
+  assertEquals(health613?1:0,shape(ecg,"V",List.of("Z")).stream()
+          .filter(m -> m.getName().equals("IsNeedOffsets") && (m.getAccessFlags()&1)!=0).count());
   for(String method:List.of("setStyle","setIsFullBackgroundEnabled","setEcgGain","getViewPortHandler","setGridLineColor","setAxisLineColor","setMiddleLineColor","setXAxisMinimum","setXAxisMaximum","setYAxisMinimum","setYAxisMaximum"))assertMethod(classes,ecg,method);
   var wrist=classes.get("Lcom/heytap/health/wrist_temperature/view/WristTemperatureChart;");
   var glu=classes.get("Lcom/heytap/health/core/widget/charts/GluCombineChart;");assertNotNull(glu);
@@ -370,6 +397,7 @@ public class HealthSyncContractsTest {
  }
  private static boolean hasField(com.android.tools.smali.dexlib2.iface.ClassDef c,String name,String type){for(var f:c.getFields())if(f.getName().equals(name)&&f.getType().equals(type))return true;return false;}
  private static void assertMethod(Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes,com.android.tools.smali.dexlib2.iface.ClassDef c,String name){String owner=c.getType();for(var v=c;v!=null;v=classes.get(v.getSuperclass()))for(var m:v.getMethods())if(m.getName().equals(name))return;fail(owner+" missing method "+name);}
+ private static List<com.android.tools.smali.dexlib2.iface.Method> staticShape(com.android.tools.smali.dexlib2.iface.ClassDef c,String result,List<String> args){var out=new ArrayList<com.android.tools.smali.dexlib2.iface.Method>();for(var m:c.getMethods())if((m.getAccessFlags()&8)!=0&&m.getReturnType().equals(result)&&m.getParameterTypes().equals(args))out.add(m);return out;}
  private static List<com.android.tools.smali.dexlib2.iface.Method> shape(com.android.tools.smali.dexlib2.iface.ClassDef c,String result,List<String> args){var out=new ArrayList<com.android.tools.smali.dexlib2.iface.Method>();for(var m:c.getMethods())if((m.getAccessFlags()&8)==0&&m.getReturnType().equals(result)&&m.getParameterTypes().equals(args))out.add(m);return out;}
  @Test public void huaweiReaderAndCodecAnchorsAreUnambiguous()throws Exception {
   String apk=System.getenv("WATCHLINK_HUAWEI_APK");Assume.assumeTrue(apk!=null);

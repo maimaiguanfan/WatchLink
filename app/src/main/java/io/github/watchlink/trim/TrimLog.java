@@ -12,11 +12,5 @@ final class TrimLog {
         if (operation != null && error != null) ProbeLog.failure("HEALTH_TRIM_" + operation, error);
     }
 
-    /** Submodule startup trace (rule names and page identifiers only). */
-    static void logAndRecord(String message) {
-        if (message == null || message.isEmpty()) return;
-        ProbeLog.info("HEALTH_TRIM_DETAIL " + (message.length() > 300 ? message.substring(0, 300) : message));
-    }
-
     private TrimLog() {}
 }

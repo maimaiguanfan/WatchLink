@@ -20,7 +20,6 @@ import io.github.watchlink.setup.WatchLinkPrefs;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -166,7 +165,7 @@ public final class HealthHostControl {
     private static final Set<String> LIVE_RESULTS = Set.of(
             "NONE", "OPENED", "UPDATED", "CLOSED", "WATCH_DISCONNECTED",
             "SUBMITTED", "PENDING_RETRY", "MASTER_DENIED", "APP_DENIED", "ORIGIN_DENIED",
-            "ACCESS_UNAVAILABLE", "QUIET",
+            "ACCESS_UNAVAILABLE", "QUIET", "SOURCE_DISABLED",
             "UNSUPPORTED_WATCH", "DISABLED", "BG_RESTRICTED", "FAILED");
     private static final Set<String> LIVE_SOURCES = Set.of("NONE", "UMS", "DAEMON", "TEST", "CLOCK_TIMER");
     private static final Set<String> LIVE_TEST_STATES = Set.of(
@@ -749,7 +748,7 @@ public final class HealthHostControl {
     }
 
     @RequiresApi(34)
-    public static BroadcastReceiver register(Context host, int ownerUid, Executor worker, CommandHandler handler) {
+    public static BroadcastReceiver register(Context host, int ownerUid, Executor worker, PendingBroadcasts broadcasts, CommandHandler handler) {
         if (ownerUid < 0 || !TargetProfile.HEALTH.packageName.equals(host.getPackageName())) return null;
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -763,84 +762,82 @@ public final class HealthHostControl {
                 long wall = intent.getLongExtra("at", 0), elapsed = intent.getLongExtra("elapsed", -1);
                 if (!validCommand(command) || !DailyAlarmWire.isRun(id)) return;
                 PendingResult pending = goAsync();
-                try {
-                    worker.execute(() -> {
-                        try {
-                            if (!DailyAlarmWire.inWindow(wall, elapsed, TIMEOUT)) return;
-                            Reply reply = handler.handle(command);
-                            if (reply == null || !reply.reachable()) return;
-                            Bundle details = new Bundle();
-                            details.putString("request", id);
-                            details.putBoolean("enabled", reply.enabled());
-                            details.putBoolean("calendarEnabled", reply.calendarEnabled());
-                            details.putBoolean("remotePrefs", reply.remotePrefs());
-                            details.putBoolean("serviceWitness", reply.serviceWitness());
-                            details.putBoolean("sdkObserver", reply.sdkObserver());
-                            details.putString("symbolSource", reply.symbolSource());
-                            details.putString("watchState", reply.watchState());
-                            details.putString("lastDispatchMode", reply.lastDispatchMode());
-                            details.putString("lastActionSource", reply.lastActionSource());
-                            details.putString("testState", reply.testState());
-                            details.putString("testDispatchMode", reply.testDispatchMode());
-                            details.putString("testActionSource", reply.testActionSource());
-                            details.putBoolean("wifiAutoSyncEnabled", reply.wifiAutoSyncEnabled());
-                            details.putString("wifiWatchSupport", reply.wifiWatchSupport());
-                            details.putBoolean("wifiAckReady", reply.wifiAckReady());
-                            details.putInt("wifiSyncedCount", reply.wifiSyncedCount());
-                            details.putString("wifiLastResult", reply.wifiLastResult());
-                            details.putString("wifiLastSource", reply.wifiLastSource());
-                            details.putLong("wifiLastAt", reply.wifiLastAt());
-                            details.putBoolean("liveWindowEnabled", reply.liveWindowEnabled());
-                            details.putString("liveWatchSupport", reply.liveWatchSupport());
-                            details.putInt("liveActiveCount", reply.liveActiveCount());
-                            details.putString("liveLastResult", reply.liveLastResult());
-                            details.putString("liveLastSource", reply.liveLastSource());
-                            details.putString("liveDispatchMode", reply.liveDispatchMode());
-                            details.putString("liveTestState", reply.liveTestState());
-                            details.putBoolean("rawCommandDebugEnabled", reply.rawCommandDebugEnabled());
-                            details.putBoolean("gameFlashbackEnabled", reply.gameFlashbackEnabled());
-                            details.putInt("gameFlashbackLeadSec", reply.gameFlashbackLeadSec());
-                            details.putBoolean("notifyMuteDndEnabled", reply.notifyMuteDndEnabled());
-                            details.putBoolean("sleepAutoDndEnabled", reply.sleepAutoDndEnabled());
-                            details.putString("sleepWatchSupport", reply.sleepWatchSupport());
-                            details.putBoolean("sleepHookReady", reply.sleepHookReady());
-                            details.putBoolean("dndPolicyAccess", reply.dndPolicyAccess());
-                            details.putString("sleepLastEvent", reply.sleepLastEvent());
-                            details.putLong("sleepLastAt", reply.sleepLastAt());
-                            details.putLong("sleepLastFallAsleepAt", reply.sleepLastFallAsleepAt());
-                            details.putLong("sleepLastWakeUpAt", reply.sleepLastWakeUpAt());
-                            details.putBoolean("wakeExitDndEnabled", reply.wakeExitDndEnabled());
-                            details.putBoolean("notifySilentPushEnabled", reply.notifySilentPushEnabled());
-                            details.putString("silentPushWatchSupport", reply.silentPushWatchSupport());
-                            details.putBoolean("notifySilentFocusEnabled", reply.notifySilentFocusEnabled());
-                            details.putBoolean("notifySilentGameEnabled", reply.notifySilentGameEnabled());
-                            details.putBoolean("sleepPauseMediaEnabled", reply.sleepPauseMediaEnabled());
-                            details.putBoolean("watchConnected", reply.watchConnected());
-                            details.putString("watchName", reply.watchName());
-                            details.putInt("watchBattery", reply.watchBattery());
-                            details.putBoolean("watchCharging", reply.watchCharging());
-                            details.putLong("watchBatteryAt", reply.watchBatteryAt());
-                            details.putBoolean("myDevicesCardEnabled", reply.myDevicesCardEnabled());
-                            details.putString("myDevicesTapTarget", reply.myDevicesTapTarget());
-                            details.putBoolean("sleepStopVideoEnabled", reply.sleepStopVideoEnabled());
-                            details.putString("sleepStopVideoCustomPkgs", reply.sleepStopVideoCustomPkgs());
-                            details.putBoolean("writeSettingsAccess", reply.writeSettingsAccess());
-                            details.putBoolean("notifyDisconnectStageEnabled", reply.notifyDisconnectStageEnabled());
-                            details.putBoolean("notifyBurstThrottleEnabled", reply.notifyBurstThrottleEnabled());
-                            details.putInt("notifyBurstThrottleSec", reply.notifyBurstThrottleSec());
-                            details.putBoolean("batteryPhoneFullWatchEnabled", reply.batteryPhoneFullWatchEnabled());
-                            details.putBoolean("batteryPhoneLowWatchEnabled", reply.batteryPhoneLowWatchEnabled());
-                            details.putInt("batteryPhoneLowThreshold", reply.batteryPhoneLowThreshold());
-                            details.putBoolean("batteryWatchFullPhoneEnabled", reply.batteryWatchFullPhoneEnabled());
-                            details.putBoolean("batteryWatchLowPhoneEnabled", reply.batteryWatchLowPhoneEnabled());
-                            details.putInt("batteryWatchLowThreshold", reply.batteryWatchLowThreshold());
-                            details.putInt("batteryWatchChargeThreshold", reply.batteryWatchChargeThreshold());
-                            pending.setResult(ACK, null, details);
-                        } catch (RuntimeException e) {
-                            ProbeLog.failure("HEALTH_HOST_CONTROL_FAILED", e);
-                        } finally { pending.finish(); }
-                    });
-                } catch (RejectedExecutionException unavailable) { pending.finish(); }
+                broadcasts.execute(worker, pending::finish, () -> {
+                    try {
+                        if (!DailyAlarmWire.inWindow(wall, elapsed, TIMEOUT)) return;
+                        Reply reply = handler.handle(command);
+                        if (reply == null || !reply.reachable()) return;
+                        Bundle details = new Bundle();
+                        details.putString("request", id);
+                        details.putBoolean("enabled", reply.enabled());
+                        details.putBoolean("calendarEnabled", reply.calendarEnabled());
+                        details.putBoolean("remotePrefs", reply.remotePrefs());
+                        details.putBoolean("serviceWitness", reply.serviceWitness());
+                        details.putBoolean("sdkObserver", reply.sdkObserver());
+                        details.putString("symbolSource", reply.symbolSource());
+                        details.putString("watchState", reply.watchState());
+                        details.putString("lastDispatchMode", reply.lastDispatchMode());
+                        details.putString("lastActionSource", reply.lastActionSource());
+                        details.putString("testState", reply.testState());
+                        details.putString("testDispatchMode", reply.testDispatchMode());
+                        details.putString("testActionSource", reply.testActionSource());
+                        details.putBoolean("wifiAutoSyncEnabled", reply.wifiAutoSyncEnabled());
+                        details.putString("wifiWatchSupport", reply.wifiWatchSupport());
+                        details.putBoolean("wifiAckReady", reply.wifiAckReady());
+                        details.putInt("wifiSyncedCount", reply.wifiSyncedCount());
+                        details.putString("wifiLastResult", reply.wifiLastResult());
+                        details.putString("wifiLastSource", reply.wifiLastSource());
+                        details.putLong("wifiLastAt", reply.wifiLastAt());
+                        details.putBoolean("liveWindowEnabled", reply.liveWindowEnabled());
+                        details.putString("liveWatchSupport", reply.liveWatchSupport());
+                        details.putInt("liveActiveCount", reply.liveActiveCount());
+                        details.putString("liveLastResult", reply.liveLastResult());
+                        details.putString("liveLastSource", reply.liveLastSource());
+                        details.putString("liveDispatchMode", reply.liveDispatchMode());
+                        details.putString("liveTestState", reply.liveTestState());
+                        details.putBoolean("rawCommandDebugEnabled", reply.rawCommandDebugEnabled());
+                        details.putBoolean("gameFlashbackEnabled", reply.gameFlashbackEnabled());
+                        details.putInt("gameFlashbackLeadSec", reply.gameFlashbackLeadSec());
+                        details.putBoolean("notifyMuteDndEnabled", reply.notifyMuteDndEnabled());
+                        details.putBoolean("sleepAutoDndEnabled", reply.sleepAutoDndEnabled());
+                        details.putString("sleepWatchSupport", reply.sleepWatchSupport());
+                        details.putBoolean("sleepHookReady", reply.sleepHookReady());
+                        details.putBoolean("dndPolicyAccess", reply.dndPolicyAccess());
+                        details.putString("sleepLastEvent", reply.sleepLastEvent());
+                        details.putLong("sleepLastAt", reply.sleepLastAt());
+                        details.putLong("sleepLastFallAsleepAt", reply.sleepLastFallAsleepAt());
+                        details.putLong("sleepLastWakeUpAt", reply.sleepLastWakeUpAt());
+                        details.putBoolean("wakeExitDndEnabled", reply.wakeExitDndEnabled());
+                        details.putBoolean("notifySilentPushEnabled", reply.notifySilentPushEnabled());
+                        details.putString("silentPushWatchSupport", reply.silentPushWatchSupport());
+                        details.putBoolean("notifySilentFocusEnabled", reply.notifySilentFocusEnabled());
+                        details.putBoolean("notifySilentGameEnabled", reply.notifySilentGameEnabled());
+                        details.putBoolean("sleepPauseMediaEnabled", reply.sleepPauseMediaEnabled());
+                        details.putBoolean("watchConnected", reply.watchConnected());
+                        details.putString("watchName", reply.watchName());
+                        details.putInt("watchBattery", reply.watchBattery());
+                        details.putBoolean("watchCharging", reply.watchCharging());
+                        details.putLong("watchBatteryAt", reply.watchBatteryAt());
+                        details.putBoolean("myDevicesCardEnabled", reply.myDevicesCardEnabled());
+                        details.putString("myDevicesTapTarget", reply.myDevicesTapTarget());
+                        details.putBoolean("sleepStopVideoEnabled", reply.sleepStopVideoEnabled());
+                        details.putString("sleepStopVideoCustomPkgs", reply.sleepStopVideoCustomPkgs());
+                        details.putBoolean("writeSettingsAccess", reply.writeSettingsAccess());
+                        details.putBoolean("notifyDisconnectStageEnabled", reply.notifyDisconnectStageEnabled());
+                        details.putBoolean("notifyBurstThrottleEnabled", reply.notifyBurstThrottleEnabled());
+                        details.putInt("notifyBurstThrottleSec", reply.notifyBurstThrottleSec());
+                        details.putBoolean("batteryPhoneFullWatchEnabled", reply.batteryPhoneFullWatchEnabled());
+                        details.putBoolean("batteryPhoneLowWatchEnabled", reply.batteryPhoneLowWatchEnabled());
+                        details.putInt("batteryPhoneLowThreshold", reply.batteryPhoneLowThreshold());
+                        details.putBoolean("batteryWatchFullPhoneEnabled", reply.batteryWatchFullPhoneEnabled());
+                        details.putBoolean("batteryWatchLowPhoneEnabled", reply.batteryWatchLowPhoneEnabled());
+                        details.putInt("batteryWatchLowThreshold", reply.batteryWatchLowThreshold());
+                        details.putInt("batteryWatchChargeThreshold", reply.batteryWatchChargeThreshold());
+                        pending.setResult(ACK, null, details);
+                    } catch (RuntimeException e) {
+                        ProbeLog.failure("HEALTH_HOST_CONTROL_FAILED", e);
+                    }
+                });
             }
         };
         host.registerReceiver(receiver, new IntentFilter(ACTION), ClockActionWire.PERMISSION, null, Context.RECEIVER_EXPORTED);

@@ -23,6 +23,7 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import io.github.watchlink.wifi.WifiNetworkRecord;
 import io.github.watchlink.wifi.WifiSyncWire;
 import java.lang.reflect.Method;
@@ -30,7 +31,6 @@ import java.util.BitSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @RequiresApi(34)
 final class WirelessSettingsBridge {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "WatchLink-wireless-wifi");
         thread.setDaemon(true);
@@ -118,27 +119,21 @@ final class WirelessSettingsBridge {
 
         Context app = ctx.getApplicationContext();
         BroadcastReceiver.PendingResult pending = receiver.goAsync();
-        try {
-            worker.execute(() -> {
-                try {
-                    if (closed.get()) return;
-                    if (!SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH, sentUid, sentPkg)) {
-                        return;
-                    }
-                    if (!DailyAlarmWire.inWindow(wall, elapsed, WifiSyncWire.QUERY_WINDOW_MS)) {
-                        return;
-                    }
-                    handleVerifiedQuery(app, requestId, trigger);
-                } catch (RuntimeException | LinkageError error) {
-                    ProbeLog.failure("WIFI_1B_QUERY_FAILED", error);
-                    sendReply(app, requestId, "UNAVAILABLE", null);
-                } finally {
-                    pending.finish();
+        broadcasts.execute(worker, pending::finish, () -> {
+            try {
+                if (closed.get()) return;
+                if (!SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH, sentUid, sentPkg)) {
+                    return;
                 }
-            });
-        } catch (RejectedExecutionException shuttingDown) {
-            pending.finish();
-        }
+                if (!DailyAlarmWire.inWindow(wall, elapsed, WifiSyncWire.QUERY_WINDOW_MS)) {
+                    return;
+                }
+                handleVerifiedQuery(app, requestId, trigger);
+            } catch (RuntimeException | LinkageError error) {
+                ProbeLog.failure("WIFI_1B_QUERY_FAILED", error);
+                sendReply(app, requestId, "UNAVAILABLE", null);
+            }
+        });
     }
 
     private void handleVerifiedQuery(Context app, String requestId, String trigger) {
@@ -415,6 +410,7 @@ final class WirelessSettingsBridge {
 
     void close() {
         if (!closed.compareAndSet(false, true)) return;
+        broadcasts.close();
         XposedInterface.HookHandle hook = wakeHook;
         wakeHook = null;
         if (hook != null) {

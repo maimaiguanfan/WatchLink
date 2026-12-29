@@ -505,71 +505,28 @@ public final class ModuleScope {
         });
     }
 
-    /** Sends one bounded official-icon request frame to the UMS process. */
+    public static void requestLiveCatalog(String token) {
+        if (!io.github.watchlink.validation.DailyAlarmWire.isRun(token))
+            throw new IllegalArgumentException("Invalid live catalog request");
+        writeLiveRequest(WatchLinkPrefs.KEY_LIVE_CATALOG_REQUEST, token, null);
+    }
+
     public static void writeLiveIconRequest(String requestJson, Consumer<Boolean> callback) {
         if (io.github.watchlink.live.LiveIconWire.decodeRequest(requestJson) == null)
             throw new IllegalArgumentException("Not a live-icon request");
+        writeLiveRequest(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson, callback);
+    }
+
+    // An on-demand read is not a settings change. Leave KEY_UPDATED_AT and the UI snapshot alone.
+    private static void writeLiveRequest(String key, String value, Consumer<Boolean> callback) {
         worker.execute(() -> {
             listen();
             boolean written = false;
             XposedService service = framework;
             if (service != null && supportsRemote(service)) {
                 try {
-                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
-                    written = prefs.edit()
-                            .putString(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson)
-                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
-                            .commit();
-                    if (written) {
-                        remotePrefsSupported = true;
-                        remoteSettings = remoteSettings.withValues(
-                                Map.of(WatchLinkPrefs.KEY_LIVE_ICON_REQUEST, requestJson));
-                        ProbeLog.info("REMOTE_PREFS_SAVED");
-                        publish();
-                    }
-                } catch (RuntimeException error) {
-                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
-                }
-            }
-            boolean ok = written;
-            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
-        });
-    }
-
-    /** Mirrors one receiver-delivered catalog snapshot into the shared RemotePreferences. */
-    public static void writeLiveCatalogSnapshot(String snapshotJson, Consumer<Boolean> callback) {
-        if (snapshotJson == null || snapshotJson.isEmpty()
-                || snapshotJson.length() > io.github.watchlink.live.CatalogSnapshot.MAX_BYTES * 2
-                || !snapshotJson.startsWith("{\"v\":"))
-            throw new IllegalArgumentException("Not a live catalog snapshot");
-        writeLiveChannelValue(WatchLinkPrefs.KEY_LIVE_CATALOG_SNAPSHOT, snapshotJson, callback);
-    }
-
-    /** Mirrors one receiver-delivered official-icon response into the shared RemotePreferences. */
-    public static void writeLiveIconResponse(String responseJson, Consumer<Boolean> callback) {
-        if (io.github.watchlink.live.LiveIconWire.decodeResponse(responseJson) == null)
-            throw new IllegalArgumentException("Not a live icon response");
-        writeLiveChannelValue(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, responseJson, callback);
-    }
-
-    private static void writeLiveChannelValue(String key, String value, Consumer<Boolean> callback) {
-        worker.execute(() -> {
-            listen();
-            boolean written = false;
-            XposedService service = framework;
-            if (service != null && supportsRemote(service)) {
-                try {
-                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
-                    written = prefs.edit()
-                            .putString(key, value)
-                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
-                            .commit();
-                    if (written) {
-                        remotePrefsSupported = true;
-                        remoteSettings = remoteSettings.withValues(Map.of(key, value));
-                        ProbeLog.info("REMOTE_PREFS_SAVED");
-                        publish();
-                    }
+                    written = service.getRemotePreferences(WatchLinkPrefs.GROUP)
+                            .edit().putString(key, value).commit();
                 } catch (RuntimeException error) {
                     ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
                 }

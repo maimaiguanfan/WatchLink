@@ -19,10 +19,10 @@ import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.validation.ClockActionWire;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -109,7 +109,7 @@ public final class WifiSyncWire {
     /** Registers Health :PhoneService receiver for 1A single-network sync requests from WatchLink UI. */
     @RequiresApi(34)
     public static BroadcastReceiver registerHealthSyncOne(Context host, int ownerUid,
-                                                          Executor worker, SyncHandler handler) {
+                                                          Executor worker, PendingBroadcasts broadcasts, SyncHandler handler) {
         if (ownerUid < 0 || !TargetProfile.HEALTH.packageName.equals(host.getPackageName())) return null;
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -133,33 +133,27 @@ public final class WifiSyncWire {
                 if (!DailyAlarmWire.isRun(id) || ssid == null || ssid.isEmpty()) return;
 
                 PendingResult pending = goAsync();
-                try {
-                    worker.execute(() -> {
-                        try {
-                            if (!DailyAlarmWire.inWindow(wall, elapsed, QUERY_WINDOW_MS)) return;
-                            WifiNetworkRecord record = new WifiNetworkRecord(
-                                    ssid, password, encodeType, capabilities, hidden, wall);
-                            SyncResult result = handler.handle(record, force);
-                            if (result == null) result = new SyncResult(true, "FAILED", -1);
-                            Bundle extras = new Bundle();
-                            extras.putString("request", id);
-                            extras.putString("status", result.status());
-                            extras.putInt("ackCode", result.ackCode());
-                            pending.setResult(ACK_CODE, null, extras);
-                        } catch (RuntimeException error) {
-                            ProbeLog.failure("WIFI_SYNC_ONE_FAILED", error);
-                            Bundle extras = new Bundle();
-                            extras.putString("request", id);
-                            extras.putString("status", "FAILED");
-                            extras.putInt("ackCode", -1);
-                            pending.setResult(ACK_CODE, null, extras);
-                        } finally {
-                            pending.finish();
-                        }
-                    });
-                } catch (RejectedExecutionException unavailable) {
-                    pending.finish();
-                }
+                broadcasts.execute(worker, pending::finish, () -> {
+                    try {
+                        if (!DailyAlarmWire.inWindow(wall, elapsed, QUERY_WINDOW_MS)) return;
+                        WifiNetworkRecord record = new WifiNetworkRecord(
+                                ssid, password, encodeType, capabilities, hidden, wall);
+                        SyncResult result = handler.handle(record, force);
+                        if (result == null) result = new SyncResult(true, "FAILED", -1);
+                        Bundle extras = new Bundle();
+                        extras.putString("request", id);
+                        extras.putString("status", result.status());
+                        extras.putInt("ackCode", result.ackCode());
+                        pending.setResult(ACK_CODE, null, extras);
+                    } catch (RuntimeException error) {
+                        ProbeLog.failure("WIFI_SYNC_ONE_FAILED", error);
+                        Bundle extras = new Bundle();
+                        extras.putString("request", id);
+                        extras.putString("status", "FAILED");
+                        extras.putInt("ackCode", -1);
+                        pending.setResult(ACK_CODE, null, extras);
+                    }
+                });
             }
         };
         host.registerReceiver(receiver, new IntentFilter(ACTION_SYNC_ONE),

@@ -16,6 +16,7 @@ import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.validation.ClockActionWire.Command;
 import io.github.watchlink.validation.ClockHostControl;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import io.github.watchlink.validation.HuaweiReminderService;
 import io.github.watchlink.validation.PhoneRingWire;
 import io.github.watchlink.timer.TimerRing;
@@ -30,6 +31,7 @@ import java.util.concurrent.RejectedExecutionException;
  */
 @RequiresApi(34)
 final class ClockDailyAlarms extends BroadcastReceiver {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     static final int MIN_NOTICE = 0x50000000;
     static final int MAX_NOTICE = MIN_NOTICE + 0x0fffffff;
     private static final int HISTORY = 32;
@@ -94,7 +96,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
         filter.addAction(DailyAlarmWire.HEALTH_READY);
         app.registerReceiver(this, filter, Context.RECEIVER_EXPORTED);
         try {
-            controlReceiver = ClockHostControl.register(app, ownerUid, worker, this::control);
+            controlReceiver = ClockHostControl.register(app, ownerUid, worker, broadcasts, this::control);
         } catch (RuntimeException failure) {
             app.unregisterReceiver(this);
             throw failure;
@@ -106,6 +108,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
     }
 
     void close() {
+        broadcasts.close();
         closed = true;
         settings.onDisabled(null);
         try { app.unregisterReceiver(this); } catch (RuntimeException ignored) {}

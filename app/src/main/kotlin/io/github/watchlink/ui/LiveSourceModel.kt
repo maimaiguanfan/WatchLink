@@ -1,6 +1,7 @@
 package io.github.watchlink.ui
 
 import io.github.watchlink.live.CatalogSnapshot
+import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
 import io.github.watchlink.live.UpkArchive
 import java.text.Collator
@@ -52,14 +53,14 @@ internal data class LiveSourceList(
 )
 
 /** One in-flight official icon request; the controller serialises them so responses cannot race. */
-internal data class LiveIconRequest(val sid: String, val req: String, val startedAt: Long)
+internal data class LiveIconRequest(val sid: String, val req: String)
 
 /** UI-side view of the shared snapshot and per-source gate preferences. */
 internal data class LiveSourcesState(
     val snapshotJson: String? = null,
     val gates: Map<String, SourceGate> = emptyMap(),
     val defaultGate: SourceGate = SourceGate.UNSET,
-    val pending: Map<String, Boolean> = emptyMap(),
+    val pending: Map<String, SourceGate> = emptyMap(),
     val savingScope: Boolean = false,
     val loaded: Boolean = false,
     /** sid -> base64 official icon payload received from UMS, validated by LiveIconWire. */
@@ -67,9 +68,23 @@ internal data class LiveSourcesState(
     val iconTask: LiveIconRequest? = null,
     val iconQueue: List<String> = emptyList(),
     val iconFailed: Set<String> = emptySet(),
-    /** Last response frame already applied, so polling does not replay it. */
-    val handledIconResponse: String? = null,
 ) {
+    fun acceptIconResponse(raw: String): LiveSourcesState {
+        val task = iconTask ?: return this
+        val reply = LiveIconWire.decodeResponse(raw) ?: return this
+        if (task.req != reply.req() || task.sid != reply.sid()) return this
+        return if (reply.ok()) {
+            copy(officialIcons = officialIcons + (task.sid to reply.data()), iconTask = null)
+        } else {
+            copy(iconTask = null, iconFailed = iconFailed + task.sid)
+        }
+    }
+
+    fun withoutFrames() = copy(
+        snapshotJson = null, loaded = false, iconTask = null, iconQueue = emptyList(),
+        officialIcons = emptyMap(), iconFailed = emptySet(),
+    )
+
     val scope: LiveSourceScope
         get() = if (defaultGate == SourceGate.OFF) LiveSourceScope.SELECTED else LiveSourceScope.ALL
 
@@ -77,7 +92,9 @@ internal data class LiveSourcesState(
     fun effectiveGates(): Map<String, SourceGate> {
         if (pending.isEmpty()) return gates
         val merged = LinkedHashMap(gates)
-        for ((gateKey, on) in pending) merged[gateKey] = if (on) SourceGate.ON else SourceGate.OFF
+        for ((gateKey, gate) in pending) {
+            if (gate == SourceGate.UNSET) merged.remove(gateKey) else merged[gateKey] = gate
+        }
         return merged
     }
 }
@@ -241,7 +258,7 @@ internal object LiveSourceModel {
             val info = resolver.resolve(entry.pkg)
             val internal = isInternalPackage(entry.pkg) || info == null
             val names = entry.cardNames.toList()
-            if (internal && !showAll) {
+            if (internal && !showAll && gate == SourceGate.UNSET) {
                 hiddenFiltered++
                 continue
             }

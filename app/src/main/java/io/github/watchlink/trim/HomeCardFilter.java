@@ -17,7 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 /**
  * Pure native 0ms Home ("今日") & Bottom Navigation Bar trimming with
@@ -60,7 +60,7 @@ final class HomeCardFilter {
         this.hostVersion = hostVersion;
     }
 
-    void install(XposedInterface framework, ClassLoader loader) {
+    void install(Hooks framework, ClassLoader loader) {
         ringButtonsId = config.app().getResources().getIdentifier(
                 "model_right_btn_area", "id", HealthTrimModule.HOST);
         customCardRootId = config.app().getResources().getIdentifier(
@@ -81,7 +81,7 @@ final class HomeCardFilter {
         installBottomTabsAndSearch(framework, loader);
     }
 
-    private void hookAdapterConstructorsAndRefresh(XposedInterface framework, Class<?> adapter) {
+    private void hookAdapterConstructorsAndRefresh(Hooks framework, Class<?> adapter) {
         boolean ctorHooked = false;
         try {
             hookList(framework, adapter.getDeclaredConstructor(Context.class, List.class), 1);
@@ -120,13 +120,13 @@ final class HomeCardFilter {
         }
     }
 
-    private void hookAdapterBindForRingButtons(XposedInterface framework, Class<?> adapter, ClassLoader loader) {
+    private void hookAdapterBindForRingButtons(Hooks framework, Class<?> adapter, ClassLoader loader) {
         try {
             Class<?> vh = Class.forName("androidx.recyclerview.widget.RecyclerView$ViewHolder", false, loader);
             Method bind = adapter.getMethod("onBindViewHolder", vh, int.class);
             Field itemViewField = vh.getField("itemView");
-            framework.hook(bind).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(bind,
+                    chain -> {
                         Object res = chain.proceed();
                         if (config.isEnabled()) {
                             Object holder = chain.getArg(0);
@@ -147,24 +147,24 @@ final class HomeCardFilter {
         }
     }
 
-    private void installHomeFragmentRingGuard(XposedInterface framework, ClassLoader loader) {
+    private void installHomeFragmentRingGuard(Hooks framework, ClassLoader loader) {
         try {
             Class<?> homeFrag = Class.forName(HOME + "HomeFragment", false, loader);
             Executable onCreateView = homeFrag.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (res instanceof View) {
                             View root = (View) res;
                             applyRingButtons(root);
-                            root.post(() -> applyRingButtons(root));
+                            config.observeLayout(TrimConfig.Area.HOME, root, this::applyRingButtons);
                         }
                         return res;
                     });
             Executable onResume = homeFrag.getMethod("onResume");
-            framework.hook(onResume).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onResume,
+                    chain -> {
                         Object res = chain.proceed();
                         if (homeFrag.isInstance(chain.getThisObject())) {
                             try {
@@ -199,25 +199,10 @@ final class HomeCardFilter {
                 child.setTag(TAG_RING_CHILD, null);
             }
         }
-        if (hide && group.getTag(0x7F0A9908) == null) {
-            group.setTag(0x7F0A9908, Boolean.TRUE);
-            group.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
-                @Override
-                public void onChildViewAdded(View parent, View child) {
-                    if (config.isEnabled() && detailSettings.hides(DetailSettings.Rule.HOME_RING_BUTTONS)) {
-                        if (child.getVisibility() != View.GONE) {
-                            child.setTag(TAG_RING_CHILD, child.getVisibility());
-                            child.setVisibility(View.GONE);
-                        }
-                    }
-                }
-                @Override
-                public void onChildViewRemoved(View parent, View child) {}
-            });
-        }
+        if (hide) config.observeLayout(TrimConfig.Area.HOME, group, this::applyRingButtons);
     }
 
-    private void installEditCards(XposedInterface framework, ClassLoader loader) {
+    private void installEditCards(Hooks framework, ClassLoader loader) {
         try {
             Class<?> holder = Class.forName(
                     HOME + "functionsetcard.FunctionSetCardViewHolder", false, loader);
@@ -227,8 +212,8 @@ final class HomeCardFilter {
                 for (String mName : new String[]{"h", "l"}) {
                     try {
                         Executable m = holder.getDeclaredMethod(mName);
-                        framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                                .intercept(chain -> {
+                        framework.hook(m,
+                                chain -> {
                                     Object res = chain.proceed();
                                     if (config.layout("hide.health.edit_cards")) {
                                         Object v = editField.get(chain.getThisObject());
@@ -246,8 +231,8 @@ final class HomeCardFilter {
             Field itemViewField = holder.getField("itemView");
             for (Method m : holder.getDeclaredMethods()) {
                 if (m.getParameterCount() == 0 && m.getReturnType() == void.class) {
-                    framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(chain -> {
+                    framework.hook(m,
+                            chain -> {
                                 Object res = chain.proceed();
                                 if (config.layout("hide.health.edit_cards")) {
                                     Object iv = itemViewField.get(chain.getThisObject());
@@ -275,15 +260,15 @@ final class HomeCardFilter {
         }
     }
 
-    private void installBottomTabsAndSearch(XposedInterface framework, ClassLoader loader) {
+    private void installBottomTabsAndSearch(Hooks framework, ClassLoader loader) {
         try {
             Class<?> nav = Class.forName(
                     "com.huawei.uikit.phone.hwbottomnavigationview.widget.HwBottomNavigationView",
                     false, loader);
             Executable onLayout = nav.getDeclaredMethod(
                     "onLayout", boolean.class, int.class, int.class, int.class, int.class);
-            framework.hook(onLayout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onLayout,
+                    chain -> {
                         ViewGroup view = (ViewGroup) chain.getThisObject();
                         applyBottomTabs(view);
                         Object result = chain.proceed();
@@ -299,8 +284,8 @@ final class HomeCardFilter {
             Class<?> titleBar = Class.forName(
                     "com.huawei.ui.commonui.titlebar.CustomTitleBar", false, loader);
             Executable setRight = titleBar.getDeclaredMethod("setRightSoftkeyVisibility", int.class);
-            framework.hook(setRight).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(setRight,
+                    chain -> {
                         if (config.layout("hide.health.search")) {
                             Object[] args = chain.getArgs().toArray();
                             args[0] = View.GONE;
@@ -314,36 +299,26 @@ final class HomeCardFilter {
         }
     }
 
-    private void hookBottomBadgeMethod(XposedInterface framework, Class<?> nav) {
-        if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
-            try {
-                Method badgeUpdate = nav.getMethod("c", int.class, boolean.class);
-                hookBadgeToggle(framework, badgeUpdate);
-                return;
-            } catch (NoSuchMethodException ignored) {
-            }
-        }
-        for (Method m : nav.getMethods()) {
-            if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
-                Class<?>[] p = m.getParameterTypes();
-                if (p[0] == int.class && p[1] == boolean.class
-                        && m.getDeclaringClass().getName().startsWith("com.huawei.uikit.")) {
-                    hookBadgeToggle(framework, m);
-                }
-            }
-        }
-    }
-
-    private void hookBadgeToggle(XposedInterface framework, Method m) {
-        framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                .intercept(chain -> {
-                    if (config.layout("hide.bottom.badges")) {
-                        Object[] args = chain.getArgs().toArray();
-                        args[1] = false;
-                        return chain.proceed(args);
-                    }
+    private void hookBottomBadgeMethod(Hooks framework, Class<?> nav) {
+        // The same owner also has setSelectItemEnabled(int, boolean). A signature-only
+        // fallback would disable the host's navigation buttons when hiding badges.
+        HealthTrimModule.Symbols symbols = HealthTrimModule.symbols(hostVersion);
+        if (symbols == null) return;
+        try {
+            Method badge = nav.getMethod(symbols.badge(), int.class, boolean.class);
+            if (badge.getReturnType() != void.class
+                    || !HealthTrimModule.NAVIGATION.equals(badge.getDeclaringClass().getName())) return;
+            framework.hook(badge, chain -> {
+                if (!nav.isInstance(chain.getThisObject()) || !config.layout("hide.bottom.badges")) {
                     return chain.proceed();
-                });
+                }
+                Object[] args = chain.getArgs().toArray();
+                args[1] = false;
+                return chain.proceed(args);
+            });
+        } catch (NoSuchMethodException error) {
+            TrimLog.failure("TRIM_HOOK_FAILED_BOTTOM_BADGE", error);
+        }
     }
 
     private void applyBottomTabs(ViewGroup nav) {
@@ -422,7 +397,7 @@ final class HomeCardFilter {
         return null;
     }
 
-    private void installPromotion(XposedInterface framework, ClassLoader loader) {
+    private void installPromotion(Hooks framework, ClassLoader loader) {
         try {
             Class<?> manager = resolveDailyMomentManager(loader);
             if (manager == null) return;
@@ -443,8 +418,8 @@ final class HomeCardFilter {
                 }
             }
             if (notify != null) {
-                framework.hook(notify).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(notify,
+                        chain -> {
                             if (config.layout("hide.health.promotion")) {
                                 int message = (Integer) chain.getArg(0);
                                 if (message == 201 || message == 202) return null;
@@ -453,8 +428,7 @@ final class HomeCardFilter {
                         });
             }
             if (visible != null) {
-                framework.hook(visible).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> config.layout("hide.health.promotion") ? false : chain.proceed());
+                framework.hook(visible, chain -> config.layout("hide.health.promotion") ? false : chain.proceed());
             }
         } catch (ReflectiveOperationException e) {
             TrimLog.failure("TRIM_HOOK_FAILED_HOME_DAILY_MOMENT", e);
@@ -500,9 +474,9 @@ final class HomeCardFilter {
         return null;
     }
 
-    private void hookList(XposedInterface framework, Executable method, int index) {
-        framework.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                .intercept(chain -> {
+    private void hookList(Hooks framework, Executable method, int index) {
+        framework.hook(method,
+                chain -> {
                     Object input = chain.getArg(index);
                     if (!(input instanceof List)) return chain.proceed();
                     List<?> cards = (List<?>) input;

@@ -23,6 +23,7 @@ import io.github.watchlink.notify.WechatNotificationLedger;
 import io.github.watchlink.notify.WechatTakeoverPolicy;
 import io.github.watchlink.notify.NotificationHandoff;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import java.lang.reflect.Method;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -37,6 +38,7 @@ import java.util.concurrent.TimeUnit;
  */
 @RequiresApi(34)
 final class HealthWechatTakeover {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     static final String WECHAT = "com.tencent.mm";
     // Health 17.0.10.330 classes24.dex crm.e(String,String,String,boolean), 0x1a3036:
     // ordinary com.tencent.mm -> type 3. Quiet messages must use generic type 127:
@@ -154,16 +156,13 @@ final class HealthWechatTakeover {
                             || !HEALTH.equals(getSentFromPackage())) return;
                     Intent copy = new Intent(intent);
                     PendingResult pending = goAsync();
-                    try {
-                        worker.execute(() -> {
-                            try {
-                                if ("post".equals(copy.getStringExtra("op"))) receiveCapture(copy);
-                                else receive(copy);
-                            }
-                            catch (Exception err) { ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err); }
-                            finally { pending.finish(); }
-                        });
-                    } catch (RuntimeException err) { pending.finish(); }
+                    broadcasts.execute(worker, pending::finish, () -> {
+                        try {
+                            if ("post".equals(copy.getStringExtra("op"))) receiveCapture(copy);
+                            else receive(copy);
+                        }
+                        catch (Exception err) { ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err); }
+                    });
                 }
             };
             app.registerReceiver(receiver, new IntentFilter(EVENT), Context.RECEIVER_NOT_EXPORTED);
@@ -523,6 +522,7 @@ final class HealthWechatTakeover {
     }
 
     void close() {
+        broadcasts.close();
         boolean restore = installed;
         installed = false;
         settings.onWechatSilentTakeoverChanged(null);

@@ -60,6 +60,13 @@ final class OHealthUiBridge implements AutoCloseable {
     private boolean feature(String key){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,key,false);}
     synchronized void installEarly() {
         if (closed || nativePanel != null) return;
+        devicePage = new OHealthDeviceBridge(module,loader,app,settings,this);
+        try { devicePage.observePage(); }
+        catch (Exception | LinkageError e) {
+            devicePage.close();
+            devicePage = null;
+            ProbeLog.info("HEALTH_SYNC_DEVICE_PAGE_UNAVAILABLE phase=PAGE error="+e.getClass().getSimpleName());
+        }
         phoneCards = new OHealthPhoneCards(module,loader,app,settings);
         try { phoneCards.installEarly(); }
         catch (Exception e) { phoneCards.close(); ProbeLog.info("HEALTH_SYNC_PHONE_CARDS_EARLY_UNAVAILABLE error="+e.getClass().getSimpleName()); }
@@ -85,6 +92,19 @@ final class OHealthUiBridge implements AutoCloseable {
             var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
             if(info.splitSourceDirs!=null) sources.addAll(List.of(info.splitSourceDirs));
             var symbols=OHealthSymbolResolver.resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(String[]::new));
+            try {
+                accountGetter = resolveAccountGetter(symbols.get("UiAccount"));
+            } catch (ReflectiveOperationException | LinkageError e) {
+                if (devicePage != null) devicePage.close();
+                ProbeLog.info("HEALTH_SYNC_UI_UNAVAILABLE phase=ACCOUNT error="+e.getClass().getSimpleName());
+            }
+            if (devicePage != null && accountGetter != null) {
+                try { devicePage.install(symbols); }
+                catch (Exception | LinkageError e) {
+                    devicePage.close();
+                    ProbeLog.info("HEALTH_SYNC_DEVICE_PAGE_UNAVAILABLE phase=INSTALL error="+e.getClass().getSimpleName());
+                }
+            }
             try { phoneCards.install(symbols); }
             catch(Throwable e) { phoneCards.close(); ProbeLog.info("HEALTH_SYNC_PHONE_CARDS_UNAVAILABLE error="+e.getClass().getSimpleName()); }
             phoneSources=new OHealthPhoneBridge(module,loader,app,settings);
@@ -109,8 +129,8 @@ final class OHealthUiBridge implements AutoCloseable {
                     Object[] args=chain.getArgs().toArray();args[1]=2;args[2]="Phone";return chain.proceed(args);
                 }));
             }
-            String[] accountSymbol=symbols.get("UiAccount").split("#");
-            accountGetter=Class.forName(accountSymbol[0],false,loader).getDeclaredMethod(accountSymbol[1]);
+            // Account-independent phone and panel hooks remain usable if a future host changes the route.
+            if (accountGetter == null) return;
             napCards=new OHealthNapBridge(module,loader,app,settings,this);
             try {napCards.install(sources.toArray(String[]::new),accountGetter);}
             catch(Exception | LinkageError e){napCards.unavailable(e);}
@@ -181,8 +201,6 @@ final class OHealthUiBridge implements AutoCloseable {
             try{metricCards.install(symbols);}catch(Exception e){metricCards.close();ProbeLog.info("HEALTH_SYNC_METRIC_CARDS_UNAVAILABLE error="+e.getClass().getSimpleName());}
             homeRefresh=new OHealthHomeRefreshBridge(module,loader,app,metricCards,()->{if(featureAccess!=null)featureAccess.invalidate();});
             try{homeRefresh.install(symbols);}catch(Exception e){homeRefresh.close();ProbeLog.info("HEALTH_SYNC_HOME_REFRESH_UNAVAILABLE error="+e.getClass().getSimpleName());}
-            devicePage=new OHealthDeviceBridge(module,loader,app,settings,this);
-            try{devicePage.install(symbols);}catch(Exception e){devicePage.close();ProbeLog.info("HEALTH_SYNC_DEVICE_PAGE_UNAVAILABLE error="+e.getClass().getSimpleName());}
             featureAccess=new OHealthFeatureAccess(module,loader,app,settings,this);
             try{featureAccess.install(symbols);}catch(Exception e){featureAccess.close();ProbeLog.info("HEALTH_SYNC_CAPABILITY_UNAVAILABLE error="+e.getClass().getSimpleName());}
             try{installActivityNotes();}catch(Exception e){ProbeLog.info("HEALTH_SYNC_ACTIVITY_NOTE_UNAVAILABLE error="+e.getClass().getSimpleName());}
@@ -263,6 +281,20 @@ final class OHealthUiBridge implements AutoCloseable {
         }
         return !found;
     }
+    private java.lang.reflect.Method resolveAccountGetter(String symbol) throws ReflectiveOperationException {
+        String[] parts = symbol == null ? new String[0] : symbol.split("#");
+        if (parts.length != 2) throw new NoSuchMethodException("UI_ACCOUNT_ROUTE");
+        Class<?> owner = Class.forName(parts[0], false, loader);
+        var getter = owner.getDeclaredMethod(parts[1]);
+        var id = getter.getReturnType().getMethod("getSsoid");
+        if (!java.lang.reflect.Modifier.isStatic(getter.getModifiers())
+                || !java.lang.reflect.Modifier.isPublic(getter.getModifiers())
+                || java.lang.reflect.Modifier.isStatic(id.getModifiers()) || id.getReturnType() != String.class
+                || getter.getReturnType().getClassLoader() != owner.getClassLoader())
+            throw new NoSuchMethodException("UI_ACCOUNT_CONTRACT");
+        return getter;
+    }
+
     String account() throws Exception {
         String uid=(String)HostDatabase.call(accountGetter.invoke(null),"getSsoid");
         if(uid==null||uid.isBlank()||uid.equals("0")||uid.startsWith("com.")) throw new IllegalStateException("OPPO_LOGIN_REQUIRED");

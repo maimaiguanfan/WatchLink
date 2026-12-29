@@ -29,8 +29,8 @@ final class HealthCooperativeReadiness {
         }
     }
 
-    record LiveDeviceSnapshot(boolean connected, Boolean bit84, Boolean bit219) {
-        static final LiveDeviceSnapshot DISCONNECTED = new LiveDeviceSnapshot(false, null, null);
+    record LiveDeviceSnapshot(boolean connected, Boolean bit84, Boolean bit219, String deviceToken) {
+        static final LiveDeviceSnapshot DISCONNECTED = new LiveDeviceSnapshot(false, null, null, null);
 
         @Override public String toString() {
             return "LiveDeviceSnapshot(connected=" + connected + ", bit84=" + bit84 + ", bit219=" + bit219 + ")";
@@ -278,26 +278,22 @@ final class HealthCooperativeReadiness {
         }
     }
 
-    /** Returns the connected primary wearable snapshot for SmartEdge live-window support (ExpandCapability bit 84 / 219). */
+    /** SmartEdge addresses the first connected main device by identifier. Other connected
+     * peripherals are not SmartEdge routes. Alarm actions still require onlyRouteMatches. */
     LiveDeviceSnapshot readLiveSnapshot() {
         try {
-            List<?> devices = connectedDevices(mainDevices);
-            if (devices == null || devices.isEmpty()) return LiveDeviceSnapshot.DISCONNECTED;
-            LiveDeviceSnapshot fallback = null;
-            for (Object device : devices) {
-                if (device == null) continue;
-                Object raw = expand.invoke(device);
-                String hex = raw instanceof String s ? s : null;
-                Boolean bit84 = capabilityBit(hex, 84);
-                Boolean bit219 = capabilityBit(hex, 219);
-                LiveDeviceSnapshot snap = new LiveDeviceSnapshot(true, bit84, bit219);
-                if (Boolean.TRUE.equals(bit84)) return snap;
-                if (fallback == null) fallback = snap;
-            }
-            return fallback != null ? fallback : LiveDeviceSnapshot.DISCONNECTED;
+            return liveSnapshot(connectedDevices(mainDevices), identify, expand);
         } catch (Exception unavailable) {
             return LiveDeviceSnapshot.DISCONNECTED;
         }
+    }
+
+    static LiveDeviceSnapshot liveSnapshot(List<?> primary, Method identify, Method expand) throws Exception {
+        if (primary == null || primary.isEmpty() || primary.get(0) == null) return LiveDeviceSnapshot.DISCONNECTED;
+        Object target = primary.get(0);
+        if (!(identify.invoke(target) instanceof String key) || key.isBlank()) return LiveDeviceSnapshot.DISCONNECTED;
+        String hex = expand.invoke(target) instanceof String value ? value : null;
+        return new LiveDeviceSnapshot(true, capabilityBit(hex, 84), capabilityBit(hex, 219), DeviceToken.of(key));
     }
 
     /** Returns watch silent-notification capability support (ExpandCapability bit 94) for connected primary wearable. */

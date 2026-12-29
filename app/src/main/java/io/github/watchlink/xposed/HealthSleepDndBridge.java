@@ -344,19 +344,22 @@ final class HealthSleepDndBridge {
 
     private void handleSleepActionLocked(int action) {
         if (!installed) return;
-        long nowWall = System.currentTimeMillis();
         if (action == SleepDndCoordinator.ACTION_WAKE_UP) cancelScreenOff();
+        long generation = ++dndGeneration;
+        boolean previousRequestPending = "DND_REQUESTED".equals(lastEvent);
+        if (previousRequestPending) lastEvent = "DND_UNCONFIRMED";
+        // Still cancel a previous timeout on wake, even if the switches changed in the meantime.
+        if (!settings.hasSleepActions()) return;
+        long nowWall = System.currentTimeMillis();
         String actionName = action == SleepDndCoordinator.ACTION_FALL_ASLEEP ? "FALL_ASLEEP" : "WAKE_UP";
         recordSleepTimestamp(action, nowWall);
         ProbeLog.info("HEALTH_SLEEP_ACTION source=HEALTH sleep_action=" + actionName);
 
         boolean sleepEnableDnd = settings.isSleepAutoDndEnabled();
         boolean wakeExitDnd = settings.isWakeExitDndEnabled();
-        long generation = ++dndGeneration;
-        boolean previousRequestPending = "DND_REQUESTED".equals(lastEvent);
-        if (previousRequestPending) lastEvent = "DND_UNCONFIRMED";
         // A previous request may still change the filter after this event.
-        Boolean phoneDndActive = previousRequestPending ? null : modeObserver.refreshDnd();
+        boolean checkDnd = action == SleepDndCoordinator.ACTION_FALL_ASLEEP ? sleepEnableDnd : wakeExitDnd;
+        Boolean phoneDndActive = checkDnd && !previousRequestPending ? modeObserver.refreshDnd() : null;
         SleepDndCoordinator.Decision decision = SleepDndCoordinator.onSleepAction(
                 sleepEnableDnd, wakeExitDnd, action, phoneDndActive);
         boolean dndUpdatedLastEvent = false;
@@ -394,6 +397,7 @@ final class HealthSleepDndBridge {
     }
 
     private boolean handleSleepPauseMediaLocked(int action, long nowWall, boolean updateLastEvent) {
+        if (action != SleepDndCoordinator.ACTION_FALL_ASLEEP || !settings.isSleepPauseMediaEnabled()) return false;
         AudioManager am = null;
         boolean musicActive = false;
         boolean inCall = false;
@@ -463,7 +467,8 @@ final class HealthSleepDndBridge {
         boolean targetInForeground = modeObserver.isScreenUnlocked() && visibleTarget(targets);
         SleepVideoStopPolicy.Decision decision = SleepVideoStopPolicy.evaluate(true, action, false,
                 !playingTargets.isEmpty(), targetInForeground);
-        if (decision == SleepVideoStopPolicy.Decision.SKIP_NO_TARGET || !mediaActionsAllowed()) return;
+        if (decision == SleepVideoStopPolicy.Decision.SKIP_NO_TARGET || !installed
+                || !settings.isSleepStopVideoEnabled() || !mediaActionsAllowed()) return;
         boolean stopped = false;
         for (MediaController controller : playingTargets) {
             try {

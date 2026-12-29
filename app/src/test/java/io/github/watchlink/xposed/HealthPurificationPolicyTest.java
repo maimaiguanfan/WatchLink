@@ -51,6 +51,13 @@ public class HealthPurificationPolicyTest {
         assertTrue(HealthPurificationPolicy.skipWorker(HealthPurificationPolicy.STEP_WORKER, periodic, Set.of()));
     }
 
+    @Test public void widgetQueriesRequireAnEnabledRuleOrPendingRestoration() {
+        var off = HealthPurificationConfig.DEFAULT;
+        assertFalse(HealthPurificationPolicy.needsWidgetSnapshot(off, false));
+        assertTrue(HealthPurificationPolicy.needsWidgetSnapshot(off, true));
+        assertTrue(HealthPurificationPolicy.needsWidgetSnapshot(all(), false));
+    }
+
     @Test public void widgetsArePreservedUnlessConfirmedUnused() {
         for (var e : HealthPurificationPolicy.WIDGETS.entrySet()) {
             assertFalse(HealthPurificationPolicy.skipWorker(e.getKey(), all(), Set.of()));

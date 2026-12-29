@@ -32,7 +32,6 @@ final class HealthNotificationRecovery implements AutoCloseable {
     private boolean receiverRegistered;
     private boolean observerRegistered;
     private boolean started;
-    private boolean previouslyEnabled;
     private boolean previouslyAbsent;
     private final java.util.concurrent.atomic.AtomicLong lifecycle = new java.util.concurrent.atomic.AtomicLong();
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -97,29 +96,39 @@ final class HealthNotificationRecovery implements AutoCloseable {
     }
 
     /** Worker-side registration; retries still work while HealthWorkPauseCoordinator is paused. */
-    void start() {
+    synchronized void start() {
         if (closed || started || !host.isDaemon || !host.compatible) return;
         started = true;
-        host.attempt("NOTIFICATION_RECOVERY_RECEIVER", () -> {
+        configure();
+    }
+
+    synchronized void configure() {
+        if (closed || !started) return;
+        if (!enabled()) {
+            state.stop();
+            cancelPending();
+            unregister();
+            return;
+        }
+        if (receiverRegistered && observerRegistered) return;
+        register();
+        check();
+    }
+
+    private void register() {
+        if (!receiverRegistered) host.attempt("NOTIFICATION_RECOVERY_RECEIVER", () -> {
             host.context.registerReceiver(receiver, new IntentFilter(ACTION), Context.RECEIVER_NOT_EXPORTED);
             receiverRegistered = true;
         });
-        host.attempt("NOTIFICATION_RECOVERY_OBSERVER", () -> {
+        if (!observerRegistered) host.attempt("NOTIFICATION_RECOVERY_OBSERVER", () -> {
             // Observe invalidation only. Never read or log the list of other authorized apps.
             host.context.getContentResolver().registerContentObserver(
                     Settings.Secure.getUriFor("enabled_notification_listeners"), false, accessObserver);
             observerRegistered = true;
         });
-        configure();
     }
 
-    void configure() {
-        boolean on = enabled();
-        if (!on) { state.stop(); cancelPending(); }
-        else if (!previouslyEnabled) check();
-        previouslyEnabled = on;
-    }
-    void request() { if (!closed) host.execute(this::check); }
+    void request() { if (enabled()) host.execute(this::check); }
 
     private void check() {
         if (!started || !enabled()) return;
@@ -199,11 +208,16 @@ final class HealthNotificationRecovery implements AutoCloseable {
         pending = null;
         if (task != null) task.cancel(false);
     }
-    @Override public void close() {
-        closed = true;
-        cancelPending();
+    private void unregister() {
         if (receiverRegistered) try { host.context.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
+        receiverRegistered = false;
         if (observerRegistered) try { host.context.getContentResolver().unregisterContentObserver(accessObserver); }
         catch (RuntimeException ignored) {}
+        observerRegistered = false;
+    }
+    @Override public synchronized void close() {
+        closed = true;
+        cancelPending();
+        unregister();
     }
 }

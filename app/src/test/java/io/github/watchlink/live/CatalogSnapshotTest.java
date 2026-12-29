@@ -66,6 +66,29 @@ public class CatalogSnapshotTest {
         assertTrue(CatalogSnapshot.decode("").catalog().isEmpty());
         assertTrue(CatalogSnapshot.decode("{broken").sources().isEmpty());
         assertTrue(CatalogSnapshot.decode("{\"v\":1,\"catalog\":{}}").observed().isEmpty());
+        assertTrue(CatalogSnapshot.decode("{\"v\":2,\"catalog\":{\"1\":{\"n\":\"bad\"}}}").catalog().isEmpty());
+    }
+
+    @Test public void namesAloneCannotOverflowTheByteLimitOrPreventLaterCards() {
+        Map<String, UpkArchive.Card> catalog = new LinkedHashMap<>();
+        catalog.put("1", new UpkArchive.Card("1", "过长".repeat(12_000), List.of()));
+        catalog.putAll(cards());
+        String json = CatalogSnapshot.encode(catalog, sources(), List.of());
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= CatalogSnapshot.MAX_BYTES);
+        CatalogSnapshot.Decoded decoded = CatalogSnapshot.decode(json);
+        assertEquals(cards().keySet(), decoded.catalog().keySet());
+        assertEquals("com.sankuai.meituan", decoded.sources().get("536878733").pkg());
+    }
+
+    @Test public void sourcesAloneCannotOverflowTheByteLimit() {
+        Map<Long, List<LiveSourceLedger.SourceWeight>> src = new LinkedHashMap<>();
+        for (long i = 1; i < 20; i++) {
+            src.put(i, List.of(new LiveSourceLedger.SourceWeight("com.example.app" + i, 1, 1_000L)));
+        }
+        String json = CatalogSnapshot.encode(cards(), src, List.of(), 100);
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= 100);
+        assertEquals("com.example.app1", CatalogSnapshot.decode(json).sources().get("1").pkg());
+        assertEquals("", CatalogSnapshot.encode(cards(), src, List.of(), 1));
     }
 
     @Test public void emptyMapsFitSmallBudget() {

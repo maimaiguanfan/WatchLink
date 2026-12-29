@@ -19,6 +19,7 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import io.github.watchlink.wifi.HuaweiWifiSyncCodec;
 import io.github.watchlink.wifi.WifiNetworkRecord;
 import io.github.watchlink.wifi.WifiSyncWire;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeoutException;
  */
 @RequiresApi(34)
 final class HealthWifiBridge {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     private static final String PREFS_HISTORY = BuildConfig.APPLICATION_ID + ".wifi_sync_history_v1";
     private static final String LEGACY_FINGERPRINTS = "fingerprints_v1";
     private static final String CONFIRMED_FINGERPRINTS = "confirmed_fingerprints_v2";
@@ -122,7 +124,7 @@ final class HealthWifiBridge {
         wifiAckHookReady = installAckHook(installer, symbols);
         ProbeLog.info((ackObserverReady() ? "HEALTH_WIFI_ACK_HOOK_READY" : "HEALTH_WIFI_ACK_HOOK_DEGRADED"));
 
-        syncOneReceiver = WifiSyncWire.registerHealthSyncOne(app, ownerUid, wifiWorker, this::handleUiSyncOne);
+        syncOneReceiver = WifiSyncWire.registerHealthSyncOne(app, ownerUid, wifiWorker, broadcasts, this::handleUiSyncOne);
         registerCurrentReplyReceiver();
         registerAutoTriggers();
 
@@ -330,22 +332,16 @@ final class HealthWifiBridge {
                     return;
                 }
                 PendingResult pending = goAsync();
-                try {
-                    wifiWorker.execute(() -> {
-                        try {
-                            if (installed && SenderVerifier.verifyReminderSender(
-                                    app, TargetProfile.WIRELESS_SETTINGS, uid, pkg)) {
-                                handleCurrentWifiReply(intent);
-                            }
-                        } catch (RuntimeException error) {
-                            ProbeLog.failure("WIFI_1B_REPLY_FAILED", error);
-                        } finally {
-                            pending.finish();
+                broadcasts.execute(wifiWorker, pending::finish, () -> {
+                    try {
+                        if (installed && SenderVerifier.verifyReminderSender(
+                                app, TargetProfile.WIRELESS_SETTINGS, uid, pkg)) {
+                            handleCurrentWifiReply(intent);
                         }
-                    });
-                } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
-                    pending.finish();
-                }
+                    } catch (RuntimeException error) {
+                        ProbeLog.failure("WIFI_1B_REPLY_FAILED", error);
+                    }
+                });
             }
         };
         app.registerReceiver(receiver, new IntentFilter(WifiSyncWire.ACTION_CURRENT_REPLY), Context.RECEIVER_EXPORTED);
@@ -527,6 +523,7 @@ final class HealthWifiBridge {
     }
 
     void close() {
+        broadcasts.close();
         installed = false;
         settings.onWifiAutoSyncChanged(null);
         acks.close();

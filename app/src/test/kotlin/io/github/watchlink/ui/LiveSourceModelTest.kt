@@ -2,6 +2,7 @@ package io.github.watchlink.ui
 
 import io.github.watchlink.live.CatalogSnapshot
 import io.github.watchlink.live.LiveSourceLedger
+import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
 import io.github.watchlink.live.UpkArchive
 import org.junit.Assert.assertEquals
@@ -11,6 +12,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveSourceModelTest {
+    @Test fun staleIconRepliesNeverCompleteAnotherRequestAndClosingDropsPrivateFrames() {
+        val pending = LiveSourcesState(
+            loaded = true, snapshotJson = "transient", iconTask = LiveIconRequest("100", "new"),
+            iconQueue = listOf("200"), officialIcons = mapOf("300" to "data"),
+            gates = mapOf("pkg:example.app" to SourceGate.OFF),
+        )
+        val stale = LiveIconWire.encodeError("old", "100", LiveIconWire.ERROR_NOT_FOUND)
+        val wrongSid = LiveIconWire.encodeError("new", "101", LiveIconWire.ERROR_NOT_FOUND)
+        val current = LiveIconWire.encodeError("new", "100", LiveIconWire.ERROR_NOT_FOUND)
+        assertTrue(pending === pending.acceptIconResponse(stale))
+        assertTrue(pending === pending.acceptIconResponse(wrongSid))
+        val failed = pending.acceptIconResponse(current)
+        assertNull(failed.iconTask)
+        assertEquals(setOf("100"), failed.iconFailed)
+        val closed = pending.withoutFrames()
+        assertEquals(LiveSourcesState(gates = pending.gates), closed)
+        assertTrue(closed === closed.acceptIconResponse(current))
+    }
+
     private fun snapshotJson(
         cards: List<UpkArchive.Card>,
         sources: List<Pair<String, String>>,
@@ -257,12 +277,22 @@ class LiveSourceModelTest {
         assertEquals(listOf("Alpha", "Beta"), list.sections.single().rows.map { it.title })
     }
 
+    @Test fun anExplicitOverrideCanBeClearedEvenWhenTheSourceCannotBeResolved() {
+        val key = "pkg:com.example.missing"
+        val state = LiveSourcesState(gates = mapOf(key to SourceGate.ON), defaultGate = SourceGate.OFF)
+        val list = LiveSourceModel.build(null, state.effectiveGates(), state.defaultGate, resolver())
+        assertTrue(list.row("com.example.missing").checked)
+        val reset = state.copy(pending = mapOf(key to SourceGate.UNSET))
+        assertTrue(reset.effectiveGates().isEmpty())
+        assertEquals(SourceGate.ON, state.gates[key])
+    }
+
     @Test
     fun pendingOptimisticGatesAndScopeProjection() {
         val state = LiveSourcesState(
             gates = mapOf("pkg:a" to SourceGate.ON),
             defaultGate = SourceGate.OFF,
-            pending = mapOf("pkg:a" to false, "pkg:b" to true),
+            pending = mapOf("pkg:a" to SourceGate.OFF, "pkg:b" to SourceGate.ON),
         )
         assertEquals(LiveSourceScope.SELECTED, state.scope)
         assertEquals(

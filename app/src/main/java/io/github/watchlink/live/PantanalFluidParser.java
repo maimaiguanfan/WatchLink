@@ -43,14 +43,27 @@ public final class PantanalFluidParser {
     }
 
     private static final Set<String> SOURCE_PACKAGE_FIELDS = Set.of(
-            "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
+            "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName",
+            "dataSourcePkgName", "data_source_pkg_name", "dataSourcePkg", "data_source_pkg");
 
-    private static final Set<String> IDENTITY_FIELDS = Set.of("serviceId", "service_id", "serviceInstanceId", "instanceId");
+    private static final Set<String> IDENTITY_FIELDS = Set.of("serviceId", "serviceInstanceId", "card_unique_key");
+
+    // UMS 17.26.6 SeedlingCard.getCardUniqueKey, emitted beside options and ui_data.
+    // Only the service number is stable. The random suffix is never an order or instance ID.
+    private static final Pattern SEEDLING_KEY = Pattern.compile(
+            "-?[0-9]{1,10}&-?[0-9]{1,10}&-?[0-9]{1,10}_sid=([1-9][0-9]{0,18})_rk=_sk=.{0,256}");
 
     private static final class Fields extends LinkedHashMap<String, Object> {
         boolean excludedSource;
         final Set<String> ambiguous = new java.util.HashSet<>();
         @Override public Object putIfAbsent(String key, Object value) {
+            // JsonToSeedlingCardConvertor writes both service fields in snake case.
+            // Compare aliases before picking an instance so mixed schemas cannot cross orders.
+            key = switch (key) {
+                case "service_id" -> "serviceId";
+                case "service_instance_id", "instanceId" -> "serviceInstanceId";
+                default -> key;
+            };
             // Record every source occurrence before flattening discards duplicate field names.
             if (SOURCE_PACKAGE_FIELDS.contains(key) && value instanceof String pkg && isExcludedPackage(pkg)) {
                 excludedSource = true;
@@ -133,11 +146,14 @@ public final class PantanalFluidParser {
             "([京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][·. -]?[A-Z0-9]{5,6})(?![A-Z0-9])",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern BARE_CODE = Pattern.compile("(?=[A-Za-z0-9·-]*[0-9])[A-Za-z0-9][A-Za-z0-9·-]{0,127}");
-    private static final Pattern CLOCK_TEXT = Pattern.compile("(?<!\\d)(?:[01]?\\d|2[0-3])[:：][0-5]\\d(?!\\d)");
+    private static final String ETA_CLOCK = "(?<!\\d)(?:[01]?\\d|2[0-3])[:：][0-5]\\d(?!\\d)";
+    private static final Pattern CLOCK_TEXT = Pattern.compile(ETA_CLOCK);
+    private static final Pattern PICKED_UP_IN_TRANSIT = Pattern.compile(
+            "已取[餐件](?:[，,、。·]\\s*)?(?:正在配送|配送中|正在为您配送)");
     private static final Pattern DELIVERY_ETA = Pattern.compile(
-            "(?:预计|预估|还需|还有|约)\\s*(?:今天|明天)?\\s*(?:(?:[01]?\\d|2[0-3])[:：][0-5]\\d"
-            + "(?:\\s*[-~至]\\s*(?:[01]?\\d|2[0-3])[:：][0-5]\\d)?|\\d{1,3}\\s*分钟)"
-            + "\\s*(?:后|前|左右|内)?\\s*送达");
+            "(?:" + ETA_CLOCK + "(?:\\s*[-~至]\\s*" + ETA_CLOCK + ")?"
+            + "|(?:预计|预估|还需|还有|约)\\s*(?:今天|明天)?\\s*\\d{1,3}\\s*分钟)"
+            + "\\s*(?:后|前|左右|内)?\\s*送[达到]");
 
     private enum SceneKind {
         PICK_UP, TAXI, QUEUE, DELIVERY, FLIGHT, TRAIN, MOVIE, GAME_FLASHBACK, NAVIGATION
@@ -168,10 +184,9 @@ public final class PantanalFluidParser {
 
         flat.putIfAbsent("serviceId", serviceId);
         flat.putIfAbsent("serviceInstanceId", safe(serviceInstanceId));
-        LiveSourceLedger.observe(serviceId, hostPackage, dataSourcePkg(flat));
         String launchPkg = targetPackage(flat);
         String legacyPkg = pickDisplayPackage(launchPkg, hostPackage);
-        String resolvedPkg = pickDisplayPackage(serviceId, launchPkg, hostPackage);
+        String resolvedPkg = resolveDisplayPackage(serviceId, legacyPkg, flat);
         String stableKey = decisionStableKey(serviceId, serviceInstanceId, resolvedPkg, flat);
         String legacyStableKey = decisionStableKey(serviceId, serviceInstanceId, legacyPkg, flat);
         String scene = safe(domain) + " " + safe(subDomain);
@@ -201,9 +216,8 @@ public final class PantanalFluidParser {
             String fallbackStableKey) {
         Fields flat = parseFields(uiDataJson);
 
-        long serviceId = parseLongField(flat, "serviceId", "service_id");
+        long serviceId = serviceId(flat);
         String hostPkg = firstNonEmpty(flat, "hostPackage", "host_package", "packageName", "pkgName");
-        LiveSourceLedger.observe(serviceId, hostPkg, dataSourcePkg(flat));
         String launchPkg = targetPackage(flat);
         String domain = firstNonEmpty(flat, "domain");
         String subDomain = firstNonEmpty(flat, "subDomain", "sub_domain");
@@ -211,8 +225,8 @@ public final class PantanalFluidParser {
 
         String fallbackPkg = nonEmpty(hostPkg) ? hostPkg : fallbackPackage;
         String legacyPkg = pickDisplayPackage(launchPkg, fallbackPkg);
-        String resolvedPkg = pickDisplayPackage(serviceId, launchPkg, fallbackPkg);
-        String inst = identifier(flat, "serviceInstanceId", "instanceId");
+        String resolvedPkg = resolveDisplayPackage(serviceId, legacyPkg, flat);
+        String inst = identifier(flat, "serviceInstanceId");
         String order = flat.ambiguous.contains("orderId") ? "" : identifier(flat, "orderId");
         boolean ambiguousInstance = flat.ambiguous.stream().anyMatch(IDENTITY_FIELDS::contains);
         String stableKey = pushStableKey(cardType, cardId, widgetCode, serviceId, inst, order, ambiguousInstance, resolvedPkg);
@@ -301,15 +315,25 @@ public final class PantanalFluidParser {
         }
         String baseKey = "daemon:" + sbnKey.trim();
         String header = firstNonEmptyStr(title, bigTitle);
-        String evidence = String.join(" ", header, safe(text), safe(bigText), safe(subText), safe(shortCriticalText));
-        if (rejectDisplay("", evidence) || (NavigationText.isMapPackage(packageName) && NavigationText.isNoise(evidence))) return null;
+        String lines = String.join(" ", safe(text), safe(bigText), safe(subText), safe(shortCriticalText));
+        String evidence = header + " " + lines;
+        if (rejectDisplay("", evidence) || deliveryPromotion(evidence)
+                || (NavigationText.isMapPackage(packageName) && NavigationText.isNoise(evidence))) return null;
 
         // The current notification beats an older template. Use structure for missing facts only.
         SceneKind current = classifyScene("", packageName, evidence, Map.of());
+        if (nonEmpty(bigTitle) && !bigTitle.equals(header) && header.equals(appLabel) && current == null) {
+            String expanded = bigTitle + " " + lines;
+            if (rejectDisplay("", expanded) || deliveryPromotion(expanded)) return null;
+            current = classifyScene("", packageName, expanded, Map.of());
+            header = bigTitle.trim();
+            evidence = expanded;
+        }
         if (!split.isEmpty()) {
             String presentation = displayEvidence(split);
             if (rejectDisplay("", presentation)) return null;
-            if (classifyScene("", packageName, presentation, split) == SceneKind.DELIVERY) {
+            SceneKind splitKind = classifyScene("", packageName, presentation, split);
+            if (splitKind == SceneKind.DELIVERY || splitKind != null && (promotedOngoing || ongoing)) {
                 DISPLAY_KEYS.forEach(config::remove);
                 config.putAll(split);
             }
@@ -475,7 +499,8 @@ public final class PantanalFluidParser {
     }
 
     private static boolean deliveryDetailsMissing(Map<String, Object> heading, Map<String, Object> detail) {
-        if (primaryTitle(heading).isEmpty() || !primaryText(heading).isEmpty()
+        String content = primaryText(heading);
+        if (primaryTitle(heading).isEmpty() || !(content.isEmpty() || content.equals("查看详情") || content.equals("点击查看详情"))
                 || !firstNonEmpty(heading, "statusText", "etaText", "capsuleContent", "capsuleContent2",
                         "capsuleTextRight").isEmpty()) return false;
         String title = primaryTitle(heading);
@@ -488,7 +513,11 @@ public final class PantanalFluidParser {
         String status = primaryTitle(detail);
         String body = firstNonEmptyStr(primaryText(detail), firstNonEmpty(detail, "statusText", "etaText"));
         if (!status.isEmpty() && !status.equals(primaryTitle(heading)) && !body.contains(status)) body = join(status, body);
-        if (!body.isEmpty()) heading.put("text", body);
+        if (!body.isEmpty()) {
+            heading.entrySet().removeIf(e -> DISPLAY_KEYS.contains(e.getKey())
+                    && ("查看详情".equals(e.getValue()) || "点击查看详情".equals(e.getValue())));
+            heading.put("text", body);
+        }
         for (String key : List.of("capsuleTitle", "capsuleContent", "capsuleContent1", "capsuleContent2",
                 "capsuleTextLeft", "capsuleTextRight")) {
             if (detail.containsKey(key)) heading.putIfAbsent(key, detail.get(key));
@@ -501,7 +530,7 @@ public final class PantanalFluidParser {
         if (json == null || json.isBlank() || !looksLikeJsonContainer(json.trim())) return flat;
         Object root = SimpleJson.parse(json);
         flattenObject(root, flat, 0);
-        Map<String, Object> display = displayObject(root, 0);
+        Map<String, Object> display = displayObject(root, 0, !flat.ambiguous.contains("orderId"));
         if (display != null) {
             for (String key : DISPLAY_KEYS) flat.remove(key);
             flat.putAll(display);
@@ -509,10 +538,10 @@ public final class PantanalFluidParser {
         return flat;
     }
 
-    private static Map<String, Object> displayObject(Object node, int depth) {
+    private static Map<String, Object> displayObject(Object node, int depth, boolean sameOrder) {
         if (depth > 5 || node == null) return null;
         if (node instanceof String text && looksLikeJsonContainer(text.trim()))
-            return displayObject(SimpleJson.parse(text), depth + 1);
+            return displayObject(SimpleJson.parse(text), depth + 1, sameOrder);
         Map<String, Object> selected = null;
         Iterable<?> children;
         if (node instanceof Map<?, ?> map) {
@@ -525,10 +554,11 @@ public final class PantanalFluidParser {
                 } else if (value instanceof Number || value instanceof Boolean) display.put(key, value);
             }
             if (hasDisplayText(display)) {
+                if (!sameOrder) return display;
                 // Only inspect known live data wrappers. History, actions and sibling templates
                 // must not replace a current status, cancelled order or pickup code.
                 for (String key : List.of("ui_data", "initData")) {
-                    Map<String, Object> details = displayObject(map.get(key), depth + 1);
+                    Map<String, Object> details = displayObject(map.get(key), depth + 1, true);
                     if (details != null && deliveryDetailsMissing(display, details)) {
                         supplementHeading(display, details);
                         break;
@@ -540,7 +570,7 @@ public final class PantanalFluidParser {
         } else if (node instanceof List<?> list) children = list.subList(0, Math.min(8, list.size()));
         else return null;
         for (Object child : children) {
-            Map<String, Object> candidate = displayObject(child, depth + 1);
+            Map<String, Object> candidate = displayObject(child, depth + 1, sameOrder);
             if (candidate == null) continue;
             // Do not guess which sibling is current when neither has explicit precedence.
             if (selected != null && !selected.equals(candidate)) return null;
@@ -586,8 +616,8 @@ public final class PantanalFluidParser {
         String order = fields.ambiguous.contains("orderId") ? "" : identifier(fields, "orderId");
         if (!order.isEmpty()) return DeliveryIdentity.digest(pkg + "\0order:" + order);
         if (orderOnly || fields.ambiguous.stream().anyMatch(IDENTITY_FIELDS::contains)) return "";
-        long service = parseLongField(fields, "serviceId", "service_id");
-        String instance = identifier(fields, "serviceInstanceId", "instanceId");
+        long service = serviceId(fields);
+        String instance = identifier(fields, "serviceInstanceId");
         return service > 0 && !instance.isEmpty()
                 ? DeliveryIdentity.digest(pkg + "\0service:" + service + ":" + instance) : "";
     }
@@ -652,7 +682,7 @@ public final class PantanalFluidParser {
     /** Slot profile for this card's serviceId from the scanned upk catalog (null when absent/disabled). */
     private static UpkArchive.Profile slotProfile(Map<String, Object> flat) {
         if (!UpkScanner.profileEnabled()) return null;
-        long serviceId = parseLongField(flat, "serviceId", "service_id");
+        long serviceId = serviceId(flat);
         if (serviceId <= 0) return null;
         return UpkScanner.current().profile(String.valueOf(serviceId));
     }
@@ -929,8 +959,10 @@ public final class PantanalFluidParser {
         String s = text.toLowerCase(Locale.ROOT);
         if (LOCAL_SCENE.matcher(scene).find() || isLocalProgress(scene, text)) return true;
         if (containsAny(s, "帮我取餐", "帮取餐码", "帮忙取餐", "帮我取件", "帮忙取件", "转发的取件码")) return true;
+        // A stale delivery capsule must not override a completed self-pickup.
         if (!containsAny(s, "骑手", "配送员", "外卖员")
-                && containsAny(s, "已取走", "取件成功", "取餐成功", "已被取走", "已取件", "已取餐")) return true;
+                && containsAny(s, "已取走", "取件成功", "取餐成功", "已被取走", "已取件", "已取餐")
+                && !PICKED_UP_IN_TRANSIT.matcher(s).find()) return true;
         if (containsAny(s, "响铃模式", "振动模式", "震动模式", "静音模式", "免打扰", "勿扰模式", "收藏", "摘录",
                 "剪藏", "识屏", "小布助手", "文件传输", "文件已送达", "传输完成", "do not disturb", "ringer mode",
                 "saved post", "bookmark", "已核销", "已过期", "已失效",
@@ -977,6 +1009,7 @@ public final class PantanalFluidParser {
                 || code && context.contains("取票码") || containsAny(context, "即将开场", "即将开始", "即将放映")
                 || CLOCK_TEXT.matcher(text).find() && context.contains("放映厅"))) return SceneKind.MOVIE;
 
+        if (deliveryPromotion(context)) return null;
         boolean rider = containsAny(context, "骑手", "配送员", "外卖员");
         if (rider && containsAny(context, "取餐", "取货", "等餐", "到店", "备餐", "已取走")) return SceneKind.DELIVERY;
         if (!identifier(flat, "pickupCode", "pickUpCode", "takeCode", "mealCode", "parcelCode").isEmpty()
@@ -1001,16 +1034,20 @@ public final class PantanalFluidParser {
         if (queueNumber && (merchant || waiting || QUEUE_SCENE.matcher(scene).find())
                 || waiting && (merchant || containsAny(context, "餐厅", "餐饮", "火锅", "门店"))) return SceneKind.QUEUE;
 
-        if (containsAny(context, "外卖优惠券", "领取优惠券", "下单立享", "立即下单", "下单预计")) return null;
         boolean deliveryScene = DELIVERY_SCENE.matcher(scene).find();
         boolean delivery = deliveryScene || containsAny(context, "外卖", "骑手", "配送", "快递", "派件", "订单");
-        if (DELIVERY_ETA.matcher(text).find() || containsAny(context, "商家备餐中", "商家正在制作", "等待商家接单")
+        if (DELIVERY_ETA.matcher(text).find() || containsAny(context, "商家备餐中", "商家正在制作", "等待商家接单",
+                        "商家已出餐", "商家正在出餐", "商家已备好餐", "餐品制作中", "正在为您配送")
                 || deliveryScene && CLOCK_TEXT.matcher(firstNonEmpty(flat, "etaText")).find()
                 || delivery && (progress || DeliveryStage.of(text) > 0 || containsAny(context, "已送达", "已签收", "送达中", "派送中"))
                 || containsAny(context, "骑手已", "骑手正", "骑手距", "骑手即将", "骑手接单", "配送中", "正在配送", "预计送达",
                         "正在派送", "正在备餐", "商家已接单", "正在派件", "派件中", "快递派送", "快递员正", "快递员已",
                         "快递即将送达", "out for delivery", "order is on the way", "order is being prepared")) return SceneKind.DELIVERY;
         return null;
+    }
+
+    private static boolean deliveryPromotion(String text) {
+        return containsAny(text, "外卖优惠券", "领取优惠券", "下单立享", "立即下单", "下单预计", "下单后预计");
     }
 
     private static String toSmartEdgeEvent(SceneKind kind) {
@@ -1067,7 +1104,7 @@ public final class PantanalFluidParser {
         return "";
     }
 
-    private static String buildDecisionStableKey(long serviceId, String serviceInstanceId, String pkg) {
+    static String buildDecisionStableKey(long serviceId, String serviceInstanceId, String pkg) {
         String inst = serviceInstanceId == null ? "" : serviceInstanceId.trim();
         if (serviceId > 0) {
             return "ums:" + serviceId + ":" + (inst.isEmpty() ? "default" : inst);
@@ -1101,15 +1138,24 @@ public final class PantanalFluidParser {
         return "";
     }
 
-    /** UMS ui-data options carry the real source app package beside generic host placeholders. */
-    private static String dataSourcePkg(Map<String, Object> flat) {
-        return firstNonEmpty(flat, "dataSourcePkgName", "data_source_pkg_name", "dataSourcePkg", "data_source_pkg");
-    }
-
-    private static String pickDisplayPackage(long serviceId, String launchPkg, String hostPkg) {
+    /** A shared service's historical winner must never replace this card's actual source gate. */
+    private static String resolveDisplayPackage(long serviceId, String explicit, Fields flat) {
+        if (!LiveSourceLedger.installed() || flat.excludedSource
+                || EXCLUDED_SERVICE_IDS.contains(serviceId) || EXCLUDED_PACKAGES.contains(explicit.toLowerCase(Locale.US))
+                || flat.ambiguous.contains("serviceId") || flat.ambiguous.contains("card_unique_key")) return explicit;
+        String dataSource = "";
+        for (String key : List.of("dataSourcePkgName", "data_source_pkg_name", "dataSourcePkg", "data_source_pkg")) {
+            String candidate = firstNonEmpty(flat, key);
+            if (!isConcretePackage(candidate) || EXCLUDED_PACKAGES.contains(candidate.toLowerCase(Locale.US))) continue;
+            if (flat.ambiguous.contains(key) || !dataSource.isEmpty() && !candidate.equals(dataSource)) return explicit;
+            dataSource = candidate;
+        }
+        if (serviceId > 0) LiveSourceLedger.observe(serviceId, explicit, dataSource);
+        if (isConcretePackage(explicit)) return explicit;
+        if (!dataSource.isEmpty()) return dataSource;
+        if (serviceId <= 0) return explicit;
         String learned = LiveSourceLedger.bestPkg(serviceId);
-        if (learned != null) return learned;
-        return pickDisplayPackage(launchPkg, hostPkg);
+        return learned != null && !EXCLUDED_PACKAGES.contains(learned.toLowerCase(Locale.US)) ? learned : explicit;
     }
 
     private static String pickDisplayPackage(String launchPkg, String hostPkg) {
@@ -1169,12 +1215,15 @@ public final class PantanalFluidParser {
         return null;
     }
 
-    private static long parseLongField(Map<String, Object> flat, String... keys) {
-        for (String k : keys) {
-            Double d = readNumber(flat, k);
-            if (d != null && d > 0) return d.longValue();
+    private static long serviceId(Map<String, Object> flat) {
+        String raw = identifier(flat, "serviceId");
+        if (raw.isEmpty() || raw.length() > 19) return -1L;
+        try {
+            long id = Long.parseLong(raw);
+            return id > 0 ? id : -1L;
+        } catch (NumberFormatException invalid) {
+            return -1L;
         }
-        return -1L;
     }
 
     private static String firstNonEmpty(Map<String, Object> flat, String... keys) {
@@ -1213,6 +1262,10 @@ public final class PantanalFluidParser {
     private static void flattenObject(Object node, Map<String, Object> out, int depth) {
         if (node == null || depth > 5) return;
         if (node instanceof Map<?, ?> map) {
+            if (map.containsKey("ui_data") && map.get("card_unique_key") instanceof String key) {
+                var match = SEEDLING_KEY.matcher(key);
+                if (match.matches()) out.putIfAbsent("serviceId", match.group(1));
+            }
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (!(entry.getKey() instanceof String key)) continue;
                 Object value = entry.getValue();

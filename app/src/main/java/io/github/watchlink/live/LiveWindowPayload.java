@@ -25,7 +25,16 @@ public record LiveWindowPayload(
         String deliveryIdentity,
         String originPackage,
         String taskIdentity,
-        long observedElapsed) {
+        long observedElapsed,
+        String sourceKey) {
+
+    public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
+            String capsuleTitle, String capsuleContent, String eventType, int progress, int operation,
+            String pickupIdentity, String businessKind, String deliveryIdentity, String originPackage,
+            String taskIdentity, long observedElapsed) {
+        this(source, stableKey, packageName, title, text, capsuleTitle, capsuleContent, eventType, progress,
+                operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed, stableKey);
+    }
 
     public LiveWindowPayload(String source, String stableKey, String packageName, String title, String text,
             String capsuleTitle, String capsuleContent, String eventType, int progress, int operation) {
@@ -64,28 +73,28 @@ public record LiveWindowPayload(
     public LiveWindowPayload withObservation(long elapsed) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
                 capsuleContent, eventType, progress, operation, pickupIdentity, businessKind,
-                deliveryIdentity, originPackage, taskIdentity, elapsed);
+                deliveryIdentity, originPackage, taskIdentity, elapsed, sourceKey);
     }
 
     public LiveWindowPayload withTaskIdentity(String identity) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
                 capsuleContent, eventType, progress, operation, pickupIdentity, businessKind,
-                deliveryIdentity, originPackage, identity, observedElapsed);
+                deliveryIdentity, originPackage, identity, observedElapsed, sourceKey);
     }
 
     public LiveWindowPayload withDeliveryIdentity(String identity, String origin) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, identity, origin, taskIdentity, observedElapsed);
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, identity, origin, taskIdentity, observedElapsed, sourceKey);
     }
 
     public LiveWindowPayload withPackageName(String pkg) {
         return new LiveWindowPayload(source, stableKey, pkg, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, "", originPackage, "", observedElapsed);
+                capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, "", originPackage, "", observedElapsed, sourceKey);
     }
 
     public LiveWindowPayload withBusinessKind(String kind) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text, capsuleTitle,
-                capsuleContent, eventType, progress, operation, pickupIdentity, kind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
+                capsuleContent, eventType, progress, operation, pickupIdentity, kind, deliveryIdentity, originPackage, taskIdentity, observedElapsed, sourceKey);
     }
 
     public static final int OP_CREATE = 0;
@@ -124,6 +133,10 @@ public record LiveWindowPayload(
         originPackage = normalizePackage(originPackage == null ? packageName : originPackage);
         source = normalizeSource(source);
         stableKey = normalizeStableKey(stableKey);
+        // Health correlates multiple source cards under one watch ID. Only those internal
+        // identities retain their input key. Wire payloads always derive it from the actual key.
+        sourceKey = stableKey.startsWith("delivery:") || stableKey.startsWith("pickup:") || stableKey.startsWith("task:")
+                ? normalizeStableKey(sourceKey) : stableKey;
         packageName = normalizePackage(packageName);
         title = sanitizeText(title, MAX_TITLE_LEN);
         text = sanitizeText(text, MAX_TEXT_LEN);
@@ -152,18 +165,18 @@ public record LiveWindowPayload(
     public LiveWindowPayload withOperation(int newOp) {
         return new LiveWindowPayload(
                 source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
+                capsuleTitle, capsuleContent, eventType, progress, newOp, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed, sourceKey);
     }
 
     public LiveWindowPayload withStableKey(String newKey) {
         return new LiveWindowPayload(
                 source, newKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
+                capsuleTitle, capsuleContent, eventType, progress, operation, pickupIdentity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed, sourceKey);
     }
 
     public LiveWindowPayload withPickupIdentity(String identity) {
         return new LiveWindowPayload(source, stableKey, packageName, title, text,
-                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed);
+                capsuleTitle, capsuleContent, eventType, progress, operation, identity, businessKind, deliveryIdentity, originPackage, taskIdentity, observedElapsed, sourceKey);
     }
 
     public int notificationId() {

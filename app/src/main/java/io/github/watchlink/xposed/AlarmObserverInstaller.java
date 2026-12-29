@@ -20,6 +20,7 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Installs live cooperative alarm/calendar hooks atomically inside Clock, Calendar, or Health :PhoneService. */
@@ -33,7 +34,31 @@ final class AlarmObserverInstaller {
     private final SharedPreferences remotePrefs;
     private final List<XposedInterface.HookHandle> handles = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicBoolean active = new AtomicBoolean();
-    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Installations installations = new Installations();
+
+    /** Unlock can schedule another install before the package-ready worker has returned. */
+    static final class Installations {
+        private int running;
+        private volatile boolean closed;
+
+        synchronized boolean begin() {
+            if (closed) return false;
+            running++;
+            return true;
+        }
+
+        synchronized void finish() { running--; }
+
+        synchronized boolean deferReload(BooleanSupplier sessionBusy) {
+            // Check installs first. An idle session check can freeze the reconnect queue.
+            if (running != 0 || sessionBusy.getAsBoolean()) return true;
+            // Block late unlock workers before teardown releases any of the old hooks.
+            closed = true;
+            return false;
+        }
+
+        synchronized void close() { closed = true; }
+    }
 
     private Context hostContext;
     private BroadcastReceiver unlockReceiver;
@@ -73,7 +98,7 @@ final class AlarmObserverInstaller {
 
     @RequiresApi(34)
     void installReminder(String[] sources, Context readyApplication, Consumer<Context> onContextReady) {
-        if (closed.get()) return;
+        if (!installations.begin()) return;
         ClockSymbolResolver.Symbols preScannedClock = null;
         CalendarSymbolResolver.Symbols preScannedCalendar = null;
         try {
@@ -91,7 +116,7 @@ final class AlarmObserverInstaller {
                 }
                 context = legacyApplicationContext(profile, appGetter);
             }
-            if (closed.get()) return;
+            if (installations.closed) return;
             if (context == null || !profile.packageName.equals(context.getPackageName())
                     || !SenderVerifier.trustedReminderTarget(context, profile)) {
                 throw new IllegalStateException("REMINDER_TARGET_IDENTITY");
@@ -99,7 +124,7 @@ final class AlarmObserverInstaller {
             hostContext = context.getApplicationContext();
             if (onContextReady != null) onContextReady.accept(hostContext);
             if (waitForUnlock(hostContext, sources, onContextReady)) return;
-            if (closed.get()) return;
+            if (installations.closed) return;
 
             diagnosticHandle = DiagnosticShare.installHost(hostContext, ownerUid);
             String localSuffix = switch (profile) {
@@ -120,7 +145,7 @@ final class AlarmObserverInstaller {
             boolean localControl = false;
             if (profile == TargetProfile.CLOCK) {
                 localControl = installClockAlarms(sources, settings, preScannedClock);
-                if (closed.get()) return;
+                if (installations.closed) return;
                 clockTimer = new ClockCountdownBridge(hostContext, settings);
                 try { clockTimer.install(this, sources, earlyHost); }
                 catch (Exception | LinkageError unavailable) {
@@ -171,7 +196,7 @@ final class AlarmObserverInstaller {
                 healthBridge = bridge;
                 bridge.install(this, earlyHost);
             }
-            if (closed.get()) {
+            if (installations.closed) {
                 close();
                 return;
             }
@@ -188,6 +213,8 @@ final class AlarmObserverInstaller {
         } catch (Exception | LinkageError error) {
             close();
             ProbeLog.failure("REMINDER_ADAPTER_UNAVAILABLE source=" + profile, error);
+        } finally {
+            installations.finish();
         }
     }
 
@@ -236,14 +263,14 @@ final class AlarmObserverInstaller {
     }
 
     synchronized boolean deferHotReload() {
-        return (earlyHost != null && earlyHost.busy()) || (earlyClock != null && earlyClock.busy())
+        return installations.deferReload(() -> (earlyHost != null && earlyHost.busy()) || (earlyClock != null && earlyClock.busy())
                 || (clockTimer != null && clockTimer.busy()) || (clockLive != null && clockLive.hasActiveRing())
                 || (calendarLive != null && calendarLive.hasActiveRing())
-                || (healthBridge != null && healthBridge.deferHotReload());
+                || (healthBridge != null && healthBridge.deferHotReload()));
     }
 
     synchronized void close() {
-        closed.set(true);
+        installations.close();
         active.set(false);
         if (earlyHost != null) { earlyHost.close(); earlyHost = null; }
         closeClockAlarms();
@@ -323,7 +350,7 @@ final class AlarmObserverInstaller {
                     "getContext", Context.class);
         }
         for (int i = 0; i < 30; i++) {
-            if (closed.get()) return null;
+            if (installations.closed) return null;
             Context app;
             if (clockApplication != null) app = (Context) clockApplication.read(null);
             else if (getter != null) app = (Context) getter.invoke(null);
@@ -350,7 +377,7 @@ final class AlarmObserverInstaller {
             }
 
             void resumeIfUnlocked() {
-                if (closed.get() || !users.isUserUnlocked() || !started.compareAndSet(false, true)) return;
+                if (installations.closed || !users.isUserUnlocked() || !started.compareAndSet(false, true)) return;
                 synchronized (AlarmObserverInstaller.this) {
                     if (unlockReceiver == this) unlockReceiver = null;
                 }
@@ -380,7 +407,7 @@ final class AlarmObserverInstaller {
 
     int ownerUid() { return ownerUid; }
 
-    void activate() { if (!closed.get()) active.set(true); }
+    void activate() { if (!installations.closed) active.set(true); }
 
     Class<?> target(String name) throws ClassNotFoundException {
         Class<?> type = Class.forName(name, false, loader);
@@ -433,7 +460,7 @@ final class AlarmObserverInstaller {
         XposedInterface.HookHandle handle = hookBuilder(method, hookId)
                 .intercept(chain -> active.get() ? hooker.intercept(chain) : chain.proceed());
         handles.add(handle);
-        if (closed.get()) {
+        if (installations.closed) {
             releaseHook(handle);
             throw new IllegalStateException("Installer closed");
         }

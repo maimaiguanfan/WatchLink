@@ -14,9 +14,11 @@ final class DiagnosticEvents {
             Pattern.compile("age_ms=(?:0|[1-9][0-9]{0,4})|attempts=(?:0|[1-9][0-9]?)");
     private static final Pattern LIVE_SNAPSHOT_COUNT =
             Pattern.compile("(?:delivery_)?count=(?:0|[1-9][0-9]?|1[01][0-9]|12[0-8])");
+    private static final Set<String> UMS_SKIP_REASONS = Set.of(
+            "reason=SOURCE_DISABLED", "reason=DECODE_FAILED", "reason=WAITING_DECISION");
     private static final Set<String> LIVE_SKIP_REASONS = Set.of(
             "reason=MASTER_DENIED", "reason=APP_DENIED", "reason=ORIGIN_DENIED",
-            "reason=ACCESS_UNAVAILABLE", "reason=QUIET");
+            "reason=ACCESS_UNAVAILABLE", "reason=QUIET", "reason=SOURCE_DISABLED");
     private static final Set<String> CLOCK_BINDINGS = Set.of(
             "binding=VERIFIED", "binding=IMPORTED_ID", "binding=SHARED_ID", "binding=FIRST_COUNT",
             "binding=LEGACY_TIME", "binding=MIRRORED_STATE", "binding=INSTANCE_CHANGED",
@@ -84,9 +86,14 @@ final class DiagnosticEvents {
             + "MYDEVICES_PANEL_BLUETOOTH_DETAIL_FALLBACK MYDEVICES_PANEL_DEVICE_LOOKUP_FAILED MYDEVICES_PANEL_IDENTITY_CACHE_FAILED MYDEVICES_PANEL_IDENTITY_SUBSCRIBE_FAILED MYDEVICES_PANEL_IDENTITY_SYNC_FAILED "
             + "MYDEVICES_PANEL_STATE_FAILED MYDEVICES_PANEL_STATE_PULL_FAILED MYDEVICES_PANEL_STATE_SUBSCRIBE_FAILED MYDEVICES_PANEL_UNAVAILABLE "
             + "HEALTH_PURIFY_COMPATIBLE HEALTH_PURIFY_UNSUPPORTED_HOST HEALTH_PURIFY_FAILED "
-            + "UMS_LIVE_READY UMS_LIVE_FORWARD UMS_LIVE_REMOVE UMS_LIVE_SKIPPED UMS_LIVE_MIGRATE "
+            + "UMS_LIVE_READY UMS_LIVE_FORWARD UMS_LIVE_REMOVE UMS_LIVE_SKIPPED UMS_LIVE_MIGRATE UMS_LIVE_SNAPSHOT "
             + "UMS_CATALOG_INIT UMS_UPK_SCAN UMS_CATALOG_PUBLISH CATALOG_WRITE_FAILED CATALOG_WRITE_UNAVAILABLE UMS_ICON_REQUEST_INVALID UMS_ICON_REQUEST UMS_ICON_RESPONSE_WRITE_FAILED UMS_ICON_RESPONSE_SENT UMS_ICON_RESPONSE "
             + "LIVE_CHANNEL_REJECTED LIVE_CATALOG_RECEIVED LIVE_ICON_RECEIVED "
+            + "HEALTH_TRIM_READY HEALTH_TRIM_UNSUPPORTED_HOST HEALTH_TRIM_HOST_EXACT HEALTH_TRIM_HOST_COMPAT "
+            + "HEALTH_TRIM_CONFIG_PAUSED HEALTH_TRIM_INSTALL_FAILED HEALTH_TRIM_BOOTSTRAP HEALTH_TRIM_BOOTSTRAP_FALLBACK "
+            + "HEALTH_TRIM_PREFS_READ HEALTH_TRIM_PREFS_LISTENER HEALTH_TRIM_SPORT_TABS_INCOMPATIBLE "
+            + "HEALTH_TRIM_MODULE_FAILED_HOME HEALTH_TRIM_MODULE_FAILED_SPORT HEALTH_TRIM_MODULE_FAILED_DEVICE "
+            + "HEALTH_TRIM_MODULE_FAILED_MINE HEALTH_TRIM_MODULE_FAILED_DETAIL HEALTH_TRIM_MODULE_FAILED_ARK HEALTH_TRIM_MODULE_FAILED_WEIGHT "
             + "HEALTH_DISPATCH_START_SERVICE HEALTH_DISPATCH_BG_RESTRICTED HEALTH_DISPATCH_DENIED "
             + "HEALTH_DISPATCH_FALLBACK_DIRECT HEALTH_DISPATCH_FAILED "
             + "HEALTH_DEVICE_ACTION_INTENT HEALTH_SDK_ACTION HEALTH_ACTION_DUAL_CONFIRMED "
@@ -148,22 +155,23 @@ final class DiagnosticEvents {
             + "type=SecurityException type=IllegalStateException type=BackgroundServiceStartNotAllowedException "
             + "type=NoSuchMethodException type=ClassNotFoundException type=UnsupportedOperationException "
             + "type=LinkageError type=NoClassDefFoundError type=NoSuchFieldException type=IllegalAccessException type=InvocationTargetException type=IOException type=IllegalArgumentException type=RejectedExecutionException "
-            + "mode=REMOTE_PREFS mode=BROADCAST result=SKIPPED result=EMPTY_or_throttled result=WAITING_SCAN reason=SOURCE_DISABLED ");
+            + "mode=BROADCAST result=SKIPPED result=EMPTY_or_throttled result=WAITING_SCAN");
 
     static String event(String raw) {
         if (raw == null || raw.length() > 512 || raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) return null;
         int space = raw.indexOf(' ');
         String name = space < 0 ? raw : raw.substring(0, space);
-        boolean trimEvent = name.matches("HEALTH_TRIM_[A-Z0-9_]{1,44}") && !name.equals("HEALTH_TRIM_DETAIL");
-        if (!EVENTS.contains(name) && !trimEvent) return null;
+        if (!EVENTS.contains(name)) return null;
         boolean clockRetry = name.equals("DAILY_CLOCK_HEALTH_READY") || name.equals("DAILY_CLOCK_DELIVERY");
         StringBuilder safe = new StringBuilder(name);
         if (space >= 0) for (String field : raw.substring(space + 1).split(" ")) {
             if (SAFE_FIELDS.contains(field) || field.matches("repeated=[1-9][0-9]{0,5}")
                     || (clockRetry && CLOCK_RETRY_FIELD.matcher(field).matches())
                     || (name.equals("HEALTH_LIVE_SNAPSHOT") && LIVE_SNAPSHOT_COUNT.matcher(field).matches())
-                    || (name.equals("LIVE_CHANNEL_REJECTED") && field.matches("(?:uid|pkgs)=-?[0-9]{1,6}"))
-                    || (trimEvent && field.matches("(?:modules|config)=[0-9]{1,4}(?:/[0-9]{1,2})?"))
+                    || (name.equals("UMS_LIVE_SNAPSHOT") && (LIVE_SNAPSHOT_COUNT.matcher(field).matches()
+                            || field.matches("allowed_count=(?:0|[1-9][0-9]?|1[01][0-9]|12[0-8])")))
+                    || (name.equals("UMS_LIVE_SKIPPED") && UMS_SKIP_REASONS.contains(field))
+                    || (name.equals("HEALTH_TRIM_READY") && field.matches("(?:modules|config)=[0-9]{1,4}(?:/[0-9]{1,2})?"))
                     || (name.startsWith("UMS_") && field.matches("(?:cards|profiles|len)=[0-9]{1,6}"))
                     || (name.equals("HEALTH_LIVE_SKIPPED") && LIVE_SKIP_REASONS.contains(field))
                     || ((name.equals("CLOCK_RING_WAIT") || name.equals("CLOCK_RING_BOUND")) && CLOCK_BINDINGS.contains(field))

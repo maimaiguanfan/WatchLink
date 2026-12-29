@@ -18,6 +18,7 @@ import io.github.watchlink.mydevices.MyDevicesCardCodec;
 import io.github.watchlink.mydevices.MyDevicesWire;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import io.github.watchlink.validation.HealthHostControl;
 import io.github.watchlink.validation.HuaweiReminderService;
 import io.github.watchlink.validation.HuaweiReminderService.OpenSnooze;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 @RequiresApi(34)
 final class HealthAlarmBridge extends BroadcastReceiver {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     private static final int TEST_ID_BASE = 0x60000000;
     private final Context app;
     private final int ownerUid;
@@ -222,7 +224,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             if (!settings.isTimerEnabled() || !settings.isTimerLiveWindowEnabled()) live.closeGroupLocked(true);
         }));
 
-        controlReceiver = HealthHostControl.register(app, ownerUid, worker, this::handleControl);
+        controlReceiver = HealthHostControl.register(app, ownerUid, worker, broadcasts, this::handleControl);
         installed = true;
         installer.activate();
         live.startDispatch();
@@ -262,22 +264,16 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                         return;
                     }
                     PendingResult pending = goAsync();
-                    try {
-                        worker.execute(() -> {
-                            try {
-                                if (installed && SenderVerifier.verifyReminderSender(app, TargetProfile.MY_DEVICES, uid, pkg)
-                                        && watchStatusCollector != null) {
-                                    boolean refresh = settings.isMyDevicesPullRefreshEnabled() && intent.getBooleanExtra(MyDevicesWire.EXTRA_REFRESH, false);
-                                    pushWatchStatusToMyDevices(watchStatusCollector.snapshot(true, refresh), true);
-                                }
-                            } catch (RuntimeException ignored) {
-                            } finally {
-                                pending.finish();
+                    broadcasts.execute(worker, pending::finish, () -> {
+                        try {
+                            if (installed && SenderVerifier.verifyReminderSender(app, TargetProfile.MY_DEVICES, uid, pkg)
+                                    && watchStatusCollector != null) {
+                                boolean refresh = settings.isMyDevicesPullRefreshEnabled() && intent.getBooleanExtra(MyDevicesWire.EXTRA_REFRESH, false);
+                                pushWatchStatusToMyDevices(watchStatusCollector.snapshot(true, refresh), true);
                             }
-                        });
-                    } catch (RuntimeException shuttingDown) {
-                        pending.finish();
-                    }
+                        } catch (RuntimeException ignored) {
+                        }
+                    });
                 }
             };
             app.registerReceiver(r, new IntentFilter(MyDevicesWire.ACTION_PULL), Context.RECEIVER_EXPORTED);
@@ -401,6 +397,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
     }
 
     void close() {
+        broadcasts.close();
         installed = false;
         startupReminders.close();
         settings.onDisabled(null);
@@ -469,31 +466,25 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             return;
         }
         PendingResult pending = goAsync();
-        try {
-            worker.execute(() -> {
-                try {
-                    if (registered && SenderVerifier.verifyReminderSender(app, senderProfile, uid, pkg)) {
-                        String run = intent.getStringExtra("run");
-                        if (!DailyAlarmWire.isRun(run)) return;
-                        boolean terminal = DailyAlarmWire.END.equals(action);
-                        // Older Timer END messages intentionally have no timestamps. Sender and
-                        // run are authenticated; age the startup tombstone from receipt instead.
-                        DailyOpenTime time = terminal ? new DailyOpenTime(receivedAt, receivedElapsed)
-                                : readOpenTime(intent);
-                        if (time.fresh(senderProfile, intent.getIntExtra("reminder", 0),
-                                System.currentTimeMillis(), SystemClock.elapsedRealtime()))
-                            startupReminders.put(pkg + ":" + run, new PendingDaily(senderProfile, new Intent(intent), time),
-                                    time.verifiedAt(), time.verifiedElapsed(), terminal);
-                    }
-                } catch (RuntimeException | LinkageError error) {
-                    ProbeLog.failure("DAILY_HEALTH_CONTROL_UNAVAILABLE", error);
-                } finally {
-                    pending.finish();
+        broadcasts.execute(worker, pending::finish, () -> {
+            try {
+                if (registered && SenderVerifier.verifyReminderSender(app, senderProfile, uid, pkg)) {
+                    String run = intent.getStringExtra("run");
+                    if (!DailyAlarmWire.isRun(run)) return;
+                    boolean terminal = DailyAlarmWire.END.equals(action);
+                    // Older Timer END messages intentionally have no timestamps. Sender and
+                    // run are authenticated; age the startup tombstone from receipt instead.
+                    DailyOpenTime time = terminal ? new DailyOpenTime(receivedAt, receivedElapsed)
+                            : readOpenTime(intent);
+                    if (time.fresh(senderProfile, intent.getIntExtra("reminder", 0),
+                            System.currentTimeMillis(), SystemClock.elapsedRealtime()))
+                        startupReminders.put(pkg + ":" + run, new PendingDaily(senderProfile, new Intent(intent), time),
+                                time.verifiedAt(), time.verifiedElapsed(), terminal);
                 }
-            });
-        } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
-            pending.finish();
-        }
+            } catch (RuntimeException | LinkageError error) {
+                ProbeLog.failure("DAILY_HEALTH_CONTROL_UNAVAILABLE", error);
+            }
+        });
     }
 
     private static DailyOpenTime readOpenTime(Intent intent) {

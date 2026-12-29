@@ -10,12 +10,14 @@ import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.validation.DailyAlarmWire;
+import io.github.watchlink.validation.PendingBroadcasts;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 /** Source-side endpoint; all verification and snapshot reads run on the existing host worker. */
 @RequiresApi(34)
 final class LiveRefreshEndpoint implements AutoCloseable {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     private final Context app;
     private final BroadcastReceiver receiver;
     private volatile boolean closed;
@@ -28,21 +30,19 @@ final class LiveRefreshEndpoint implements AutoCloseable {
                         || (intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0) return;
                 int uid = getSentFromUid(); String pkg = getSentFromPackage();
                 PendingResult pending = goAsync();
-                try {
-                    worker.execute(() -> {
-                        try {
-                            String token = intent.getStringExtra("token");
-                            if (!closed && LiveRefreshWire.fresh(intent) && DailyAlarmWire.isRun(token)
-                                    && SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH, uid, pkg)) capture.accept(token);
-                        } catch (RuntimeException err) { ProbeLog.failure("LIVE_REFRESH_SOURCE", err); }
-                        finally { pending.finish(); }
-                    });
-                } catch (RuntimeException err) { pending.finish(); }
+                broadcasts.execute(worker, pending::finish, () -> {
+                    try {
+                        String token = intent.getStringExtra("token");
+                        if (!closed && LiveRefreshWire.fresh(intent) && DailyAlarmWire.isRun(token)
+                                && SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH, uid, pkg)) capture.accept(token);
+                    } catch (RuntimeException err) { ProbeLog.failure("LIVE_REFRESH_SOURCE", err); }
+                });
             }
         };
         app.registerReceiver(receiver, new IntentFilter(LiveRefreshWire.REQUEST), Context.RECEIVER_EXPORTED);
     }
     @Override public void close() {
+        broadcasts.close();
         closed = true;
         try { app.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
     }

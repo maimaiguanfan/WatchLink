@@ -78,8 +78,8 @@ final class HealthBatteryAlertBridge {
     private final BatteryAlertPolicy policy = new BatteryAlertPolicy();
     private final AtomicInteger watchNotifySeq = new AtomicInteger(1);
 
-    private BroadcastReceiver batteryReceiver;
-    private ContentObserver chargeSettingsObserver;
+    private volatile BroadcastReceiver batteryReceiver;
+    private volatile ContentObserver chargeSettingsObserver;
     private ScheduledFuture<?> pendingSustainCheck;
     private volatile boolean installed;
     private volatile Intent lastBatteryIntent;
@@ -99,25 +99,61 @@ final class HealthBatteryAlertBridge {
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
         installed = true;
         boolean dedup = installNativeWatchFullDedupHook(installer, symbols);
-        registerBatteryReceiver();
-        registerChargeSettingsObserver();
+        settings.onBatteryPhoneFullWatchChanged(ignored -> requestConfiguration());
+        settings.onBatteryPhoneLowWatchChanged(ignored -> requestConfiguration());
+        requestConfiguration();
         ProbeLog.info("HEALTH_BATTERY_ALERT_READY source=HEALTH native_full=" + dedup);
     }
 
-    void close() {
+    private void requestConfiguration() {
+        if (!installed) return;
+        try { worker.execute(this::configurePhoneMonitoring); }
+        catch (java.util.concurrent.RejectedExecutionException ignored) { /* Host is stopping. */ }
+    }
+
+    private synchronized void configurePhoneMonitoring() {
+        if (!installed) return;
+        boolean full = settings.isBatteryPhoneFullWatchEnabled();
+        if (!full && !settings.isBatteryPhoneLowWatchEnabled()) {
+            stopPhoneMonitoring();
+            return;
+        }
+        if (!full) {
+            stopChargeMonitoring();
+        } else if (chargeSettingsObserver == null) {
+            registerChargeSettingsObserver();
+            // Low-only mode was already subscribed, so there is no new sticky broadcast.
+            if (batteryReceiver != null) evaluatePhoneBatteryLocked(readStickyBatteryIntent());
+        }
+        if (batteryReceiver == null) registerBatteryReceiver();
+    }
+
+    synchronized void close() {
         installed = false;
-        cancelSustainCheckLocked();
+        settings.onBatteryPhoneFullWatchChanged(null);
+        settings.onBatteryPhoneLowWatchChanged(null);
+        stopPhoneMonitoring();
         policy.resetAll();
+    }
+
+    private void stopPhoneMonitoring() {
+        stopChargeMonitoring();
         if (batteryReceiver != null) {
             try { app.unregisterReceiver(batteryReceiver); } catch (RuntimeException ignored) {}
             batteryReceiver = null;
         }
+        lastBatteryIntent = null;
+        policy.resetPhone();
+    }
+
+    private void stopChargeMonitoring() {
+        cancelSustainCheckLocked();
+        policy.resetPhoneCharging();
         if (chargeSettingsObserver != null) {
             try { app.getContentResolver().unregisterContentObserver(chargeSettingsObserver); }
             catch (RuntimeException ignored) {}
             chargeSettingsObserver = null;
         }
-        lastBatteryIntent = null;
     }
 
     /** Called on worker thread whenever HealthWatchStatusCollector publishes a watch status update. */
@@ -142,11 +178,14 @@ final class HealthBatteryAlertBridge {
         try {
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
-                    if (!installed || intent == null) return;
+                    if (!installed || batteryReceiver != this || intent == null) return;
                     if (!Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) return;
-                    lastBatteryIntent = intent;
                     try {
-                        worker.execute(() -> evaluatePhoneBatteryLocked(intent));
+                        worker.execute(() -> {
+                            if (!installed || batteryReceiver != this) return;
+                            lastBatteryIntent = intent;
+                            evaluatePhoneBatteryLocked(intent);
+                        });
                     } catch (RuntimeException ignored) {}
                 }
             };
@@ -154,9 +193,7 @@ final class HealthBatteryAlertBridge {
             batteryReceiver = receiver;
             if (sticky != null) {
                 lastBatteryIntent = sticky;
-                try {
-                    worker.execute(() -> evaluatePhoneBatteryLocked(sticky));
-                } catch (RuntimeException ignored) {}
+                evaluatePhoneBatteryLocked(sticky);
             }
         } catch (RuntimeException err) {
             ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
@@ -169,15 +206,18 @@ final class HealthBatteryAlertBridge {
             if (cr == null) return;
             ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
                 @Override public void onChange(boolean selfChange) {
-                    if (!installed) return;
+                    if (!installed || chargeSettingsObserver != this) return;
                     try {
                         worker.execute(() -> {
+                            if (!installed || chargeSettingsObserver != this) return;
                             Intent current = readStickyBatteryIntent();
                             if (current != null) evaluatePhoneBatteryLocked(current);
                         });
                     } catch (RuntimeException ignored) {}
                 }
             };
+            // Retain the handle even if a later OEM setting fails to register.
+            chargeSettingsObserver = observer;
             for (String key : new String[]{
                     SYS_REGULAR_LIMIT_SWITCH,
                     SYS_REGULAR_LIMIT_LEVEL,
@@ -191,8 +231,9 @@ final class HealthBatteryAlertBridge {
                     cr.registerContentObserver(uri, false, observer);
                 }
             }
-            chargeSettingsObserver = observer;
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException err) {
+            ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
+        }
     }
 
     private boolean installNativeWatchFullDedupHook(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
@@ -204,7 +245,8 @@ final class HealthBatteryAlertBridge {
             Method fullNotify = installer.method(installer.target(HealthBatterySymbols.MANAGER),
                     status.fullMethod(), boolean.class, true, device, installer.target(status.beanClass()));
             installer.observe("health.battery.native_full", fullNotify, (chain, result) -> {
-                if (installed && Boolean.TRUE.equals(result) && chain.getArg(0) != null) {
+                if (installed && Boolean.TRUE.equals(result) && chain.getArg(0) != null
+                        && settings.isBatteryWatchFullPhoneEnabled()) {
                     String address = (String) identify.invoke(chain.getArg(0));
                     if (address != null && !address.isBlank()) {
                         policy.markNativeWatchFullNotified(MyDevicesCardCodec.syntheticDeviceId(address, null),
@@ -232,6 +274,9 @@ final class HealthBatteryAlertBridge {
 
     private void evaluatePhoneBatteryLocked(Intent intent) {
         if (!installed || intent == null) return;
+        boolean full = settings.isBatteryPhoneFullWatchEnabled();
+        boolean low = settings.isBatteryPhoneLowWatchEnabled();
+        if (!full && !low) return;
         int rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
         if (rawLevel < 0 || scale <= 0) return;
@@ -241,7 +286,7 @@ final class HealthBatteryAlertBridge {
         int health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
         boolean overheat = health == BatteryManager.BATTERY_HEALTH_OVERHEAT;
 
-        ContentResolver cr = app.getContentResolver();
+        ContentResolver cr = full && plugged != 0 ? app.getContentResolver() : null;
         boolean bypassCharging = readSystemInt(cr, SYS_BYPASS_CHARGE_STATE, 0) > 0;
         boolean smartChargeProtecting = readSystemInt(cr, SYS_SMART_CHARGE_STATUS, 0) > 0;
         boolean regularLimitEnabled = readSystemInt(cr, SYS_REGULAR_LIMIT_SWITCH, 0) > 0;
@@ -257,11 +302,7 @@ final class HealthBatteryAlertBridge {
                 regularLimitActive, chargeProtectionActive,
                 now);
 
-        BatteryAlertPolicy.PhoneAlert alert = policy.onPhoneSample(
-                sample,
-                settings.isBatteryPhoneFullWatchEnabled(),
-                settings.isBatteryPhoneLowWatchEnabled(),
-                settings.batteryPhoneLowThreshold());
+        BatteryAlertPolicy.PhoneAlert alert = policy.onPhoneSample(sample, full, low, settings.batteryPhoneLowThreshold());
 
         long pendingDelay = policy.pendingSustainCheckDelayMs(now);
         if (pendingDelay > 0L) {
@@ -280,7 +321,7 @@ final class HealthBatteryAlertBridge {
         if (!installed) return;
         try {
             pendingSustainCheck = worker.schedule(() -> {
-                if (!installed) return;
+                if (!installed || !settings.isBatteryPhoneFullWatchEnabled()) return;
                 Intent current = readStickyBatteryIntent();
                 if (current != null) evaluatePhoneBatteryLocked(current);
             }, delayMs, TimeUnit.MILLISECONDS);
@@ -296,6 +337,8 @@ final class HealthBatteryAlertBridge {
 
     private void dispatchPhoneAlertToWatch(BatteryAlertPolicy.PhoneAlert alert) {
         if (!installed || watchNotificationDispatcher == null) return;
+        if (!(alert.fullAlert() ? settings.isBatteryPhoneFullWatchEnabled()
+                : settings.isBatteryPhoneLowWatchEnabled())) return;
         // Skip pushing when watch is disconnected and short-disconnect staging is disabled.
         boolean connected = watchConnectedSupplier == null || watchConnectedSupplier.getAsBoolean();
         if (!connected && !settings.isNotifyDisconnectStageEnabled()) return;

@@ -98,6 +98,7 @@ public final class BatteryAlertPolicy {
     private long standardFullNotChargingSinceMs = -1L;
     private long genericNotChargingSinceMs = -1L;
     private boolean phoneLowNotified;
+    private int phoneLowThreshold;
 
     // Watch state
     private String watchId;
@@ -108,9 +109,20 @@ public final class BatteryAlertPolicy {
     private boolean watchFullNotifiedForCharge;
     private long lastNativeWatchFullElapsedMs = -1L;
     private boolean watchLowNotified;
+    private int watchLowThreshold;
 
     public synchronized void resetAll() {
+        resetPhone();
+        resetWatch(null);
+    }
+
+    public synchronized void resetPhone() {
         phoneSeeded = false;
+        phoneLowNotified = false;
+        resetPhoneCharging();
+    }
+
+    public synchronized void resetPhoneCharging() {
         phoneWasPlugged = false;
         phoneSawActiveChargingInPlugSession = false;
         phoneFullNotifiedForPlug = false;
@@ -118,8 +130,6 @@ public final class BatteryAlertPolicy {
         colorosLimitReachedSinceMs = -1L;
         standardFullNotChargingSinceMs = -1L;
         genericNotChargingSinceMs = -1L;
-        phoneLowNotified = false;
-        resetWatch(null);
     }
 
     private void resetWatch(String id) {
@@ -164,6 +174,17 @@ public final class BatteryAlertPolicy {
         long now = sample.elapsedMs();
         int resetLowAt = hysteresisResetLevel(lowThreshold);
 
+        // Changing a threshold is not a crossing. Seed only that direction's low warning.
+        if (phoneLowThreshold != lowThreshold) {
+            phoneLowThreshold = lowThreshold;
+            phoneLowNotified = !plugged && level <= lowThreshold;
+        }
+        if (!fullAlertEnabled && plugged) {
+            resetPhoneCharging();
+            phoneSeeded = true;
+            phoneLowNotified = false;
+            return null;
+        }
         if (!phoneSeeded) {
             phoneSeeded = true;
             phoneWasPlugged = plugged;
@@ -219,13 +240,7 @@ public final class BatteryAlertPolicy {
             return null;
         } else {
             // Unplugged.
-            phoneWasPlugged = false;
-            phoneFullNotifiedForPlug = false;
-            phoneSawActiveChargingInPlugSession = false;
-            maxLevelInPlugSession = -1;
-            colorosLimitReachedSinceMs = -1L;
-            standardFullNotChargingSinceMs = -1L;
-            genericNotChargingSinceMs = -1L;
+            resetPhoneCharging();
 
             if (level >= resetLowAt) {
                 phoneLowNotified = false;
@@ -281,6 +296,10 @@ public final class BatteryAlertPolicy {
             return null;
         }
         int resetLowAt = hysteresisResetLevel(lowThreshold);
+        if (watchLowThreshold != lowThreshold) {
+            watchLowThreshold = lowThreshold;
+            watchLowNotified = !charging && level <= lowThreshold;
+        }
         int target = WatchLinkPrefs.clampBatteryChargeThreshold(chargeThreshold);
         if (watchChargeThreshold != target) {
             // Treat a settings change as a fresh baseline, not a battery crossing. Keep low state.

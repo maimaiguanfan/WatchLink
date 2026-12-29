@@ -11,7 +11,7 @@ import android.widget.TextView;
 
 import java.lang.reflect.Method;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -31,13 +31,13 @@ final class NativeDetailRules {
     private static final Map<View, Session> ACTIVE = new IdentityHashMap<>();
     private static boolean checkingText;
 
-    static void install(XposedInterface framework) {
+    static void install(Hooks framework) {
         // RecyclerView can attach a recycled row while scrolling without a root layout.
         try {
             Method attach = ViewGroup.class.getDeclaredMethod("attachViewToParent",
                     View.class, int.class, ViewGroup.LayoutParams.class);
-            framework.hook(attach).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(attach,
+                    chain -> {
                         Object result = chain.proceed();
                         markDirty((View) chain.getThisObject());
                         return result;
@@ -49,8 +49,8 @@ final class NativeDetailRules {
         try {
             Method setText = TextView.class.getDeclaredMethod("setText", CharSequence.class,
                     TextView.BufferType.class, boolean.class, int.class);
-            framework.hook(setText).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(setText,
+                    chain -> {
                         if (checkingText || ACTIVE.isEmpty()
                                 || Looper.myLooper() != Looper.getMainLooper()) {
                             return chain.proceed();

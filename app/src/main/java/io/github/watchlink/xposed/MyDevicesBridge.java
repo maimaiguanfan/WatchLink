@@ -12,6 +12,7 @@ import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.compat.HostContract;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.validation.PendingBroadcasts;
 import io.github.watchlink.alarm.probe.SenderVerifier;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit;
  */
 @RequiresApi(34)
 final class MyDevicesBridge {
+    private final PendingBroadcasts broadcasts = new PendingBroadcasts();
     private static final String VIRTUAL_PKG = BuildConfig.APPLICATION_ID;
     private static final String CACHE_PREFS = BuildConfig.APPLICATION_ID + ".mydevices_card_cache_v1";
 
@@ -202,6 +204,7 @@ final class MyDevicesBridge {
     }
 
     void close() {
+        broadcasts.close();
         active = false;
         if (controlCenter != null) controlCenter.close();
         HostSettings s = settings;
@@ -759,43 +762,37 @@ final class MyDevicesBridge {
                         return;
                     }
                     PendingResult pending = goAsync();
-                    try {
-                        worker.execute(() -> {
-                            try {
-                                if (!active || !SenderVerifier.verifyReminderSender(ctx, TargetProfile.HEALTH, uid, pkg)) {
-                                    return;
-                                }
-                                MyDevicesCardCodec.CardSnapshot snap = MyDevicesWire.fromSyncIntent(intent);
-                                if (snap == null) return;
-                                var previous = latestSnapshot;
-                                CachedIcon previousIcon = customIcon;
-                                latestSnapshot = snap;
-                                byte[] iconPng = intent.getByteArrayExtra(MyDevicesWire.EXTRA_ICON_PNG);
-                                String iconHash = intent.getStringExtra(MyDevicesWire.EXTRA_ICON_HASH);
-                                if (iconPng != null && iconHash != null) {
-                                    persistCustomIcon(snap.deviceId(), iconPng, iconHash);
-                                } else if (intent.getBooleanExtra(MyDevicesWire.EXTRA_ICON_CLEAR, false)
-                                        || previousIcon != null && !previousIcon.availableOnWorker()) {
-                                    clearCachedIcon();
-                                }
-                                writeCachedSnapshot(snap);
-                                if (isCardEnabled()) {
-                                    syncConfigMap(true);
-                                    pushObserverStateLocked();
-                                    if (controlCenter != null && (previous == null || !previous.deviceId().equals(snap.deviceId())
-                                            || previous.batteryPercent()!=snap.batteryPercent() || previous.charging()!=snap.charging()
-                                            || previous.connected()!=snap.connected() || !previous.watchName().equals(snap.watchName())
-                                            || previousIcon != customIcon)) controlCenter.snapshotChanged();
-                                    ProbeLog.info("MYDEVICES_CARD_UPDATED source=MY_DEVICES");
-                                }
-                            } catch (RuntimeException ignored) {
-                            } finally {
-                                pending.finish();
+                    broadcasts.execute(worker, pending::finish, () -> {
+                        try {
+                            if (!active || !SenderVerifier.verifyReminderSender(ctx, TargetProfile.HEALTH, uid, pkg)) {
+                                return;
                             }
-                        });
-                    } catch (RuntimeException shuttingDown) {
-                        pending.finish();
-                    }
+                            MyDevicesCardCodec.CardSnapshot snap = MyDevicesWire.fromSyncIntent(intent);
+                            if (snap == null) return;
+                            var previous = latestSnapshot;
+                            CachedIcon previousIcon = customIcon;
+                            latestSnapshot = snap;
+                            byte[] iconPng = intent.getByteArrayExtra(MyDevicesWire.EXTRA_ICON_PNG);
+                            String iconHash = intent.getStringExtra(MyDevicesWire.EXTRA_ICON_HASH);
+                            if (iconPng != null && iconHash != null) {
+                                persistCustomIcon(snap.deviceId(), iconPng, iconHash);
+                            } else if (intent.getBooleanExtra(MyDevicesWire.EXTRA_ICON_CLEAR, false)
+                                    || previousIcon != null && !previousIcon.availableOnWorker()) {
+                                clearCachedIcon();
+                            }
+                            writeCachedSnapshot(snap);
+                            if (isCardEnabled()) {
+                                syncConfigMap(true);
+                                pushObserverStateLocked();
+                                if (controlCenter != null && (previous == null || !previous.deviceId().equals(snap.deviceId())
+                                        || previous.batteryPercent()!=snap.batteryPercent() || previous.charging()!=snap.charging()
+                                        || previous.connected()!=snap.connected() || !previous.watchName().equals(snap.watchName())
+                                        || previousIcon != customIcon)) controlCenter.snapshotChanged();
+                                ProbeLog.info("MYDEVICES_CARD_UPDATED source=MY_DEVICES");
+                            }
+                        } catch (RuntimeException ignored) {
+                        }
+                    });
                 }
             };
             ctx.registerReceiver(r, new IntentFilter(MyDevicesWire.ACTION_SYNC), Context.RECEIVER_EXPORTED);

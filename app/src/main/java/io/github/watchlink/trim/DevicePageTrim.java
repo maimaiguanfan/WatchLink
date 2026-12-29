@@ -15,7 +15,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.trim.HealthTrimBridge.Hooks;
 
 /**
  * Pure native 0ms Device tab trimming + VMall preload suppression +
@@ -85,7 +85,7 @@ final class DevicePageTrim {
         this.hostVersion = hostVersion;
     }
 
-    void install(XposedInterface framework, ClassLoader loader) {
+    void install(Hooks framework, ClassLoader loader) {
         hookNewDeviceParent(framework, loader);
         hookArkuiDevice(framework, loader);
         hookDelegates(framework, loader);
@@ -95,25 +95,25 @@ final class DevicePageTrim {
         TrimLog.mark("DEVICE_PAGE_READY");
     }
 
-    private void hookNewDeviceParent(XposedInterface framework, ClassLoader loader) {
+    private void hookNewDeviceParent(Hooks framework, ClassLoader loader) {
         try {
             Class<?> cls = Class.forName(HOME + "device.NewDeviceFragment", false, loader);
             Executable onCreateView = cls.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (res instanceof View) {
                             View root = (View) res;
                             applyParentHeader(root);
-                            attachParentHeaderGuard(root);
+                            config.observeLayout(TrimConfig.Area.DEVICE, root, this::applyParentHeader);
                         }
                         return res;
                     });
             try {
                 Executable onResume = cls.getMethod("onResume");
-                framework.hook(onResume).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(onResume,
+                        chain -> {
                             Object res = chain.proceed();
                             if (cls.isInstance(chain.getThisObject())) {
                                 View v = getFragmentView(chain.getThisObject());
@@ -128,26 +128,13 @@ final class DevicePageTrim {
         }
     }
 
-    private void attachParentHeaderGuard(View root) {
-        if (root.getTag(0x7F0A9905) != null) return;
-        root.setTag(0x7F0A9905, Boolean.TRUE);
-        android.view.ViewTreeObserver vto = root.getViewTreeObserver();
-        if (vto != null && vto.isAlive()) {
-            vto.addOnGlobalLayoutListener(() -> {
-                if (config.isEnabled()) {
-                    applyParentHeader(root);
-                }
-            });
-        }
-    }
-
-    private void hookArkuiDevice(XposedInterface framework, ClassLoader loader) {
+    private void hookArkuiDevice(Hooks framework, ClassLoader loader) {
         try {
             Class<?> cls = Class.forName(HOME + "devicearkui.ArkuiDeviceFragment", false, loader);
             Executable onCreateView = cls.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (res instanceof View) {
                             ensureOpaqueBackground((View) res);
@@ -156,8 +143,8 @@ final class DevicePageTrim {
                         return res;
                     });
             Executable onResume = cls.getMethod("onResume");
-            framework.hook(onResume).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onResume,
+                    chain -> {
                         Object res = chain.proceed();
                         if (cls.isInstance(chain.getThisObject())) {
                             View v = getFragmentView(chain.getThisObject());
@@ -173,14 +160,14 @@ final class DevicePageTrim {
         }
     }
 
-    private void hookDelegates(XposedInterface framework, ClassLoader loader) {
+    private void hookDelegates(Hooks framework, ClassLoader loader) {
         try {
             Class<?> base = Class.forName(
                     HOME + "devicearkui.delegate.BaseViewDelegate", false, loader);
             Executable obtainView = base.getDeclaredMethod(
                     "obtainView", LayoutInflater.class, ViewGroup.class);
-            framework.hook(obtainView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(obtainView,
+                    chain -> {
                         Object res = chain.proceed();
                         if (!(res instanceof View) || !config.isEnabled()) return res;
                         View view = (View) res;
@@ -228,13 +215,13 @@ final class DevicePageTrim {
         return null;
     }
 
-    private void hookVMallSuppression(XposedInterface framework, ClassLoader loader) {
+    private void hookVMallSuppression(Hooks framework, ClassLoader loader) {
         try {
             Class<?> vmall = Class.forName(HOME + "device.VMallFragment", false, loader);
             Executable onCreateView = vmall.getDeclaredMethod(
                     "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-            framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(onCreateView,
+                    chain -> {
                         if (isStoreHidden()) {
                             View placeholder = new View(config.app());
                             placeholder.setVisibility(View.GONE);
@@ -245,8 +232,7 @@ final class DevicePageTrim {
             if (hostVersion == HealthTrimModule.VERIFIED_HOST_VERSION) {
                 try {
                     Method initWeb = vmall.getDeclaredMethod("c");
-                    framework.hook(initWeb).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(chain -> isStoreHidden() ? null : chain.proceed());
+                    framework.hook(initWeb, chain -> isStoreHidden() ? null : chain.proceed());
                 } catch (NoSuchMethodException ignored) {
                 }
             }
@@ -261,7 +247,7 @@ final class DevicePageTrim {
                 || config.layout("hide.device.tab.store");
     }
 
-    private void hookLegacyDeviceFragments(XposedInterface framework, ClassLoader loader) {
+    private void hookLegacyDeviceFragments(Hooks framework, ClassLoader loader) {
         String[] legacyFragments = {
                 HOME + "device.DeviceFragment",
                 HOME + "device.CardDeviceFragment"
@@ -271,8 +257,8 @@ final class DevicePageTrim {
                 Class<?> cls = Class.forName(name, false, loader);
                 Executable onCreateView = cls.getDeclaredMethod(
                         "onCreateView", LayoutInflater.class, ViewGroup.class, Bundle.class);
-                framework.hook(onCreateView).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(onCreateView,
+                        chain -> {
                             Object res = chain.proceed();
                             if (res instanceof View) {
                                 ensureOpaqueBackground((View) res);
@@ -281,8 +267,8 @@ final class DevicePageTrim {
                             return res;
                         });
                 Executable onResume = cls.getMethod("onResume");
-                framework.hook(onResume).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
+                framework.hook(onResume,
+                        chain -> {
                             Object res = chain.proceed();
                             if (cls.isInstance(chain.getThisObject())) {
                                 View v = getFragmentView(chain.getThisObject());
@@ -295,14 +281,13 @@ final class DevicePageTrim {
         }
     }
 
-    private void hookHmsStatusBarGuard(XposedInterface framework, ClassLoader loader) {
+    private void hookHmsStatusBarGuard(Hooks framework, ClassLoader loader) {
         try {
             Class<?> pickerUtil = Class.forName(
                     "com.huawei.hms.support.picker.common.AccountPickerUtil", false, loader);
             for (Method m : pickerUtil.getDeclaredMethods()) {
                 if ("setStatusBarColor".equals(m.getName())) {
-                    framework.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(chain -> isStoreHidden() ? null : chain.proceed());
+                    framework.hook(m, chain -> isStoreHidden() ? null : chain.proceed());
                 }
             }
         } catch (ReflectiveOperationException ignored) {
@@ -310,8 +295,8 @@ final class DevicePageTrim {
         try {
             Class<?> windowCls = Class.forName("com.android.internal.policy.PhoneWindow", false, loader);
             Executable setStatus = windowCls.getDeclaredMethod("setStatusBarColor", int.class);
-            framework.hook(setStatus).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(setStatus,
+                    chain -> {
                         Object win = chain.getThisObject();
                         if (win instanceof android.view.Window && isStoreHidden()
                                 && isSilentAuthWindow((android.view.Window) win)) {
@@ -322,8 +307,8 @@ final class DevicePageTrim {
                         return chain.proceed();
                     });
             Executable setNav = windowCls.getDeclaredMethod("setNavigationBarColor", int.class);
-            framework.hook(setNav).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
+            framework.hook(setNav,
+                    chain -> {
                         Object win = chain.getThisObject();
                         if (win instanceof android.view.Window && isStoreHidden()
                                 && isSilentAuthWindow((android.view.Window) win)) {
@@ -386,17 +371,7 @@ final class DevicePageTrim {
             for (int i = 0; i < container.getChildCount(); i++) {
                 applyArkuiChild(container.getChildAt(i));
             }
-            if (container.getTag(0x7F0A9906) == null) {
-                container.setTag(0x7F0A9906, Boolean.TRUE);
-                container.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
-                    @Override
-                    public void onChildViewAdded(View parent, View child) {
-                        if (config.isEnabled()) applyArkuiChild(child);
-                    }
-                    @Override
-                    public void onChildViewRemoved(View parent, View child) {}
-                });
-            }
+            config.observeLayout(TrimConfig.Area.DEVICE, container, this::applyArkuiTree);
         }
         applyAddDeviceGuard(root);
         applyLegacyIds(root);
@@ -418,14 +393,9 @@ final class DevicePageTrim {
         View empty = find(root, "ll_tab_device_empty");
         if (empty != null) {
             collapseView(empty);
-            if (empty.getTag(0x7F0A9901) == null) {
-                empty.setTag(0x7F0A9901, Boolean.TRUE);
-                empty.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
-                    if (config.layout("hide.device.add_device") && v.getVisibility() != View.GONE) {
-                        collapseView(v);
-                    }
-                });
-            }
+            config.observeLayout(TrimConfig.Area.DEVICE, empty, view -> {
+                if (config.layout("hide.device.add_device")) collapseView(view);
+            });
         }
         View card = find(root, "device_card");
         if (card instanceof ViewGroup && find(card, "device_card_normal") != null) {

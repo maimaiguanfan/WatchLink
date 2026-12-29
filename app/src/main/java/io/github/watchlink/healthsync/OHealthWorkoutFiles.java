@@ -9,7 +9,16 @@ import org.json.JSONObject;
 public final class OHealthWorkoutFiles {
     private static final String PROTO="com.heytap.health.protocol.fitness.FitnessProtoV2$";
     private final ClassLoader loader;private final Method write,read;
-    public OHealthWorkoutFiles(ClassLoader loader,Map<String,String> symbols)throws Exception {this.loader=loader;write=method(symbols.get("SportFileWrite"),String.class,byte[].class);read=method(symbols.get("SportFileRead"),String.class);}
+    public OHealthWorkoutFiles(ClassLoader loader,Map<String,String> symbols)throws Exception {
+        this.loader=loader;
+        write=method(symbols.get("SportFileWrite"),String.class,byte[].class);
+        read=method(symbols.get("SportFileRead"),String.class);
+        if (write.getDeclaringClass() != read.getDeclaringClass() || write.getReturnType() != String.class
+                || !java.lang.reflect.Modifier.isStatic(write.getModifiers()) || !java.lang.reflect.Modifier.isStatic(read.getModifiers())
+                || read.getReturnType() != Class.forName("com.heytap.databaseengine.model.OneTimeSport", false, loader)
+                || read.getReturnType().getMethod("getData").getReturnType() != String.class)
+            throw new NoSuchMethodException("WORKOUT_FILE_CONTRACT_UNAVAILABLE");
+    }
     private Method method(String ref,Class<?>...args)throws Exception {if(ref==null)throw new IllegalStateException("WORKOUT_FILE_CONTRACT_UNAVAILABLE");String[] p=ref.split("#");Method m=Class.forName(p[0],false,loader).getDeclaredMethod(p[1],args);m.setAccessible(true);return m;}
     private Object builder(String name)throws Exception{return Class.forName(PROTO+name,false,loader).getMethod("newBuilder").invoke(null);}
     private static void add(Object builder,String field,List<?> values)throws Exception{HostDatabase.call(builder,"addAll"+field,new Class<?>[]{Iterable.class},values);}

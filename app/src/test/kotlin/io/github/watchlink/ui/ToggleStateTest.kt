@@ -2,6 +2,7 @@ package io.github.watchlink.ui
 
 import io.github.watchlink.healthsync.HealthSyncConfig
 import io.github.watchlink.setup.HealthPurificationConfig
+import io.github.watchlink.setup.HealthTrimConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.SettingsSnapshot
 import io.github.watchlink.setup.WatchLinkPrefs
@@ -54,6 +55,16 @@ class ToggleStateTest {
             false, false, absent, settings)
     }
 
+    @Test fun individualTrimRuleCountsOnlyWhileEnabled() {
+        val enabled = WatchLinkUiState(scope = view(SettingsSnapshot.read(mapOf(
+            HealthTrimConfig.ENABLED to true,
+            HealthTrimConfig.itemPrefKey("hide.mine.vip") to true,
+        ))))
+        assertEquals(1, enabled.healthTrim.activeRuleCount())
+        val off = enabled.copy(pendingToggles = mapOf(HealthTrimConfig.ENABLED to false))
+        assertEquals(off.enabledFeatureCount + 1, enabled.enabledFeatureCount)
+    }
+
     @Test fun everyFeatureUsesItsOwnKeyAndTheSamePendingAndRollbackRules() {
         for ((key, checked) in toggles) {
             val saved = WatchLinkUiState(scope = view(SettingsSnapshot.read(mapOf(key to true))))
@@ -99,7 +110,7 @@ class ToggleStateTest {
         for ((reason, hint) in mapOf(
             "MASTER_DENIED" to "通知总开关", "APP_DENIED" to "对应应用", "ORIGIN_DENIED" to "发布通知",
             "ACCESS_UNAVAILABLE" to "未能读取", "QUIET" to "静音", "SUBMITTED" to "已提交",
-            "PENDING_RETRY" to "重试",
+            "PENDING_RETRY" to "重试", "SOURCE_DISABLED" to "来源应用",
         )) {
             val reply = HealthHostControl.Reply(
                 true, true, false, true, true, true, "CACHE",

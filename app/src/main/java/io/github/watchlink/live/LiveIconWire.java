@@ -7,11 +7,11 @@ import java.util.Set;
 
 /**
  * Wire format for the on-demand official card icon channel between the WatchLink UI and the
- * UMS process. Both ends share one RemotePreferences group:
+ * UMS process. Only the request uses RemotePreferences:
  *
  * <ul>
  *   <li>request  ({@code live_icon_request_v1}): {@code {"req":"<nonce>","sid":"<serviceId>"}}</li>
- *   <li>response ({@code live_icon_response_v1}):
+ *   <li>response (registered-only broadcast):
  *       {@code {"req":"...","sid":"...","mime":"image/webp","data":"<base64>"}} or
  *       {@code {"req":"...","sid":"...","error":"NOT_FOUND"}}</li>
  * </ul>
@@ -189,7 +189,7 @@ public final class LiveIconWire {
     }
 
     /**
-     * Decodes a response written to the shared preference. Returns null only when the frame
+     * Decodes a response from the running UMS host. Returns null only when the frame
      * itself is untrustworthy (malformed JSON or invalid request/source ids); otherwise a
      * well-formed error or invalid payload is reported as an unsuccessful response.
      */

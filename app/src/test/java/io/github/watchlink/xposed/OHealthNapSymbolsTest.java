@@ -12,6 +12,15 @@ public class OHealthNapSymbolsTest {
     private static final Map<String, String> EXPECTED = Map.of("callback", "j60.k0#m", "start", "f60.n#b",
             "end", "f60.n#a", "visible", "j60.t0#y", "style", "j60.t0#n");
 
+    private static final Map<String, String> EXPECTED_613 = Map.of("callback", "s20.k0#m", "start", "o20.n#b",
+            "end", "o20.n#a", "visible", "s20.t0#y", "style", "s20.t0#n");
+
+    @Test public void verifies613NapCard() {
+        String apk = System.getenv("WATCHLINK_OHEALTH_61304_APK");
+        Assume.assumeNotNull(apk);
+        assertEquals(EXPECTED_613, OHealthNapSymbols.scan(apk));
+    }
+
     @Test public void verifiesObfuscatedNativeContractFromRealApkAndReplacesStaleCache() {
         String apk = System.getenv("WATCHLINK_OHEALTH_APK");
         Assume.assumeNotNull(apk);
@@ -20,9 +29,10 @@ public class OHealthNapSymbolsTest {
         var stale = new HashMap<>(EXPECTED);
         stale.put("end", "f60.n#b");
         cache.write(ApkSymbolCache.fingerprint("nap-v2", sources), stale);
-        assertEquals(EXPECTED, OHealthNapSymbols.resolve(cache, sources));
-        assertEquals(EXPECTED, cache.read(ApkSymbolCache.fingerprint("nap-v2", sources)));
-        assertEquals(EXPECTED, OHealthNapSymbols.resolve(cache, sources));
+        var found = OHealthNapSymbols.resolve(cache, sources);
+        assertTrue(found.toString(), found.equals(EXPECTED) || found.equals(EXPECTED_613));
+        assertEquals(found, cache.read(ApkSymbolCache.fingerprint("nap-v2", sources)));
+        assertEquals(found, OHealthNapSymbols.resolve(cache, sources));
     }
 
     @Test public void missingHostAndMismatchedOwnersFailClosed() {

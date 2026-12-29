@@ -1,7 +1,6 @@
 package io.github.watchlink.ui
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import io.github.watchlink.BuildConfig
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.healthsync.HealthSyncConfig
+import io.github.watchlink.live.AndroidIconDownscaler
 import io.github.watchlink.live.LiveIconWire
 import io.github.watchlink.live.SourceGate
 import io.github.watchlink.notify.DisconnectNotificationQueue
@@ -482,7 +482,9 @@ internal data class WatchLinkUiState(
             effectiveSleepStopVideoEnabled,
             effectiveMyDevicesCardEnabled,
             effectiveWifiAutoEnabled,
-        ).count { it } + purification.uiEnabledCount() + healthTrim.uiEnabledCount()
+        ).count { it } + purification.uiEnabledCount() + healthTrim.let {
+            if (it.activeRuleCount() == 0) 0 else it.uiEnabledCount().coerceAtLeast(1)
+        }
 }
 
 internal enum class WatchLinkPage(val title: String) {
@@ -519,7 +521,7 @@ internal fun WatchLinkScreen(
     onIndependentDeliveryEnable: (Boolean) -> Unit,
     onGameFlashbackEnable: (Boolean) -> Unit,
     onGameFlashbackLeadSec: (Int) -> Unit,
-    onLiveSourceGate: (String, Boolean) -> Unit,
+    onLiveSourceGate: (String, SourceGate) -> Unit,
     onLiveSourceScope: (LiveSourceScope) -> Unit,
     onLiveSourceIconRequest: (String) -> Unit,
     onPurificationSwitches: (List<String>, Boolean) -> Unit,
@@ -1068,7 +1070,7 @@ private fun LazyListScope.livePage(
 
 private fun LazyListScope.liveSourcesPage(
     state: WatchLinkUiState,
-    onLiveSourceGate: (String, Boolean) -> Unit,
+    onLiveSourceGate: (String, SourceGate) -> Unit,
     onLiveSourceScope: (LiveSourceScope) -> Unit,
     onLiveSourceIconRequest: (String) -> Unit,
 ) {
@@ -1080,7 +1082,7 @@ private fun LazyListScope.liveSourcesPage(
 @Composable
 private fun LiveSourcesContent(
     state: WatchLinkUiState,
-    onLiveSourceGate: (String, Boolean) -> Unit,
+    onLiveSourceGate: (String, SourceGate) -> Unit,
     onLiveSourceScope: (LiveSourceScope) -> Unit,
     onLiveSourceIconRequest: (String) -> Unit,
 ) {
@@ -1103,7 +1105,7 @@ private fun LiveSourcesContent(
             showAll = showAll,
         )
     }
-    val canEditScope = remoteReady && !sources.savingScope
+    val canEditScope = remoteReady && !sources.savingScope && sources.pending.isEmpty()
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionTitle("同步范围")
@@ -1132,6 +1134,12 @@ private fun LiveSourcesContent(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
+        Text(
+            text = "单独开启后，即使华为运动健康未允许该应用或代发应用的普通通知，也能同步实况窗。通知总开关仍须开启。点「恢复默认」可撤销单独设置。",
+            fontSize = 12.sp,
+            color = InterfaceColors.onSurfaceVariantSummary,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
         TextField(
             value = query,
             onValueChange = { query = it.replace("\n", " ").take(64) },
@@ -1183,9 +1191,9 @@ private fun LiveSourcesContent(
                         val expanded = expandable && expandedRow == rowId
                         val iconBase64 = sid?.let { sources.officialIcons[it] }
                         val iconBitmap = remember(iconBase64) { iconBase64?.let(::decodeLiveIconBitmap) }
-                        val iconLoaded = iconBase64 != null
+                        val iconLoaded = iconBitmap != null
                         val iconLoading = sid != null && (sources.iconTask?.sid == sid || sid in sources.iconQueue)
-                        val iconFailed = sid != null && sid in sources.iconFailed
+                        val iconFailed = (sid != null && sid in sources.iconFailed) || (iconBase64 != null && !iconLoaded)
                         LaunchedEffect(expanded, remoteReady, sid, iconLoaded, iconFailed) {
                             if (expanded && remoteReady && !iconLoaded && !iconFailed) {
                                 onLiveSourceIconRequest(sid)
@@ -1198,12 +1206,14 @@ private fun LiveSourcesContent(
                             expandable = expandable,
                             expanded = expanded,
                             iconBitmap = iconBitmap,
-                            iconPayload = iconLoaded,
                             iconLoading = iconLoading,
                             iconFailed = iconFailed,
                             remoteReady = remoteReady,
                             onToggleExpand = { expandedRow = if (expanded) "" else rowId },
-                            onCheckedChange = { checked -> gateKey?.let { onLiveSourceGate(it, checked) } },
+                            onCheckedChange = { checked ->
+                                gateKey?.let { onLiveSourceGate(it, if (checked) SourceGate.ON else SourceGate.OFF) }
+                            },
+                            onReset = { gateKey?.let { onLiveSourceGate(it, SourceGate.UNSET) } },
                         )
                     }
                 }
@@ -1229,12 +1239,12 @@ private fun LiveSourceSwitchRow(
     expandable: Boolean,
     expanded: Boolean,
     iconBitmap: ImageBitmap?,
-    iconPayload: Boolean,
     iconLoading: Boolean,
     iconFailed: Boolean,
     remoteReady: Boolean,
     onToggleExpand: () -> Unit,
     onCheckedChange: (Boolean) -> Unit,
+    onReset: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -1269,6 +1279,20 @@ private fun LiveSourceSwitchRow(
             }
             Switch(checked = row.checked, enabled = enabled, onCheckedChange = onCheckedChange)
         }
+        if (row.gate != SourceGate.UNSET && !busy) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (row.gate == SourceGate.ON) "已单独允许" else "已单独关闭",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 12.sp,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                )
+                TextButton("恢复默认", onReset, enabled = enabled)
+            }
+        }
         AnimatedVisibility(visible = expanded) {
             Column(
                 modifier = Modifier
@@ -1287,7 +1311,6 @@ private fun LiveSourceSwitchRow(
                 Text(
                     text = when {
                         iconBitmap != null -> "已加载官方图标（来自智慧服务卡包）"
-                        iconPayload -> "官方图标不可用，已使用本地矢量图标"
                         iconLoading -> "正在向智慧服务请求官方图标…"
                         iconFailed -> "官方图标不可用，已使用本地矢量图标"
                         !remoteReady -> "需连接 LSPosed 远程配置后才能请求官方图标"
@@ -1326,7 +1349,7 @@ private fun decodeLiveIconBitmap(base64: String): ImageBitmap? = runCatching {
     val bytes = java.util.Base64.getDecoder().decode(base64)
     if (bytes.isEmpty() || bytes.size > LiveIconWire.MAX_BINARY_BYTES) return@runCatching null
     if (LiveIconWire.sniffMime(bytes).isEmpty()) return@runCatching null
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    AndroidIconDownscaler.decodeBounded(bytes)?.asImageBitmap()
 }.getOrNull()
 
 private fun appLabelResolver(context: Context): LiveAppResolver {
@@ -2887,6 +2910,7 @@ private fun liveSupportSimple(health: HealthHostControl.Reply?): String = when {
 }
 
 private fun liveSkipReason(result: String?): String? = when (result) {
+    "SOURCE_DISABLED" -> "来源应用已关闭或未在同步范围内"
     "MASTER_DENIED" -> "请检查华为运动健康的通知总开关"
     "APP_DENIED" -> "对应应用未通过通知检查。请在华为运动健康允许该应用通知"
     "ORIGIN_DENIED" -> "发布通知的应用未通过检查。请在华为运动健康允许该来源的通知"
@@ -3439,7 +3463,7 @@ private fun LazyListScope.healthTrimPage(
     val canSave = state.scope?.remotePrefsSupported() == true && !state.healthTrimSaving
     val healthVersion = state.checks?.healthVersion
     val versionMismatch = healthVersion != null && healthVersion != HealthTrimConfig.VERIFIED_HEALTH_VERSION
-    val enabledGroups = config.uiEnabledCount()
+    val activeRules = config.activeRuleCount()
     val allEnabled = config.enabled() && config.allGroupsEnabled()
     val anyEnabled = config.anyGroupEnabled()
     val allKeys = HealthTrimConfig.SWITCH_KEYS
@@ -3448,8 +3472,7 @@ private fun LazyListScope.healthTrimPage(
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
                 title = when {
-                    allEnabled -> "已开启全部界面精简"
-                    anyEnabled -> "已开启 $enabledGroups / ${HealthTrimConfig.UI_GROUP_COUNT} 项界面精简"
+                    activeRules > 0 -> "已启用 $activeRules 条界面精简规则"
                     config.enabled() -> "界面精简已开启，尚未选择范围"
                     else -> "界面精简（未开启）"
                 },
@@ -3461,10 +3484,10 @@ private fun LazyListScope.healthTrimPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!allEnabled) {
-                    TextButton("全部开启", { onSwitches(allKeys, true) }, enabled = canSave)
+                    TextButton("开启所有分组", { onSwitches(allKeys, true) }, enabled = canSave)
                 }
                 if (config.enabled() || anyEnabled) {
-                    TextButton("全部关闭", { onSwitches(allKeys, false) }, enabled = canSave)
+                    TextButton("关闭总开关及分组", { onSwitches(allKeys, false) }, enabled = canSave)
                 }
             }
             if (versionMismatch) {

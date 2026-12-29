@@ -16,7 +16,7 @@ import io.github.watchlink.live.CatalogSnapshot;
 import io.github.watchlink.live.CatalogTransport;
 import io.github.watchlink.live.LiveIconService;
 import io.github.watchlink.live.LiveIconWire;
-import io.github.watchlink.live.LiveIconResponseReceiver;
+import io.github.watchlink.validation.DailyAlarmWire;
 import io.github.watchlink.live.LiveGateKey;
 import io.github.watchlink.live.LiveGatePolicy;
 import io.github.watchlink.live.LiveWindowPayload;
@@ -31,9 +31,10 @@ import io.github.watchlink.live.LiveRefreshWire;
 import io.github.watchlink.live.PantanalFluidParser;
 import io.github.watchlink.live.UpkScanner;
 import java.lang.reflect.Method;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Channel B Fluid Cloud observer inside com.oplus.pantanal.ums (ColorOS Pantanal UMS).
@@ -59,18 +60,19 @@ final class UmsFluidBridge {
     // Cards whose display package is generic (no learned ownership): gateKey -> title, for the UI list.
     private final java.util.LinkedHashMap<String, String> observedUnknown = new java.util.LinkedHashMap<>();
     private static final int MAX_OBSERVED_UNKNOWN = 24;
-    private static final long CATALOG_PUBLISH_DEBOUNCE_MS = 15_000L;
-    // Cheap fingerprint checks every few minutes (and after card events) pick up new upk files;
-    // UpkScanner still throttles actual rescans of an unchanged store to the 6h interval.
-    private static final long CATALOG_SCAN_CHECK_MS = 5 * 60_000L;
+    // Check on capture or an explicit foreground request. No periodic wake-up for the catalog.
     private static final long CATALOG_SCAN_REQUEST_MIN_MS = 30_000L;
     private volatile long lastCatalogScanRequestAt = Long.MIN_VALUE / 2;
     private UpkScanner upkScanner;
-    private CatalogTransport catalogTransport;
     private final LiveIconService iconService = new LiveIconService();
     private final LiveIconService.Downscaler iconDownscaler = new AndroidIconDownscaler();
-    private java.util.concurrent.ScheduledFuture<?> catalogScanTask;
-    private java.util.concurrent.ScheduledFuture<?> catalogPublishTask;
+    // ZIP reads and image decoding must never queue ahead of time-sensitive pushes or refreshes.
+    private final ThreadPoolExecutor catalogWorker = new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(32), r -> {
+                Thread t = new Thread(r, "WatchLink-ums-catalog");
+                t.setDaemon(true);
+                return t;
+            }, new ThreadPoolExecutor.DiscardPolicy());
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
         Thread t = new Thread(r, "WatchLink-ums-fluid");
         t.setDaemon(true);
@@ -103,9 +105,13 @@ final class UmsFluidBridge {
     void install(AlarmObserverInstaller installer, HostStartupCapture early) {
         startup = early;
         LiveSourceLedger.install(new NoBackupLedgerBackend(app));
+        LiveSourceLedger.setLearningEnabled(settings.isLiveWindowEnabled());
         installCatalogPipeline();
         UpkScanner.setProfileEnabled(settings.liveUpkProfileEnabled());
-        settings.onUpkProfileEnabledChanged(enabled -> UpkScanner.setProfileEnabled(Boolean.TRUE.equals(enabled)));
+        settings.onUpkProfileEnabledChanged(enabled -> {
+            UpkScanner.setProfileEnabled(Boolean.TRUE.equals(enabled));
+            if (installed && settings.isLiveWindowEnabled()) scheduleDecisionSync(DEBOUNCE_SYNC_MS);
+        });
         resolveProtoParsers(installer);
 
         ApkSymbolCache cache = new ApkSymbolCache(app, "ums");
@@ -121,14 +127,24 @@ final class UmsFluidBridge {
         settings.onLiveSourceGateChanged(key -> worker.execute(() -> {
             if (installed && anyLiveFeatureEnabled()) scheduleDecisionSync(100L);
         }));
-        settings.onLiveIconRequested(request -> worker.execute(() -> handleLiveIconRequestOnWorker(request)));
+        settings.onLiveIconRequested(request -> catalogWorker.execute(() -> handleLiveIconRequestOnWorker(request)));
+        settings.onCatalogRequested(token -> worker.execute(() -> {
+            if (!installed || !DailyAlarmWire.isRun(token)) return;
+            // This map belongs to the capture worker. Pass an immutable copy to the I/O worker.
+            var observed = observedUnknown.entrySet().stream()
+                    .map(item -> new CatalogSnapshot.Observed(item.getKey(), item.getValue())).toList();
+            catalogWorker.execute(() -> replyCatalogOnWorker(token, observed));
+        }));
         settings.onLiveWindowChanged(enabled -> {
+            LiveSourceLedger.setLearningEnabled(Boolean.TRUE.equals(enabled));
             if (Boolean.TRUE.equals(enabled)) {
                 scheduleDecisionSync(100L);
             } else {
                 worker.execute(() -> {
                     tracker.closeSourceGroup(false);
                     sourcesState.clearGroup(false);
+                    observedUnknown.clear();
+                    legacyAliases.clear();
                 });
             }
         });
@@ -160,14 +176,19 @@ final class UmsFluidBridge {
         if (anyLiveFeatureEnabled()) {
             scheduleDecisionSync(1_000L);
         }
-        if (catalogScanTask != null) catalogScanTask.cancel(false);
-        catalogScanTask = worker.scheduleWithFixedDelay(() -> {
-            if (installed) runCatalogScanOnWorker();
-        }, 1_000L, CATALOG_SCAN_CHECK_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        requestCatalogScan();
     }
 
     private boolean anyLiveFeatureEnabled() {
         return settings.isLiveWindowEnabled() || settings.isGameFlashbackEnabled();
+    }
+
+    /** Recheck on the worker after startup or a settings reset, even without a per-key callback. */
+    private boolean prepareCaptureOnWorker() {
+        if (!installed) return false;
+        boolean live = settings.isLiveWindowEnabled();
+        LiveSourceLedger.setLearningEnabled(live);
+        return live || settings.isGameFlashbackEnabled();
     }
 
     private boolean isPayloadEnabled(LiveWindowPayload payload) {
@@ -181,6 +202,7 @@ final class UmsFluidBridge {
         settings.onLiveWindowChanged(null);
         settings.onLiveSourceGateChanged(null);
         settings.onLiveIconRequested(null);
+        settings.onCatalogRequested(null);
         settings.onGameFlashbackChanged(null);
         decisionSync.close();
         if (decisionObserver != null) {
@@ -190,8 +212,7 @@ final class UmsFluidBridge {
         }
         if (startup != null) { startup.close(); startup = null; }
         pendingUpdates.close();
-        if (catalogScanTask != null) { catalogScanTask.cancel(false); catalogScanTask = null; }
-        if (catalogPublishTask != null) { catalogPublishTask.cancel(false); catalogPublishTask = null; }
+        catalogWorker.shutdownNow();
         tracker.closeAll();
         sourcesState.clear();
         legacyAliases.clear();
@@ -222,17 +243,16 @@ final class UmsFluidBridge {
             };
             upkScanner = new UpkScanner(UpkScanner.storeDir(app.getFilesDir()), state,
                     System::currentTimeMillis, UpkScanner.RESCAN_INTERVAL_MS);
-            catalogTransport = new CatalogTransport(app, settings.remotePreferences());
         } catch (RuntimeException err) {
             upkScanner = null;
-            catalogTransport = null;
             ProbeLog.failure("UMS_CATALOG_INIT", err);
         }
     }
 
-    /** Runs the upk scan (throttled by fingerprint/interval) and publishes when the catalog changed. */
+    /** Builds the in-process field profiles. Only the foreground UI may request a snapshot. */
     private void runCatalogScanOnWorker() {
         if (!installed || upkScanner == null) return;
+        lastCatalogScanRequestAt = SystemClock.elapsedRealtime();
         try {
             UpkScanner.Catalog catalog = upkScanner.scanIfNeeded();
             if (catalog == null) {
@@ -240,7 +260,9 @@ final class UmsFluidBridge {
             } else {
                 ProbeLog.info("UMS_UPK_SCAN cards=" + catalog.cards().size()
                         + " profiles=" + catalog.profiles().size());
-                publishCatalogSnapshot();
+                // The first decision read can finish before the profiles become available.
+                if (installed && settings.isLiveWindowEnabled() && UpkScanner.profileEnabled())
+                    scheduleDecisionSync(DEBOUNCE_SYNC_MS);
             }
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_UPK_SCAN", err);
@@ -249,51 +271,29 @@ final class UmsFluidBridge {
 
     /** Card activity asks for an early fingerprint check (throttled so polling stays cheap). */
     private void requestCatalogScan() {
-        if (!installed || upkScanner == null) return;
+        if (!installed || upkScanner == null || !settings.isLiveWindowEnabled()) return;
         long now = SystemClock.elapsedRealtime();
         if (now - lastCatalogScanRequestAt < CATALOG_SCAN_REQUEST_MIN_MS) return;
         lastCatalogScanRequestAt = now;
-        worker.execute(() -> {
-            if (installed) runCatalogScanOnWorker();
+        catalogWorker.execute(() -> {
+            if (installed && settings.isLiveWindowEnabled()) runCatalogScanOnWorker();
         });
     }
 
-    private void scheduleCatalogPublish() {
-        if (!installed || catalogTransport == null) return;
-        if (catalogPublishTask != null) catalogPublishTask.cancel(false);
-        catalogPublishTask = worker.schedule(() -> {
-            catalogPublishTask = null;
-            if (installed) publishCatalogSnapshot();
-        }, CATALOG_PUBLISH_DEBOUNCE_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
-    }
-
-    private void publishCatalogSnapshot() {
-        if (catalogTransport == null) return;
+    private void replyCatalogOnWorker(String token, java.util.List<CatalogSnapshot.Observed> observed) {
+        if (!installed || !DailyAlarmWire.isRun(token)) return;
         try {
-            java.util.List<CatalogSnapshot.Observed> observed = new java.util.ArrayList<>(observedUnknown.size());
-            for (java.util.Map.Entry<String, String> item : observedUnknown.entrySet()) {
-                observed.add(new CatalogSnapshot.Observed(item.getKey(), item.getValue()));
+            if (SystemClock.elapsedRealtime() - lastCatalogScanRequestAt >= CATALOG_SCAN_REQUEST_MIN_MS) {
+                runCatalogScanOnWorker();
             }
-            java.util.Map<String, io.github.watchlink.live.UpkArchive.Card> cards =
-                    UpkScanner.current().cards();
-            // Before this process completes its first scan, never overwrite a stored catalog with
-            // an empty in-memory one: carry the stored catalog forward until the scan lands.
-            if (cards.isEmpty() && upkScanner != null && !upkScanner.scannedInProcess()) {
-                String stored = CatalogTransport.readSnapshot(settings.remotePreferences());
-                if (stored.isEmpty()) {
-                    ProbeLog.info("UMS_CATALOG_PUBLISH result=WAITING_SCAN mode=" + catalogTransport.mode());
-                    return;
-                }
-                cards = CatalogSnapshot.decode(stored).catalog();
-            }
+            if (!installed) return;
+            // An unreadable UPK store must not hide learned or unrecognised sources.
+            var cards = UpkScanner.current().cards();
             String json = CatalogSnapshot.encode(cards, LiveSourceLedger.snapshot(), observed);
-            if (!catalogTransport.publish(json)) {
-                ProbeLog.info("UMS_CATALOG_PUBLISH result=SKIPPED mode=" + catalogTransport.mode()
-                        + " len=" + json.length() + " cards=" + cards.size());
-            } else {
-                ProbeLog.info("UMS_CATALOG_PUBLISH result=SENT mode=" + catalogTransport.mode()
-                        + " len=" + json.length() + " cards=" + cards.size());
-            }
+            if (!installed) return;
+            CatalogTransport.reply(app, token, json);
+            ProbeLog.info("UMS_CATALOG_PUBLISH result=SENT mode=BROADCAST len=" + json.length()
+                    + " cards=" + cards.size());
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_CATALOG_PUBLISH", err);
         }
@@ -316,22 +316,9 @@ final class UmsFluidBridge {
             ProbeLog.failure("UMS_ICON_REQUEST", err);
             return;
         }
-        if (response == null) return;
-        // The host-side RemotePreferences cannot be edited on LSPosed; hand the frame to the
-        // WatchLink app process, which mirrors it into the shared preference the UI reads.
-        if (!settings.writeLiveIconResponse(response)) {
-            ProbeLog.info("UMS_ICON_RESPONSE_WRITE_FAILED");
-            sendIconResponseBroadcast(response);
-        }
-    }
-
-    private void sendIconResponseBroadcast(String response) {
+        if (!installed || response == null) return;
         try {
-            android.content.Intent intent = new android.content.Intent(LiveIconResponseReceiver.ACTION)
-                    .setPackage(BuildConfig.APPLICATION_ID)
-                    .putExtra(LiveIconResponseReceiver.EXTRA_RESPONSE, response)
-                    .putExtra(LiveIconResponseReceiver.EXTRA_SENDER_UID, android.os.Process.myUid());
-            CatalogTransport.sendWithIdentity(app, intent);
+            CatalogTransport.replyIcon(app, response);
             ProbeLog.info("UMS_ICON_RESPONSE_SENT mode=BROADCAST len=" + response.length());
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_ICON_RESPONSE", err);
@@ -445,6 +432,7 @@ final class UmsFluidBridge {
 
     private void closeCapturedKey(String key) {
         if (key == null || key.isEmpty()) return;
+        observedUnknown.remove(LiveGateKey.STABLE_KEY_PREFIX + key);
         LiveWindowPayload close = tracker.onRemove(key);
         if (close != null) sendToHealth(close, true);
         if (!key.startsWith(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX)) {
@@ -459,7 +447,7 @@ final class UmsFluidBridge {
     }
 
     private void syncDecisionSnapshotOnWorker(String requestToken) {
-        if (!installed || !anyLiveFeatureEnabled()) return;
+        if (!prepareCaptureOnWorker()) return;
         io.github.watchlink.live.UmsDecisionScan collector = new io.github.watchlink.live.UmsDecisionScan(this::isPayloadEnabled,
                 key -> tracker.isActive(key) || sourcesState.known(key));
         long now = SystemClock.elapsedRealtime();
@@ -476,7 +464,10 @@ final class UmsFluidBridge {
                     complete = true;
                     // Scan the entire cursor. Historical/unrelated rows consume no card capacity.
                     while (c.moveToNext()) {
-                        if (readLong(c, available) == 0) continue;
+                        if (readLong(c, available) == 0) {
+                            collector.inactive(readLong(c, service), readString(c, instance));
+                            continue;
+                        }
                         PantanalFluidParser.Capture capture = PantanalFluidParser.captureDecisionRow(
                                 readLong(c, service), readString(c, instance), readString(c, host),
                                 readString(c, domain), readString(c, subDomain), readString(c, business), readString(c, param));
@@ -492,22 +483,26 @@ final class UmsFluidBridge {
             ProbeLog.failure("UMS_LIVE_FORWARD", err);
         }
         UmsSourceState.Snapshot captured = collector.finish(complete);
-        UmsSourceState.Snapshot scan = sourcesState.scan(captured.payloads(), new HashSet<>(captured.retained()), captured.complete(), now);
+        UmsSourceState.Snapshot scan = sourcesState.scan(captured.payloads(), captured.retained(),
+                collector.withdrawn(), captured.complete(), now);
         if (!scan.complete()) retryIncompleteSnapshot();
         else synchronized (this) { incompleteSnapshotRetries = 0; }
         if (requestToken != null) {
             // A read is not an acknowledgement: do not mutate the live sender's tracker or flush.
-            Set<String> retained = new HashSet<>(scan.retained());
-            retained.removeIf(k -> !k.startsWith(DECISION_KEY_PREFIX));
-            LiveRefreshWire.reply(app, requestToken,
-                    scan.payloads().stream().filter(p -> !p.isGameFlashback() && isPayloadEnabled(p)).toList(),
-                    retained, scan.complete() && settings.isLiveWindowEnabled());
+            if (!settings.isLiveWindowEnabled()) return;
+            var reply = LiveGatePolicy.forRefresh(scan, settings::liveSourceGate);
+            if (!scan.complete() || !scan.payloads().isEmpty()) {
+                long deliveries = scan.payloads().stream().filter(io.github.watchlink.live.LiveDeliverySources::eligible).count();
+                ProbeLog.info("UMS_LIVE_SNAPSHOT source=UMS complete=" + scan.complete()
+                        + " count=" + scan.payloads().size() + " delivery_count=" + deliveries
+                        + " allowed_count=" + reply.payloads().size());
+            }
+            LiveRefreshWire.reply(app, requestToken, reply.payloads(), reply.retained(), reply.complete());
             return;
         }
         for (LiveWindowPayload p : scan.payloads()) {
             if (!isPayloadEnabled(p)) continue;
-            LiveWindowPayload outbound = tracker.onUpsert(p, now);
-            if (outbound != null) sendToHealth(outbound, false);
+            trackAndSend(p, now);
         }
         // Add the decision alias before retiring its push so Health keeps the same order open.
         for (String key : sourcesState.takeRetired()) closeCapturedKey(key);
@@ -515,19 +510,26 @@ final class UmsFluidBridge {
             sendToHealth(close, true);
         for (LiveWindowPayload close : tracker.reconcilePrefix(LiveWindowPayload.GAME_FLASHBACK_KEY_PREFIX + DECISION_KEY_PREFIX,
                 scan.retained(), scan.complete())) sendToHealth(close, true);
+        // Disabled unknown sources are displayed in the picker without taking tracker slots.
+        // A complete snapshot or explicit removal still retires their in-memory labels.
+        if (scan.complete()) observedUnknown.keySet().removeIf(key ->
+                !scan.retained().contains(key.substring(LiveGateKey.STABLE_KEY_PREFIX.length())));
         long expiryDelay = sourcesState.nextOrderExpiryDelay(SystemClock.elapsedRealtime());
         if (expiryDelay >= 0) scheduleDecisionSync(expiryDelay, false);
+        if (tracker.takeRefreshWhenAvailable()) scheduleDecisionSync(DEBOUNCE_SYNC_MS, false);
         pendingUpdates.schedule();
-        scheduleCatalogPublish();
         requestCatalogScan();
     }
 
     private void handlePushOnWorker(int cardType, String widgetCode, byte[] raw) {
-        if (!installed || !anyLiveFeatureEnabled()) return;
+        if (!prepareCaptureOnWorker()) return;
         // A push invalidates the decision even when this UI template cannot be decoded or classified.
         scheduleDecisionSync(DEBOUNCE_SYNC_MS);
         UmsPushDecoder.Data decoded = UmsPushDecoder.decode(raw, parseClientProto, parseUiProto);
-        if (decoded == null) return;
+        if (decoded == null) {
+            if (settings.isLiveWindowEnabled()) ProbeLog.info("UMS_LIVE_SKIPPED source=UMS reason=DECODE_FAILED");
+            return;
+        }
 
         PantanalFluidParser.Capture capture = PantanalFluidParser.capturePushData(
                 cardType, decoded.cardId(), widgetCode, decoded.layoutName(), decoded.cardName(),
@@ -542,15 +544,15 @@ final class UmsFluidBridge {
         LiveWindowPayload parsed = capture.payload();
         if (!isPayloadEnabled(parsed)) return;
         parsed = parsed.withObservation(SystemClock.elapsedRealtime());
-        parsed = sourcesState.push(new UmsSourceState.Selector(cardType, widgetCode), parsed, SystemClock.elapsedRealtime());
-        if (parsed == null) return;
-        LiveWindowPayload outbound = tracker.onUpsert(parsed, SystemClock.elapsedRealtime());
-        if (outbound != null) {
-            sendToHealth(outbound, false);
+        var bound = sourcesState.push(new UmsSourceState.Selector(cardType, widgetCode), parsed, SystemClock.elapsedRealtime());
+        if (bound == null) {
+            ProbeLog.info("UMS_LIVE_SKIPPED source=UMS live_event=" + parsed.eventType() + " reason=WAITING_DECISION");
+            return;
         }
+        parsed = bound;
+        trackAndSend(parsed, SystemClock.elapsedRealtime());
         for (String key : sourcesState.takeRetired()) closeCapturedKey(key);
         pendingUpdates.schedule();
-        scheduleCatalogPublish();
         requestCatalogScan();
         if (pushVisibilityCheck != null) pushVisibilityCheck.cancel(false);
         pushVisibilityCheck = worker.schedule(() -> {
@@ -565,11 +567,27 @@ final class UmsFluidBridge {
         scheduleDecisionSync(DEBOUNCE_SYNC_MS);
     }
 
+    private void trackAndSend(LiveWindowPayload payload, long now) {
+        // Block before allocating one of the eight tracker slots. A source may have just
+        // changed from a generic placeholder to an app the user previously turned off.
+        boolean allowed = LiveGatePolicy.shouldSend(payload, false, settings.liveSourceGate(LiveGateKey.prefKeyOf(payload)));
+        if (!allowed) {
+            ProbeLog.info("UMS_LIVE_SKIPPED source=UMS live_event=" + payload.eventType() + " reason=SOURCE_DISABLED");
+            LiveWindowPayload previous = tracker.onRemove(payload.stableKey());
+            if (previous != null) sendToHealth(previous, true);
+        }
+        rememberObserved(payload);
+        closeLegacyAlias(payload);
+        if (!allowed) return;
+        LiveWindowPayload outbound = tracker.onUpsert(payload, now);
+        if (outbound != null) sendToHealth(outbound, false);
+        else if (!tracker.isActive(payload.stableKey()) && tracker.activeCount() >= LiveWindowTracker.MAX_ACTIVE)
+            ProbeLog.info("UMS_LIVE_SKIPPED source=UMS live_event=" + payload.eventType() + " result=CAPACITY");
+    }
+
     private void sendToHealth(LiveWindowPayload payload, boolean removal) {
         if (payload == null) return;
-        rememberObserved(payload);
-        // The pre-learning key must be retired even when the new key is gated off.
-        closeLegacyAlias(payload);
+        if (removal) clearObserved(payload);
         SourceGate gate = settings.liveSourceGate(LiveGateKey.prefKeyOf(payload));
         // Policy bypasses removal/OP_CLOSE/game-flashback: a disabled source must still be able
         // to retire what the watch is already showing.
@@ -604,7 +622,6 @@ final class UmsFluidBridge {
             it.next();
             it.remove();
         }
-        scheduleCatalogPublish();
     }
 
     /**
@@ -613,17 +630,24 @@ final class UmsFluidBridge {
      */
     private void clearObserved(LiveWindowPayload payload) {
         String stableKey = payload.stableKey();
-        boolean removed = observedUnknown.remove("key:" + stableKey) != null;
+        observedUnknown.remove(LiveGateKey.STABLE_KEY_PREFIX + stableKey);
         String legacyKey = legacyAliases.get(stableKey);
         if (legacyKey != null && !legacyKey.equals(stableKey)) {
-            removed |= observedUnknown.remove("key:" + legacyKey) != null;
+            observedUnknown.remove(LiveGateKey.STABLE_KEY_PREFIX + legacyKey);
         }
-        if (removed) scheduleCatalogPublish();
     }
 
     private void rememberLegacyAlias(PantanalFluidParser.Capture capture) {
-        if (capture == null || capture.legacyStableKey() == null) return;
-        if (!capture.legacyStableKey().equals(capture.stableKey())) {
+        if (capture == null || capture.legacyStableKey() == null || capture.payload() == null
+                || capture.payload().isGameFlashback() || !settings.isLiveWindowEnabled()) return;
+        if (!capture.legacyStableKey().equals(capture.stableKey())
+                && (tracker.isActive(capture.legacyStableKey())
+                || observedUnknown.containsKey(LiveGateKey.STABLE_KEY_PREFIX + capture.legacyStableKey()))) {
+            // A snapshot-only alias might never be sent. Keep at most a full scan's worth.
+            if (legacyAliases.size() >= 128) {
+                var keys = legacyAliases.keySet().iterator();
+                if (keys.hasNext()) legacyAliases.remove(keys.next());
+            }
             legacyAliases.put(capture.stableKey(), capture.legacyStableKey());
         }
     }
@@ -636,10 +660,10 @@ final class UmsFluidBridge {
         if (payload.isGameFlashback()) return;
         String legacyKey = legacyAliases.remove(payload.stableKey());
         if (legacyKey == null || legacyKey.equals(payload.stableKey())) return;
+        LiveWindowPayload legacy = tracker.onRemove(legacyKey);
+        if (legacy == null) return;
         try {
-            LiveWindowWire.sendToHealth(app, payload.withStableKey(legacyKey)
-                    .withOperation(LiveWindowPayload.OP_CLOSE)
-                    .withObservation(SystemClock.elapsedRealtime()));
+            LiveWindowWire.sendToHealth(app, legacy.withObservation(SystemClock.elapsedRealtime()));
             ProbeLog.info("UMS_LIVE_MIGRATE source=UMS live_event=" + payload.eventType());
         } catch (RuntimeException err) {
             ProbeLog.failure("UMS_LIVE_MIGRATE", err);
@@ -692,7 +716,6 @@ final class UmsFluidBridge {
 
     /** Ledger storage in the UMS process's own no-backup dir; never needs root or another app's files. */
     private static final class NoBackupLedgerBackend implements LiveSourceLedger.Backend {
-        private static final int MAX_BYTES = 64 * 1024;
         private static final String FILE_NAME = "live_sources_v1.txt";
         private final Context app;
         private final Object io = new Object();
@@ -709,7 +732,7 @@ final class UmsFluidBridge {
             synchronized (io) {
                 try {
                     java.io.File f = file();
-                    if (!f.isFile() || f.length() <= 0 || f.length() > MAX_BYTES) return "";
+                    if (!f.isFile() || f.length() <= 0 || f.length() > LiveSourceLedger.MAX_BLOB_BYTES) return "";
                     byte[] buf = new byte[(int) f.length()];
                     int off = 0;
                     try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
@@ -737,15 +760,7 @@ final class UmsFluidBridge {
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
                         out.getFD().sync();
                     }
-                    if (!temp.renameTo(target)) {
-                        // rename(2) replaces atomically on Linux/Android; if a filesystem refuses
-                        // to replace, remove the target first and retry once.
-                        if (!target.exists() || target.delete()) {
-                            if (!temp.renameTo(target)) throw new java.io.IOException("rename failed");
-                        } else {
-                            throw new java.io.IOException("target delete failed");
-                        }
-                    }
+                    if (!temp.renameTo(target)) throw new java.io.IOException("rename failed");
                 } catch (java.io.IOException | RuntimeException err) {
                     //noinspection ResultOfMethodCallIgnored
                     temp.delete();

@@ -172,11 +172,10 @@ final class HealthPurificationScheduling implements AutoCloseable {
 
     void apply(HealthPurificationConfig previous, HealthPurificationConfig config) {
         if (host.closed || !host.compatible) return;
-        refreshWidgets();
+        boolean owned = host.isDaemon && host.local.getBoolean("periodic_owned", false);
+        if (HealthPurificationPolicy.needsWidgetSnapshot(config, owned)) refreshWidgets();
+        else unusedWidgets = Set.of();
         if (!host.isDaemon) return;
-        // Worker only. A previous APK's successful enqueue cannot confirm the current host's work.
-        if (hostFingerprint == null) hostFingerprint = ApkSymbolCache.fingerprint("work",
-                new String[]{host.context.getApplicationInfo().sourceDir});
         if (config.disableTelemetry()) cancelTag(HealthPurificationPolicy.LOG_WORKER);
         else forget("cancel:" + HealthPurificationPolicy.LOG_WORKER);
         // Do not cancel durable work unless its native restoration methods are available.
@@ -185,7 +184,6 @@ final class HealthPurificationScheduling implements AutoCloseable {
             forget("cancel:" + HealthPurificationPolicy.STEP_WORKER);
             for (String tag : HealthPurificationPolicy.WIDGETS.keySet()) forget("cancel:" + tag);
         }
-        boolean owned = host.local.getBoolean("periodic_owned", false);
         boolean changed = previous == null || previous.throttlePeriodic() != config.throttlePeriodic()
                 || previous.cloudHours() != config.cloudHours() || previous.tokenHours() != config.tokenHours();
         if (!changed) return;
@@ -273,10 +271,13 @@ final class HealthPurificationScheduling implements AutoCloseable {
     private void forget(String key) {
         operations.forget(key);
         actions.remove(key);
-        host.local.edit().remove(JOURNAL + key).apply();
+        if (host.local.contains(JOURNAL + key)) host.local.edit().remove(JOURNAL + key).apply();
     }
 
     private void queue(String key, String value, HealthPurificationBridge.CheckedAction action) {
+        // Worker only. A previous APK's successful enqueue cannot confirm the current host's work.
+        if (hostFingerprint == null) hostFingerprint = ApkSymbolCache.fingerprint("work",
+                new String[]{host.context.getApplicationInfo().sourceDir});
         actions.put(key, action);
         String confirmed = host.local.getString(JOURNAL + key, "");
         operations.want(key, value, (hostFingerprint + "|" + value).equals(confirmed) ? value : "");

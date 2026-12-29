@@ -32,6 +32,22 @@ public class LiveSourceLedgerTest {
         assertFalse(LiveSourceLedger.installed());
     }
 
+    @Test public void gameOnlyModeIgnoresObservationsAndKeepsPriorSettingsAvailableToPicker() {
+        MemoryBackend storage = new MemoryBackend();
+        LiveSourceLedger.install(storage);
+        LiveSourceLedger.observe(10L, "com.example.first", "");
+        int before = storage.writes;
+        LiveSourceLedger.setLearningEnabled(false);
+        assertFalse(LiveSourceLedger.installed());
+        LiveSourceLedger.observe(11L, "com.example.second", "");
+        assertEquals(before, storage.writes);
+        assertEquals(java.util.Set.of(10L), LiveSourceLedger.snapshot().keySet());
+        LiveSourceLedger.setLearningEnabled(true);
+        assertTrue(LiveSourceLedger.installed());
+        LiveSourceLedger.observe(11L, "com.example.second", "");
+        assertEquals("com.example.second", LiveSourceLedger.bestPkg(11L));
+    }
+
     @Test public void hostPackageOutweighsDataSourcePackage() {
         LiveSourceLedger.install(new MemoryBackend());
         LiveSourceLedger.observe(500L, "com.jingdong.app.mall", "com.taobao.taobao", 1_000L);
@@ -101,6 +117,52 @@ public class LiveSourceLedgerTest {
         LiveSourceLedger.observe(703L, "com.b.app", "", t + 8 * week);
         assertEquals("com.b.app", LiveSourceLedger.bestPkg(703L));
         assertEquals(1, LiveSourceLedger.snapshot().get(703L).get(1).weight());
+    }
+
+    @Test public void eachElapsedWeekDecaysOnlyOnceEvenAcrossRestart() {
+        MemoryBackend backend = new MemoryBackend();
+        backend.blob = "703|com.a.app|32|1000|1000";
+        LiveSourceLedger.install(backend);
+        long week = 7L * 24 * 3600_000L;
+        long first = 1_000L + week + 10_000L;
+        LiveSourceLedger.observe(703L, "com.b.app", "", first);
+        LiveSourceLedger.observe(703L, "com.b.app", "", first + 1_000L);
+        assertEquals(16, LiveSourceLedger.snapshot().get(703L).get(0).weight());
+        LiveSourceLedger.shutdown();
+        LiveSourceLedger.install(backend);
+        LiveSourceLedger.observe(703L, "com.b.app", "", first + 2_000L);
+        assertEquals(16, LiveSourceLedger.snapshot().get(703L).get(0).weight());
+        LiveSourceLedger.observe(703L, "com.b.app", "", 1_000L + 2 * week);
+        LiveSourceLedger.SourceWeight winner = LiveSourceLedger.snapshot().get(703L).get(0);
+        assertEquals("com.a.app", winner.pkg());
+        assertEquals(8, winner.weight());
+        assertEquals(1_000L, winner.lastSeen());
+    }
+
+    @Test public void pollingWithinCooldownFlushesPendingChangesAtTheNormalInterval() {
+        MemoryBackend backend = new MemoryBackend();
+        LiveSourceLedger.install(backend);
+        LiveSourceLedger.observe(1L, "com.first", "", 100_000L);
+        LiveSourceLedger.observe(2L, "com.second", "", 101_000L);
+        assertEquals(1, backend.writes);
+        LiveSourceLedger.observe(2L, "com.second", "", 131_000L);
+        assertEquals(2, backend.writes);
+        assertTrue(backend.blob.contains("2|com.second|"));
+    }
+
+    @Test public void persistedLedgerFitsBackendAndRetainsRecentSources() {
+        MemoryBackend backend = new MemoryBackend();
+        LiveSourceLedger.install(backend);
+        for (long i = 1; i <= 800; i++) {
+            LiveSourceLedger.observe(i, "com.example." + "a".repeat(70), "com.second", 100_000L + i);
+        }
+        LiveSourceLedger.shutdown();
+        assertTrue(backend.blob.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                <= LiveSourceLedger.MAX_BLOB_BYTES);
+        LiveSourceLedger.install(backend);
+        assertNull(LiveSourceLedger.bestPkg(1L));
+        assertEquals(2, LiveSourceLedger.snapshot().get(800L).size());
+        assertEquals("com.example." + "a".repeat(70), LiveSourceLedger.bestPkg(800L));
     }
 
     @Test public void equalWeightAndTimeTieBreakMatchesSnapshotOrdering() {

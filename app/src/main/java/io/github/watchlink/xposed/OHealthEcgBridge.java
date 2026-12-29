@@ -41,6 +41,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
     private record PreviewData(io.github.watchlink.healthsync.EcgPreview.Window window,ArrayList<Object> entries){}
     private final android.util.LruCache<PreviewKey,PreviewData> previews=new android.util.LruCache<>(32);
     private java.lang.reflect.Field previewBorder;
+    private Method previewOffsetSetter;
     private Method baseSetData;
     private java.lang.reflect.Field pointsField,horizontalOffset;
     private record RecordKey(String account,String id,long timestamp){}
@@ -98,7 +99,15 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         app.registerActivityLifecycleCallbacks(this);ProbeLog.info("HEALTH_SYNC_ECG_UI_READY");
     }
     private void installPreview(Map<String,String> symbols)throws Exception {
-        previewBorder=Class.forName("com.heytap.health.core.widget.charts.EcgLineChart",false,loader).getDeclaredField(Objects.requireNonNull(symbols.get("EcgPreviewBorder")));previewBorder.setAccessible(true);
+        Class<?> chart=Class.forName("com.heytap.health.core.widget.charts.EcgLineChart",false,loader);
+        previewBorder=chart.getDeclaredField(Objects.requireNonNull(symbols.get("EcgPreviewBorder")));
+        if (previewBorder.getType()!=boolean.class || java.lang.reflect.Modifier.isStatic(previewBorder.getModifiers()))
+            throw new NoSuchFieldException("ECG_PREVIEW_OFFSETS");
+        try {
+            previewOffsetSetter=chart.getDeclaredMethod("IsNeedOffsets",boolean.class);
+        } catch (NoSuchMethodException inlined) {
+            previewBorder.setAccessible(true);
+        }
 
         Class<?> type=Class.forName(Objects.requireNonNull(symbols.get("EcgPreview")),false,loader);
         Method bind=type.getDeclaredMethod("onBindViewHolder",Class.forName("com.heytap.sporthealth.blib.adapter.holder.JViewHolder",false,loader),int.class,List.class,Class.forName("com.heytap.sporthealth.blib.adapter.face.OnViewClickListener",false,loader));
@@ -109,7 +118,15 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
             // Registered on the installer worker; dispatched by the native RecyclerView on main.
             @androidx.annotation.UiThread
             @Override public Object intercept(XposedInterface.Chain chain)throws Throwable {
+            if (!enabled() && bindings.isEmpty()) return chain.proceed();
             View view=(View)HostDatabase.call(chain.getArg(0),"getView",new Class<?>[]{int.class},id("view_health_ecg_home_item_chart"));
+            if (!chart.isInstance(view)) return chain.proceed();
+            if (!enabled()) {
+                Binding prior = bindings.get(view);
+                cancel(view);
+                if (prior != null && prior.owned) HostDatabase.call(view,"clear");
+                return chain.proceed();
+            }
             cancel(view);call(view,"setNoDataText",String.class,"");HostDatabase.call(view,"clear"); // Clear recycled waveforms before the stock early return.
             Object result=chain.proceed();
             if(!enabled())return result;String uid=owner.account();if(uid==null||uid.isBlank())return result;
@@ -158,7 +175,9 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         var window=preview.window();
         if(!valid(view,binding)||binding.cancelled)return;
         try{
-            previewBorder.setBoolean(view,false);call(view,"setStyle",boolean.class,false);
+            if (previewOffsetSetter!=null) previewOffsetSetter.invoke(view,false);
+            else previewBorder.setBoolean(view,false);
+            call(view,"setStyle",boolean.class,false);
             call(view,"setIsFullBackgroundEnabled",boolean.class,true);
             call(view,"setDragEnabled",boolean.class,false);call(HostDatabase.call(view,"getXAxis"),"setDrawLabels",boolean.class,false);
             boolean dark=(view.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;

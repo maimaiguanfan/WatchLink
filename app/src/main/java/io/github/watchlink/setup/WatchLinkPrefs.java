@@ -53,11 +53,9 @@ public final class WatchLinkPrefs {
     public static final String LIVE_GATE_KEY_PREFIX = LIVE_GATE_PREFIX + "key.";
     // Scope default chosen by the UI's sync-range selector: "off" restricts sync to explicitly enabled sources; absent = unset.
     public static final String LIVE_GATE_DEFAULT_KEY = LIVE_GATE_PREFIX + "default";
-    // Versioned catalog snapshot (official card names/domains + learned source packages) shared with the UI.
-    public static final String KEY_LIVE_CATALOG_SNAPSHOT = "live_catalog_snapshot_v1";
-    // On-demand official card icon channel: UI writes a bounded request, UMS writes one bounded response.
+    // Only UI requests go into RemotePreferences. Responses stay in the foreground page.
+    public static final String KEY_LIVE_CATALOG_REQUEST = "live_catalog_request_v1";
     public static final String KEY_LIVE_ICON_REQUEST = "live_icon_request_v1";
-    public static final String KEY_LIVE_ICON_RESPONSE = "live_icon_response_v1";
     // Kill-switch for the upk profile mapping path; absent means enabled.
     public static final String KEY_LIVE_UPK_PROFILE_ENABLED = "live_upk_profile_enabled";
 

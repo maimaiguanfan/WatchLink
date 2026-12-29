@@ -50,6 +50,7 @@ final class HostSettings {
     private volatile Consumer<Boolean> rawCommandDebugChangedCallback;
     private volatile Consumer<String> liveSourceGateChangedCallback;
     private volatile Consumer<String> liveIconRequestedCallback;
+    private volatile Consumer<String> catalogRequestedCallback;
     private volatile Consumer<Boolean> upkProfileEnabledChangedCallback;
 
     HostSettings(SharedPreferences remote, SharedPreferences local) {
@@ -62,8 +63,9 @@ final class HostSettings {
                     // null key means "any preference changed" and is a full recompute for listeners.
                     if (callback != null) callback.accept(key);
                 }
-                if (key != null && WatchLinkPrefs.KEY_LIVE_ICON_REQUEST.equals(key)) {
-                    Consumer<String> callback = liveIconRequestedCallback;
+                if (WatchLinkPrefs.KEY_LIVE_ICON_REQUEST.equals(key) || WatchLinkPrefs.KEY_LIVE_CATALOG_REQUEST.equals(key)) {
+                    Consumer<String> callback = WatchLinkPrefs.KEY_LIVE_ICON_REQUEST.equals(key)
+                            ? liveIconRequestedCallback : catalogRequestedCallback;
                     if (callback != null) {
                         try {
                             String request = prefs.getString(key, "");
@@ -87,159 +89,66 @@ final class HostSettings {
                     Consumer<Boolean> callback = wechatSilentTakeoverChangedCallback;
                     if (callback != null) callback.accept(isWechatSilentTakeoverEnabled());
                 }
-                if (WatchLinkPrefs.KEY_ENABLED.equals(key) && !prefs.getBoolean(WatchLinkPrefs.KEY_ENABLED, false)) {
+                // A null key signals a bulk change. Reconcile every registered feature against
+                // the effective value, including any explicit host-local fallback.
+                if (key == null || WatchLinkPrefs.KEY_ENABLED.equals(key)) {
                     Runnable callback = disabledCallback;
-                    if (callback != null) callback.run();
-                } else if (key == null || WatchLinkPrefs.timerKey(key)) {
+                    if (callback != null && !isEnabled()) callback.run();
+                }
+                if (key == null || WatchLinkPrefs.timerKey(key)) {
                     mirrorTimerSettings();
                     Runnable callback = timerChanged;
                     if (callback != null) callback.run();
-                } else if (WatchLinkPrefs.KEY_CALENDAR_ENABLED.equals(key)
-                        && !prefs.getBoolean(WatchLinkPrefs.KEY_CALENDAR_ENABLED, false)) {
-                    Runnable callback = calendarDisabledCallback;
-                    if (callback != null) callback.run();
-                } else if (WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = wifiAutoSyncChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = liveWindowChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = gameFlashbackChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC.equals(key)) {
-                    Consumer<Integer> callback = gameFlashbackLeadSecChangedCallback;
-                    if (callback != null) {
-                        int sec = WatchLinkPrefs.clampGameFlashbackLeadSec(
-                                prefs.getInt(WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC,
-                                        WatchLinkPrefs.DEFAULT_GAME_FLASHBACK_LEAD_SEC));
-                        callback.accept(sec);
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifyMuteDndChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifySilentPushChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifySilentFocusChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifySilentGameChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifyDisconnectStageChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = notifyBurstThrottleChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC.equals(key)) {
-                    Consumer<Integer> callback = notifyBurstThrottleSecChangedCallback;
-                    if (callback != null) {
-                        callback.accept(WatchLinkPrefs.clampNotifyBurstThrottleSec(
-                                prefs.getInt(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC,
-                                        WatchLinkPrefs.DEFAULT_NOTIFY_BURST_THROTTLE_SEC)));
-                    }
-                } else if (WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = batteryPhoneFullWatchChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = batteryPhoneLowWatchChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD.equals(key)) {
-                    Consumer<Integer> callback = batteryPhoneLowThresholdChangedCallback;
-                    if (callback != null) {
-                        callback.accept(WatchLinkPrefs.clampBatteryLowThreshold(
-                                prefs.getInt(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD,
-                                        WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD)));
-                    }
-                } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = batteryWatchFullPhoneChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = batteryWatchLowPhoneChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD.equals(key)) {
-                    Consumer<Integer> callback = batteryWatchLowThresholdChangedCallback;
-                    if (callback != null) {
-                        callback.accept(WatchLinkPrefs.clampBatteryLowThreshold(
-                                prefs.getInt(WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD,
-                                        WatchLinkPrefs.DEFAULT_BATTERY_LOW_THRESHOLD)));
-                    }
-                } else if (WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = sleepAutoDndChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = wakeExitDndChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = sleepPauseMediaChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = sleepStopVideoChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED, false));
-                    }
-                } else if (WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS.equals(key)) {
-                    Consumer<String> callback = sleepStopVideoCustomPkgsChangedCallback;
-                    if (callback != null) {
-                        callback.accept(io.github.watchlink.notify.SleepVideoStopPolicy.serializeCustomPackages(
-                                io.github.watchlink.notify.SleepVideoStopPolicy.parseCustomPackages(
-                                        prefs.getString(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS, ""))));
-                    }
-                } else if (WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED.equals(key)) {
-                    Consumer<Boolean> callback = myDevicesCardChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED, false));
-                    }
-                } else if (io.github.watchlink.healthsync.HealthSyncConfig.NATIVE_PANEL.equals(key)) {
-                    Consumer<Boolean> callback = healthNativePanelChangedCallback;
-                    if (callback != null) callback.accept(prefs.getBoolean(key, false));
-                } else if (WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET.equals(key)) {
-                    Consumer<String> callback = myDevicesTapTargetChangedCallback;
-                    if (callback != null) {
-                        callback.accept(WatchLinkPrefs.normalizeTapTarget(
-                                prefs.getString(WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET,
-                                        WatchLinkPrefs.TAP_TARGET_HEALTH)));
-                    }
-                } else if (WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG.equals(key)) {
-                    Consumer<Boolean> callback = rawCommandDebugChangedCallback;
-                    if (callback != null) {
-                        callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG, false));
-                    }
                 }
+                if (key == null || WatchLinkPrefs.KEY_CALENDAR_ENABLED.equals(key)) {
+                    Runnable callback = calendarDisabledCallback;
+                    if (callback != null && !isCalendarEnabled()) callback.run();
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED, wifiAutoSyncChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, liveWindowChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED, gameFlashbackChangedCallback);
+                if (key == null || WatchLinkPrefs.KEY_GAME_FLASHBACK_LEAD_SEC.equals(key)) {
+                    Consumer<Integer> callback = gameFlashbackLeadSecChangedCallback;
+                    if (callback != null) callback.accept(gameFlashbackLeadSec());
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, notifyMuteDndChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED, notifySilentPushChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED, notifySilentFocusChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED, notifySilentGameChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, notifyDisconnectStageChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED, notifyBurstThrottleChangedCallback);
+                if (key == null || WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_SEC.equals(key)) {
+                    Consumer<Integer> callback = notifyBurstThrottleSecChangedCallback;
+                    if (callback != null) callback.accept(notifyBurstThrottleSec());
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED, batteryPhoneFullWatchChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED, batteryPhoneLowWatchChangedCallback);
+                if (key == null || WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_THRESHOLD.equals(key)) {
+                    Consumer<Integer> callback = batteryPhoneLowThresholdChangedCallback;
+                    if (callback != null) callback.accept(batteryPhoneLowThreshold());
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED, batteryWatchFullPhoneChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED, batteryWatchLowPhoneChangedCallback);
+                if (key == null || WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_THRESHOLD.equals(key)) {
+                    Consumer<Integer> callback = batteryWatchLowThresholdChangedCallback;
+                    if (callback != null) callback.accept(batteryWatchLowThreshold());
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED, sleepAutoDndChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED, wakeExitDndChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED, sleepPauseMediaChangedCallback);
+                notifyToggle(key, WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED, sleepStopVideoChangedCallback);
+                if (key == null || WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS.equals(key)) {
+                    Consumer<String> callback = sleepStopVideoCustomPkgsChangedCallback;
+                    if (callback != null) callback.accept(sleepStopVideoCustomPkgs());
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED, myDevicesCardChangedCallback);
+                notifyToggle(key, io.github.watchlink.healthsync.HealthSyncConfig.NATIVE_PANEL,
+                        healthNativePanelChangedCallback);
+                if (key == null || WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET.equals(key)) {
+                    Consumer<String> callback = myDevicesTapTargetChangedCallback;
+                    if (callback != null) callback.accept(myDevicesTapTarget());
+                }
+                notifyToggle(key, WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG, rawCommandDebugChangedCallback);
             };
             try {
                 remote.registerOnSharedPreferenceChangeListener(remoteListener);
@@ -248,6 +157,10 @@ final class HostSettings {
         } else {
             remoteListener = null;
         }
+    }
+
+    private void notifyToggle(String key, String watchedKey, Consumer<Boolean> callback) {
+        if (callback != null && (key == null || watchedKey.equals(key))) callback.accept(readBoolean(watchedKey));
     }
 
     private void mirrorTimerSettings() {
@@ -265,11 +178,6 @@ final class HostSettings {
 
     boolean remoteAvailable() {
         return remote != null;
-    }
-
-    /** Shared LSPosed RemotePreferences when available (null otherwise). */
-    SharedPreferences remotePreferences() {
-        return remote;
     }
 
     boolean isEnabled() {
@@ -308,6 +216,15 @@ final class HostSettings {
     /** Three-state per-source gate: remote entry wins, then host-local, then the sync-scope default. */
     SourceGate liveSourceGate(String gateKey) {
         if (gateKey == null || gateKey.isEmpty()) return SourceGate.UNSET;
+        SourceGate gate = readLiveGate(gateKey);
+        if (gate != SourceGate.UNSET) return gate;
+        // Scope only narrows access. Only an explicit per-source "on" may override
+        // Health's app switch. Unknown entries follow the same scope as the UI.
+        return readLiveGate(WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY) == SourceGate.OFF
+                ? SourceGate.OFF : SourceGate.UNSET;
+    }
+
+    private SourceGate readLiveGate(String gateKey) {
         if (remote != null) {
             try {
                 if (remote.contains(gateKey)) return SourceGate.parse(remote.getString(gateKey, ""));
@@ -315,24 +232,7 @@ final class HostSettings {
         }
         try {
             if (local.contains(gateKey)) return SourceGate.parse(local.getString(gateKey, ""));
-        } catch (RuntimeException ignored) { /* Fall through to the scope default. */ }
-        return defaultLiveSourceGate();
-    }
-
-    /**
-     * Default for sources without their own entry. Written only by the UI's sync-range choice:
-     * "off" means only explicitly enabled sources sync; absent keeps the historical unset state.
-     */
-    private SourceGate defaultLiveSourceGate() {
-        String key = WatchLinkPrefs.LIVE_GATE_DEFAULT_KEY;
-        if (remote != null) {
-            try {
-                if (remote.contains(key)) return SourceGate.parse(remote.getString(key, ""));
-            } catch (RuntimeException ignored) { /* Fall back to host-local preference. */ }
-        }
-        try {
-            if (local.contains(key)) return SourceGate.parse(local.getString(key, ""));
-        } catch (RuntimeException ignored) { /* Treat an unreadable default as unset. */ }
+        } catch (RuntimeException ignored) { /* Treat unreadable entries as unset. */ }
         return SourceGate.UNSET;
     }
 
@@ -345,14 +245,8 @@ final class HostSettings {
         liveIconRequestedCallback = callback;
     }
 
-    /** UMS side: publishes one icon response frame into the shared preference group. */
-    boolean writeLiveIconResponse(String payload) {
-        if (remote == null || payload == null || payload.isEmpty()) return false;
-        try {
-            return remote.edit().putString(WatchLinkPrefs.KEY_LIVE_ICON_RESPONSE, payload).commit();
-        } catch (RuntimeException unavailable) {
-            return false;
-        }
+    void onCatalogRequested(Consumer<String> callback) {
+        catalogRequestedCallback = callback;
     }
 
     /** Kill-switch for the upk slot-profile mapping path; absent means enabled. */
@@ -515,6 +409,11 @@ final class HostSettings {
                         WatchLinkPrefs.DEFAULT_BATTERY_CHARGE_THRESHOLD));
     }
 
+    boolean hasSleepActions() {
+        return isSleepAutoDndEnabled() || isWakeExitDndEnabled()
+                || isSleepPauseMediaEnabled() || isSleepStopVideoEnabled();
+    }
+
     boolean isSleepAutoDndEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED);
     }
@@ -658,12 +557,22 @@ final class HostSettings {
                 WatchLinkPrefs.clampNotifyBurstThrottleSec(sec)).commit();
     }
 
+    private boolean setPhoneBatteryFallback(String key, boolean enabled, Consumer<Boolean> callback) {
+        boolean before = readBoolean(key);
+        boolean saved = local.edit().putBoolean(key, enabled).commit();
+        boolean after = readBoolean(key);
+        if (callback != null && before != after) callback.accept(after);
+        return saved;
+    }
+
     boolean setLocalBatteryPhoneFullWatchFallback(boolean enabled) {
-        return local.edit().putBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED, enabled).commit();
+        return setPhoneBatteryFallback(WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED,
+                enabled, batteryPhoneFullWatchChangedCallback);
     }
 
     boolean setLocalBatteryPhoneLowWatchFallback(boolean enabled) {
-        return local.edit().putBoolean(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED, enabled).commit();
+        return setPhoneBatteryFallback(WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED,
+                enabled, batteryPhoneLowWatchChangedCallback);
     }
 
     boolean setLocalBatteryPhoneLowThresholdFallback(int percent) {
@@ -872,6 +781,7 @@ final class HostSettings {
         rawCommandDebugChangedCallback = null;
         liveSourceGateChangedCallback = null;
         liveIconRequestedCallback = null;
+        catalogRequestedCallback = null;
         upkProfileEnabledChangedCallback = null;
         if (remote != null && remoteListener != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(remoteListener); }

@@ -186,8 +186,9 @@ public final class SimpleJson {
             if (floating) return Double.valueOf(token);
             return Long.valueOf(token);
         } catch (NumberFormatException ignored) {
-            try { return Double.valueOf(token); }
-            catch (NumberFormatException bad) { return null; }
+            // Adjacent 20-digit numeric order IDs round to the same double. Preserve
+            // decimal digits up to the delivery identity limit, with bounded parsing.
+            return !floating && token.length() <= 256 ? new java.math.BigInteger(token) : null;
         }
     }
 
